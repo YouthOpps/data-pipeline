@@ -1005,6 +1005,62 @@ def protocol_timestamp(value):
         ) from None
 
 
+_REVIEWED_PRETRANSPORT_FAILURES = {
+    45944321543: (
+        "d0c2731027b50c6e85928883133c38cfe8153053",
+        "6b457ac719b2e64c7b1fad80540e7894d67a9aaaaa0868a53e65bdb74d9fa64e",
+    ),
+    46109196673: (
+        "a9451c5a168699394f80c361230e0af0dd17067d",
+        "52f9fee0500472caa154a2321a1abfbc883d188367d0d478f591262c9df5b125",
+    ),
+}
+_PRETRANSPORT_PREDECESSOR = (45760153863, 1)
+_PRETRANSPORT_ARTIFACT = (
+    15089651603,
+    "sha256:0417f38d2df02feb8352a0f1e4faff1dc25cbdd13ee3d0fbce2e809341541621",
+)
+
+
+def reviewed_pretransport_failure(run):
+    """Exclude only the two independently proved pre-opener interruptions."""
+    expected = _REVIEWED_PRETRANSPORT_FAILURES.get(run.get("id"))
+    if expected is None:
+        return False
+    protocol_run_binding(run, (run["id"], 1), expected[0])
+    jobs, _ = protocol_exact_jobs(run)
+    if (
+        run.get("status") != "completed"
+        or run.get("conclusion") != "failure"
+        or protocol_digest(jobs) != expected[1]
+    ):
+        raise AdapterError("Reviewed pre-transport attempt changed", "access")
+    artifacts = workflow_api(f"/actions/runs/{run['id']}/artifacts?per_page=100")
+    if artifacts.get("total_count") != 0 or artifacts.get("artifacts") != []:
+        raise AdapterError("Reviewed pre-transport artifacts changed", "access")
+    return True
+
+
+def preserve_pretransport_bounds(identity, artifact, state):
+    """Preserve real predecessor constraints and conservative logged timing."""
+    if tuple(identity[:2]) != _PRETRANSPORT_PREDECESSOR:
+        return state
+    if (artifact.get("id"), artifact.get("digest")) != _PRETRANSPORT_ARTIFACT:
+        raise AdapterError("Reviewed predecessor artifact changed", "access")
+    validate_budget(state)
+    protocol_healthy(state)
+    if state["in_flight"] or state.get("pending") is not None:
+        raise AdapterError("Predecessor has an unresolved request", "access")
+    # These are logged local reservation/completion values, not a lost response.
+    completion = 1795756448.4013178
+    state = copy.deepcopy(state)
+    state["observed_at"] = max(state["observed_at"], completion)
+    state["until"] = max(
+        state["until"], completion + state["interval"]
+    )
+    return validate_budget(state)
+
+
 def protocol_fresh_history():
     """Check current coordination and exact completion chronology."""
     purpose = protocol_purpose()
@@ -1078,7 +1134,8 @@ def protocol_fresh_history():
                         "Unfinished prior protocol attempt", "access"
                     )
                 jobs, finished = protocol_exact_jobs(detail)
-                candidates.append((finished, identity, number, detail, jobs))
+                if not reviewed_pretransport_failure(detail):
+                    candidates.append((finished, identity, number, detail, jobs))
         if len(seen) == total:
             break
         if len(runs) != 100 or len(seen) > total:
@@ -2894,7 +2951,10 @@ def scan_family_history():
     total, scanned = None, 0
     seen_ids = set()
     for page in range(1, 101):
-        result = workflow_api(f"/actions/runs?per_page=100&page={page}")
+        result = workflow_api(
+            "/actions/workflows/" + _LEGACY_PROTOCOL_PINS["workflow_file"]
+            + f"/runs?per_page=100&page={page}"
+        )
         count, runs = result.get("total_count"), result.get("workflow_runs")
         if (
             type(count) is not int
@@ -2982,7 +3042,9 @@ def scan_family_history():
                 continue
             if run.get("status") != "completed":
                 raise AdapterError("Another family run is active", "access")
-            candidates.append(completed_identity(run))
+            completed = completed_identity(run)
+            if not reviewed_pretransport_failure(run):
+                candidates.append(completed)
         if scanned >= total:
             if scanned != total:
                 raise AdapterError(
@@ -3106,7 +3168,10 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             or envelope["source"] != source
         ):
             raise ValueError()
-        return protocol_owned_value(envelope["state"])
+        state = protocol_owned_value(envelope["state"])
+        return preserve_pretransport_bounds(
+            identity, {"id": artifact_id, "digest": digest}, state
+        )
     except Exception:
         raise AdapterError(
             "Invalid or unavailable source pacing artifact", "access"

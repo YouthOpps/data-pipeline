@@ -304,3 +304,32 @@ qualify this change. Earlier genuine native evidence retains its original code
 and date attribution; no new publisher collection, current factual review,
 complete native replay or production run is claimed. The maintainer alone owns
 workflow/state coordination and the maintenance rollout for issue #328.
+
+## Reviewed pre-transport recovery — issue #365
+
+Runs 45944321543/1 and 46109196673/1 produced no owned artifact. The first
+log contains a robots request intention and completion; the intention is
+printed before the first-wire GitHub coordination check, and completion is in
+`finally`. Its exact error originates only in `workflow_api`. The complete
+collection call graph reaches that function only through `protocol_before_wire`,
+which returns before GitHub calls once the first opener has been authorized.
+The sole robots intention therefore failed before the opener. The second run
+failed selecting that missing artifact before journal initialization.
+
+Recovery authenticates both exact failed heads, attempt-one job inventories and
+empty artifact lists. It excludes only those attempts from owner selection and
+restores genuine predecessor 45760153863/1, artifact 15089651603 with SHA-256
+`0417f38d2df02feb8352a0f1e4faff1dc25cbdd13ee3d0fbce2e809341541621`.
+No replacement journal is attributed to either failed attempt. The retained
+predecessor must be settled. All actual restraints and unknown-history flags
+survive; the logged reservation/completion values add conservative timing, and
+a new 60-second quiet remains. Unknown later attempts continue to require their
+own owned state. New failure handling and journal integrity gates remain intact.
+
+The family scan uses only this source's workflow history, preserving chronology
+and current-attempt checks while avoiding unrelated repository runs. Source
+collection, identifiers, expiry and publication are unchanged. The original
+complete job logs have SHA-256 `014f2afb6adb1bdb10e6c2991e3a0bea2cb03a3cc56d16924c108f80123939d7`
+and `755ca07875a198f8915d91222888d95665c310d82d4c1a7816a1c583e88e5486`.
+
+Evidence: https://github.com/YouthOpps/data-pipeline/pull/502#issuecomment-7241751792
