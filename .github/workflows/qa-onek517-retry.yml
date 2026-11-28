@@ -1,0 +1,17 @@
+name: Verify bounded ONEK HTTP500 retry behavior without publisher access
+on:
+  push:
+    branches: [qa/517-onek-retry-controls]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -B .github/qa/onek517/retry-controls.py
