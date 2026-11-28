@@ -434,3 +434,12 @@ retains the prior maintenance limits, latest owned production state and all
 fifteen acknowledged research states. Its 234 start observations and strongest
 limits are carried through the existing maintenance merge. The original
 collector, response assessment, pagination and publication remain unchanged.
+
+The subsequent full native test reached four HTTP200 inputs, then the official
+Youth Initiatives page returned HTTP500 twice. Both complete responses state
+`Error establishing a database connection`. The bounded retry candidate remains
+unaccepted while full source collection is unavailable. The precise
+[failed-native handback](https://github.com/YouthOpps/data-pipeline/issues/517#issuecomment-7242204087)
+retains all 242 start observations and strongest limits through the unchanged
+maintenance merge. Last-good records remain available and normal daily checks
+resume after this state transfer.
