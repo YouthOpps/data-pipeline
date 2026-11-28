@@ -323,3 +323,14 @@ Failed refresh metadata uses the same safe error details when last-good data
 exists. No partial first snapshot is published; the original exception still
 fails the job and the owned pacing export runs unchanged. Diagnostics add no
 requests, retries, state reset or continuation exception.
+
+
+## Current workflow visibility
+
+Issue #520 addresses a GitHub history listing that temporarily omitted the
+already authenticated current run. Hosted preparation makes at most three
+complete inventory observations before processing exact attempts. Persistent
+absence still fails. Each observation re-reads the entire listing, and malformed
+or truncated pages still fail immediately. The normal exact-attempt checks,
+quiet-floor proof, owned artifact selection, history fence and all publisher
+restrictions continue to apply.
