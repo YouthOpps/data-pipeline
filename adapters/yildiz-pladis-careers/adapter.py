@@ -1954,10 +1954,13 @@ class HostedHistory:
 
     def scan(self):
         current_began = self.attempt(*self.current, current=True)['began']
-        runs = hosted_pages(
-            self.http,
-            f'/actions/workflows/{self.workflow_id}/runs?branch=main',
-            'workflow_runs')
+        for observation in range(3):
+            runs = hosted_pages(
+                self.http,
+                f'/actions/workflows/{self.workflow_id}/runs?branch=main',
+                'workflow_runs')
+            if any(run['id'] == self.current[0] for run in runs):
+                break
         completed, queued, found = [], [], False
         for run in runs:
             require(
