@@ -2797,24 +2797,69 @@ def capacity_handoff(latest, incoming):
 
 
 YFE_ROBOTS_RESEARCH_HANDOFF = {'blocked': False,
- 'completed': 1795882681.5939999,
+ 'completed': 1795884491.5901895,
  'family': 'youthopps-youth-for-europe-publisher-v1',
  'interval': 12.2,
- 'inventory_completed': 1795793884.7934208,
+ 'inventory_completed': 1795884491.5901895,
  'legacy_429_history': 'unknown',
  'observed_429_since_transition': 0,
- 'observed_at': 1795882681.5939999,
+ 'observed_at': 1795884491.5901895,
  'page_gap': 30,
  'rate_limit_until': 0,
  'schema': 1,
- 'starts': [1795876234.6859934, 1795882680.25145, 1795882681.4812741],
- 'until': 1795882680.251307}
+ 'starts': [1795876234.6859934,
+            1795882680.25145,
+            1795882681.4812741,
+            1795883293.0158963,
+            1795883305.9292514,
+            1795883318.8416414,
+            1795883331.7871525,
+            1795883344.7144365,
+            1795883690.6955757,
+            1795883691.6042907,
+            1795883704.4082954,
+            1795883705.2197196,
+            1795884242.5515594,
+            1795884243.5669973,
+            1795884256.163574,
+            1795884257.1323283,
+            1795884272.1936898,
+            1795884273.0544722,
+            1795884287.6871436,
+            1795884288.6090336,
+            1795884303.227889,
+            1795884304.0915098,
+            1795884318.548644,
+            1795884319.4885707,
+            1795884334.1790018,
+            1795884335.1199858,
+            1795884349.2680166,
+            1795884350.119606,
+            1795884364.45486,
+            1795884365.391947,
+            1795884379.995035,
+            1795884380.957332,
+            1795884395.4200287,
+            1795884396.2913406,
+            1795884410.6469235,
+            1795884411.5442257,
+            1795884425.9442368,
+            1795884426.9877465,
+            1795884441.5389962,
+            1795884442.420189,
+            1795884457.088425,
+            1795884457.9643137,
+            1795884472.3616164,
+            1795884473.3691988,
+            1795884487.8733487,
+            1795884488.780659],
+ 'until': 1795884242.5513954}
 
 
 def robots_research_handoff(latest, incoming):
-    """Carry the exact reviewed robots observation into its next producer."""
+    """Carry the exact reviewed complete native observation into its next producer."""
     carried = validate_budget(copy.deepcopy(YFE_ROBOTS_RESEARCH_HANDOFF))
-    if latest != (46154876951, 1, SOURCE_ID):
+    if latest != (46164935314, 1, SOURCE_ID):
         previous = capacity_immutable_file(
             _ATTEMPT_HEADS.get(latest[:2]), "adapters/youth-for-europe/adapter.py"
         )
@@ -2833,14 +2878,14 @@ def robots_research_handoff(latest, incoming):
             if incoming[key] < carried[key]:
                 raise AdapterError("Newest producer lost robots research constraints", "access")
         return incoming
-    if _ATTEMPT_HEADS.get(latest[:2]) != "feb554281b91bf8822731c535716e11d4221cb7c":
+    if _ATTEMPT_HEADS.get(latest[:2]) != "95d5622369c5cbaf4c2edc4950b54c911fe6f3a4":
         raise AdapterError("Reviewed robots predecessor changed", "access")
-    run_id, workflow_id = 46164244636, 433860104
+    run_id, workflow_id = 46166570202, 433880139
     expected = {
         "id": run_id, "run_attempt": 1,
-        "head_sha": "5930bcde0790f6a288d5ef543fc64707d2ae84ad",
-        "head_branch": "qa/524-yfe-robots-capture",
-        "path": ".github/workflows/qa-yfe524-capture.yml",
+        "head_sha": "cfa0020c57bf3d44a6137fd107cfd636b0a1481a",
+        "head_branch": "qa/524-yfe-complete-capture",
+        "path": ".github/workflows/qa-yfe524-complete.yml",
         "workflow_id": workflow_id, "status": "completed",
         "conclusion": "success", "event": "push",
     }
@@ -2858,15 +2903,15 @@ def robots_research_handoff(latest, incoming):
                        for k in ("repository", "head_repository"))):
             raise AdapterError("Robots research owner changed", "access")
     jobs = workflow_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
-    if capacity_state_sha(jobs) != "c43c17308f8d41cd4221c70c7c0aede08ff4b42d4c312b46021ac7f5d6ee3b16":
+    if capacity_state_sha(jobs) != "2042cd1f33a8c6a9945189d0a333604f4bba365116c46b84741fba5e25bca6e1":
         raise AdapterError("Robots research jobs changed", "access")
     artifacts = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
     rows = artifacts.get("artifacts", [])
     if artifacts.get("total_count") != 1 or len(rows) != 1:
         raise AdapterError("Robots research archive inventory changed", "access")
     artifact = rows[0]
-    if (artifact.get("id") != 15271221284 or artifact.get("expired") is not False
-            or artifact.get("digest") != "sha256:bc32ffbf0ad761fd3a974a605c9da736705712c04352e2dff990cea0d7d6622d"
+    if (artifact.get("id") != 15271898476 or artifact.get("expired") is not False
+            or artifact.get("digest") != "sha256:4b65864b485ace27c35ee0e83d0a1263a9d580a608fa375c40b35ae94cff202b"
             or artifact.get("workflow_run", {}).get("id") != run_id
             or artifact.get("workflow_run", {}).get("head_sha") != expected["head_sha"]):
         raise AdapterError("Robots research archive changed", "access")
