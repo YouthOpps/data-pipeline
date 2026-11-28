@@ -1,5 +1,9 @@
 import ast, copy, hashlib, importlib.util, io, json, pathlib, sys, zipfile
 sys.dont_write_bytecode=True
+# Private inert controls have no hosted publishing identity or credentials.
+# All HTTP is replaced below before the sole retained-ZIP decoder call.
+import os
+os.environ.pop("GITHUB_ACTIONS", None)
 root=pathlib.Path(sys.argv[1]);spec=importlib.util.spec_from_file_location('adapter',root/'adapters/lu-luxembourg-cooperation/adapter.py');a=importlib.util.module_from_spec(spec);spec.loader.exec_module(a)
 pins=json.load(open(root/'qa/lux28/pins.json'))
 archive=pathlib.Path(root/'qa/lux28/predecessor.zip').read_bytes()
