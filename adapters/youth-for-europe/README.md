@@ -372,3 +372,22 @@ This scoped maintenance preserves opportunity parsing, identity, publication
 and expiry. A fresh complete production refresh and live indexing remain the
 acceptance evidence for recovery; the single robots observation is not a full
 native collection.
+
+The first resumed producer accepted the opening inventory and all fourteen
+details, then received malformed HTML for the closing inventory. Its exact
+body was not retained. A second bounded inventory observation returned a valid
+fourteen-record page. The subsequent original native test completed both
+inventory passes and all fourteen details, retaining seventeen HTTP 200
+responses, their headers and actual closure timings before interpretation.
+Its fourteen raw and twelve expiry-filtered records passed the current website
+consumer by exact ID set, together with empty and wrong-source controls.
+
+The final continuation authenticates that full native owner and carries the
+MAX and start union of every intervening retained observation. Full input
+capture https://github.com/YouthOpps/data-pipeline/actions/runs/46166570202
+is retained in artifact 15271898476, SHA-256
+`4b65864b485ace27c35ee0e83d0a1263a9d580a608fa375c40b35ae94cff202b`.
+Header-only encrypted envelopes include the full headers and an empty body;
+their zero body-byte counters do not indicate missing headers. The exact old
+malformed response remains unconfirmed. This continuation does not relax the
+complete closing-inventory comparison or robots assessment.
