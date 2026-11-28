@@ -1,0 +1,44 @@
+name: Reviewed Youth for Europe complete native capture
+on:
+  push:
+    branches: [qa/524-yfe-complete-capture]
+permissions:
+  contents: read
+  actions: read
+  issues: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@v4
+        with:
+          repository: YouthOpps/youthopps.github.io
+          ref: ff608d9bee461bcdff2fea3d86b8e3be48b64fa7
+          path: website
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: YouthOpps/data-source
+          ref: 7841191cad127c1378daa6f309309cfe2b4f7089
+          path: data-source
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: python -B .github/qa/yfe524/capture.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: yfe524-evidence
+          path: ${{ runner.temp }}/yfe524-evidence
+          if-no-files-found: error
+          retention-days: 90
