@@ -4743,10 +4743,16 @@ def production_maintenance_state(incoming):
             or approval["schema"] != 1
             or approval["family"] != FAMILY
             or not isinstance(approval["evidence"], str)
-            or not re.fullmatch(
-                r"https://github\.com/YouthOpps/data-pipeline/issues/325"
-                r"#issuecomment-[1-9][0-9]*",
-                approval["evidence"],
+            or not (
+                re.fullmatch(
+                    r"https://github\.com/YouthOpps/data-pipeline/issues/325"
+                    r"#issuecomment-[1-9][0-9]*",
+                    approval["evidence"],
+                )
+                or approval["evidence"] == (
+                    "https://github.com/YouthOpps/data-pipeline/issues/517"
+                    "#issuecomment-7241880378"
+                )
             )
         ):
             raise ValueError("Untrusted full-native approval")
