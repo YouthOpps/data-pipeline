@@ -4,6 +4,7 @@ import argparse
 import ast
 import base64
 import contextlib
+import copy
 import datetime
 import email.utils
 import fcntl
@@ -245,7 +246,12 @@ def check_robots(url):
         and not any(g["agents"] for g in groups)
         and not all(line.startswith("sitemap:") for line in directives)
     ):
-        raise AdapterError("Robots policy is unavailable or invalid", "access")
+        kind = "HTML" if re.search(r"<(?:!doctype|html|head|body|title)\b", text, re.I) else "text"
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        raise AdapterError(
+            "Robots policy has no user-agent group: "
+            f"kind={kind}, characters={len(text)}, sha256={digest}", "access"
+        )
     agent = _USER_AGENT.split("/", 1)[0].lower()
     specific = [g for g in groups if agent in g["agents"]]
     legacy = [g for g in groups if "youthopp" in g["agents"]]
@@ -2790,6 +2796,83 @@ def capacity_handoff(latest, incoming):
     return merge_budget(incoming, validate_budget(carried))
 
 
+YFE_ROBOTS_RESEARCH_HANDOFF = {'blocked': False,
+ 'completed': 1795882681.5939999,
+ 'family': 'youthopps-youth-for-europe-publisher-v1',
+ 'interval': 12.2,
+ 'inventory_completed': 1795793884.7934208,
+ 'legacy_429_history': 'unknown',
+ 'observed_429_since_transition': 0,
+ 'observed_at': 1795882681.5939999,
+ 'page_gap': 30,
+ 'rate_limit_until': 0,
+ 'schema': 1,
+ 'starts': [1795876234.6859934, 1795882680.25145, 1795882681.4812741],
+ 'until': 1795882680.251307}
+
+
+def robots_research_handoff(latest, incoming):
+    """Carry the exact reviewed robots observation into its next producer."""
+    carried = validate_budget(copy.deepcopy(YFE_ROBOTS_RESEARCH_HANDOFF))
+    if latest != (46154876951, 1, SOURCE_ID):
+        previous = capacity_immutable_file(
+            _ATTEMPT_HEADS.get(latest[:2]), "adapters/youth-for-europe/adapter.py"
+        )
+        try:
+            markers = [node.value for node in ast.parse(previous).body
+                       if isinstance(node, ast.Assign) and len(node.targets) == 1
+                       and isinstance(node.targets[0], ast.Name)
+                       and node.targets[0].id == "YFE_ROBOTS_RESEARCH_HANDOFF"]
+            inherited = len(markers) == 1 and ast.literal_eval(markers[0]) == carried
+        except (SyntaxError, ValueError):
+            inherited = False
+        if not inherited:
+            raise AdapterError("Newest producer lacks reviewed robots handback", "access")
+        for key in ("interval", "until", "page_gap", "completed", "inventory_completed",
+                    "observed_429_since_transition", "rate_limit_until", "observed_at"):
+            if incoming[key] < carried[key]:
+                raise AdapterError("Newest producer lost robots research constraints", "access")
+        return incoming
+    if _ATTEMPT_HEADS.get(latest[:2]) != "feb554281b91bf8822731c535716e11d4221cb7c":
+        raise AdapterError("Reviewed robots predecessor changed", "access")
+    run_id, workflow_id = 46164244636, 433860104
+    expected = {
+        "id": run_id, "run_attempt": 1,
+        "head_sha": "5930bcde0790f6a288d5ef543fc64707d2ae84ad",
+        "head_branch": "qa/524-yfe-robots-capture",
+        "path": ".github/workflows/qa-yfe524-capture.yml",
+        "workflow_id": workflow_id, "status": "completed",
+        "conclusion": "success", "event": "push",
+    }
+    workflow = workflow_api(f"/actions/workflows/{workflow_id}")
+    if (workflow.get("id") != workflow_id or workflow.get("path") != expected["path"]
+            or workflow.get("state") != "disabled_manually"):
+        raise AdapterError("Robots research must remain retired", "access")
+    history = workflow_api(f"/actions/workflows/{workflow_id}/runs?per_page=100")
+    actual = workflow_api(f"/actions/runs/{run_id}/attempts/1")
+    if history.get("total_count") != 1 or len(history.get("workflow_runs", [])) != 1:
+        raise AdapterError("Robots research history changed", "access")
+    for row in (actual, history["workflow_runs"][0]):
+        if (any(row.get(k) != v for k, v in expected.items())
+                or any(row.get(k, {}).get("full_name") != "YouthOpps/data-pipeline"
+                       for k in ("repository", "head_repository"))):
+            raise AdapterError("Robots research owner changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    if capacity_state_sha(jobs) != "c43c17308f8d41cd4221c70c7c0aede08ff4b42d4c312b46021ac7f5d6ee3b16":
+        raise AdapterError("Robots research jobs changed", "access")
+    artifacts = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    rows = artifacts.get("artifacts", [])
+    if artifacts.get("total_count") != 1 or len(rows) != 1:
+        raise AdapterError("Robots research archive inventory changed", "access")
+    artifact = rows[0]
+    if (artifact.get("id") != 15271221284 or artifact.get("expired") is not False
+            or artifact.get("digest") != "sha256:bc32ffbf0ad761fd3a974a605c9da736705712c04352e2dff990cea0d7d6622d"
+            or artifact.get("workflow_run", {}).get("id") != run_id
+            or artifact.get("workflow_run", {}).get("head_sha") != expected["head_sha"]):
+        raise AdapterError("Robots research archive changed", "access")
+    return merge_budget(incoming, carried)
+
+
 def restore_family_artifact():
     """Require exact history for the reviewed legacy state handoff."""
     global _RESTORED, _STATE_TRUSTED
@@ -2892,6 +2975,7 @@ def restore_family_artifact():
             latest, matches[0]["id"], matches[0]["digest"]
         )
     incoming = capacity_handoff(latest, incoming)
+    incoming = robots_research_handoff(latest, incoming)
     with journal_restore_scope(incoming), locked_budget():
         local = load_budget()
         combined = merge_budget(local, incoming)
