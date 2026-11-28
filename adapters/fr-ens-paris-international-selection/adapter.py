@@ -1599,11 +1599,31 @@ def verify_preaccess_failure(run, jobs):
         raise Stop('Reviewed pre-access artifact inventory changed')
 
 
+REVIEWED_NO_RESPONSE_RECEIPT = {'close_error': None,
+ 'completion': 135.616087067,
+ 'completion_clock_error': None,
+ 'error': 'URLError',
+ 'read_error': None,
+ 'request_id': 'b80a7384cdaa4cedb9e605777aff5325',
+ 'start': 133.870942718,
+ 'status': None,
+ 'transport': {'connection_closed': True,
+               'opener_disconnected': False,
+               'response_file_closed': False,
+               'status_line_eof': False,
+               'statuses': []},
+ 'url': 'https://www.ens.psl.eu/une-formation-d-exception/admission-concours/international/concours-selection-internationale',
+ 'wall_completion': 1795658526.9295967,
+ 'wall_start': 1795658525.1844518}
+
+
 def settle_reviewed_no_response(state, owner, record):
     """Assess one closed historical transaction with no observed HTTP response."""
     if owner[1] != 45739453421:
         return state
-    if (owner[2:] != (1, '5f4d0f7c6b485a88e9f2901d6fe515ca5c1094db')
+    if (digest(canonical(REVIEWED_NO_RESPONSE_RECEIPT))
+            != '76700c9faad4d1d7b79c47ee4a18db319937773911900842a2b149487cbbd02f'
+            or owner[2:] != (1, '5f4d0f7c6b485a88e9f2901d6fe515ca5c1094db')
             or record['id'] != 15080258456
             or record['digest'] != 'sha256:0e6b04e2fda9b3a4282be4e841a29f7f16bead3cb435fba7f8ebe605b0e81a9c'
             or digest(canonical(state)) != '879e1afe234448adf75bd6c4f873ee718a6c363da5219ab6f5ff5eef8130ef49'):
@@ -1612,7 +1632,7 @@ def settle_reviewed_no_response(state, owner, record):
     # CPython 3.12.16 wrapped the original request-phase OSError before
     # getresponse. The exact log records no status and successful closure.
     # Its DNS/TLS/send subtype stays unknown; ordinary retries are unchanged.
-    completed = 1795658526.9295967
+    completed = REVIEWED_NO_RESPONSE_RECEIPT['wall_completion']
     result['completed'] = max(result['completed'], completed)
     result['observed_at'] = max(result['observed_at'], completed)
     result['inventory_completed'] = max(result['inventory_completed'], completed)
