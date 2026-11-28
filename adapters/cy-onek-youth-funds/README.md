@@ -434,3 +434,10 @@ retains the prior maintenance limits, latest owned production state and all
 fifteen acknowledged research states. Its 234 start observations and strongest
 limits are carried through the existing maintenance merge. The original
 collector, response assessment, pagination and publication remain unchanged.
+
+Official GET inputs returning HTTP 500 receive the same single retry as HTTP
+503, with a persisted minimum 30-second delay. Existing stronger publisher
+limits, Retry-After, physical and inventory spacing still apply. A second
+failure stops collection and preserves last-good data. Access refusals and
+rate limits retain their existing stop behavior. Calendar POST requests are
+unchanged by this GET retry extension.

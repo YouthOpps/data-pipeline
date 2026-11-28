@@ -6089,7 +6089,7 @@ def fetch_public(url):
         status, headers, body = request_bytes(reviewed, publisher=True)
         if status == 200:
             return status, headers, body
-        if status == 503 and attempt == 0:
+        if status in (500, 503) and attempt == 0:
             with locked_budget():
                 state = load_budget()
                 now = time.time()
