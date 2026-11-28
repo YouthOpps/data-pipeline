@@ -345,3 +345,30 @@ lost timing state. The first handoff uses the separate maintainer approval
 that bound this source and its genuine QA lineage.
 
 If a browse page has no native inventory configuration or more than one, collection stops. Failure metadata gives the configuration count, requested inventory type and page, and a SHA-256 fingerprint of the decoded HTML encoded as UTF-8. The response text is kept out of the public error message.
+
+## Robots response investigation — issue #524
+
+The 28 November production attempt received nonempty robots text without a
+user-agent group, and preserved twelve last-good records. The original body
+was not retained, so its exact cause remains unconfirmed. A separately reviewed
+single-request GitHub Actions observation used the original transport and
+retained state. It returned HTTP 200 and a 92-byte valid robots document with
+only MSNBot and bingbot groups. The unchanged parser accepted it for YouthOpps.
+No policy rule was relaxed. Future invalid responses report classification,
+character count and SHA-256 without copying the response into public metadata.
+
+The producer imports the exact reviewed observation's timing through
+`YFE_ROBOTS_RESEARCH_HANDOFF`. It authenticates the retired single-use research
+workflow, exact job inventory and artifact digest, and merges the full retained
+constraints by MAX and request-start union. Subsequent producer revisions must
+carry the same marker and retain the resulting bounds. The prior unknown 429
+history, refusal state and stronger pacing remain effective.
+
+Research https://github.com/YouthOpps/data-pipeline/actions/runs/46164244636
+retained encrypted headers/body, complete state snapshots and actual transport
+receipts in artifact 15271221284 with SHA-256
+`bc32ffbf0ad761fd3a974a605c9da736705712c04352e2dff990cea0d7d6622d`.
+This scoped maintenance preserves opportunity parsing, identity, publication
+and expiry. A fresh complete production refresh and live indexing remain the
+acceptance evidence for recovery; the single robots observation is not a full
+native collection.
