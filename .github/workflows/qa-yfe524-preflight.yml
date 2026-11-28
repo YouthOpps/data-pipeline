@@ -1,0 +1,19 @@
+name: Verify original Youth for Europe research startup without publisher access
+on:
+  push:
+    branches: [qa/524-yfe-preflight]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -B .github/qa/yfe524/preflight.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
