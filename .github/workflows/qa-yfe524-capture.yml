@@ -1,0 +1,29 @@
+name: Reviewed Youth for Europe robots capture
+on:
+  push:
+    branches: [qa/524-yfe-robots-capture]
+permissions:
+  contents: read
+  actions: read
+  issues: read
+jobs:
+  capture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -B .github/qa/yfe524/capture.py
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: yfe524-evidence
+          path: ${{ runner.temp }}/yfe524-evidence
+          if-no-files-found: error
+          retention-days: 90
