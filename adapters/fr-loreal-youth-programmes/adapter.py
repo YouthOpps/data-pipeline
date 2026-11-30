@@ -874,7 +874,7 @@ def robot_policy(journal, body, status):
     text = body.decode('utf-8-sig', 'strict')
     meaningful = [line.split('#', 1)[0].strip() for line in text.splitlines()]
     meaningful = [line for line in meaningful if line]
-    if (re.search(r'<(?:/?[a-z][a-z0-9:-]*(?:\s|>|/)|!doctype\b)', text, re.I)
+    if (re.search(r'<(?:/?[a-z][a-z0-9:-]*(?:\s|>|/)|!doctype\b)', '\n'.join(meaningful), re.I)
             or any(':' not in line for line in meaningful)):
         raise Stop('Malformed REP document; no permission inferred')
     groups, agents, rules, directives = [], [], [], []
