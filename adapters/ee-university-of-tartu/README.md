@@ -1,4 +1,4 @@
-# University of Tartu current opportunities
+# University of Tartu exchange application rounds
 
 This standalone standard-library adapter collects the official
 [open-calls table](https://ut.ee/en/open-calls) and the linked
@@ -12,26 +12,33 @@ Public access is not an open licence. Original notice links, University of
 Tartu attribution and bounded factual summaries are retained. It never signs
 in, accesses SoleMOVE applications or crawls external course destinations.
 
-The current-call table determines inventory, excluding upcoming competitions,
-evergreen scholarship directories and historical partner accordions. Every
-named exchange destination must have a matching explicitly dated detail;
+The current-call and announced upcoming-round tables determine inventory.
+Evergreen scholarship directories and historical partner accordions are outside
+that inventory. Every current exchange destination must have a matching dated detail;
 ENLIGHT heading links expand into individual course records, with duplicate
 and full-link coverage checks. Unknown current-call routes or changed content
 boundaries fail instead of publishing a partial inventory.
+The current section may be titled “Competitions currently open” or “Application
+rounds currently open.” The publisher's four-dash row explicitly reports zero
+open rounds. The adapter can still index officially announced upcoming rounds
+with unknown application status and the publisher's exact date precision. If
+both inventories contain no records, the existing nonempty validation preserves
+the last-good data and reports a failure.
 
 Stable IDs hash the source slug and exchange title/year identity or ENLIGHT
-course URL, truncated to 24 hex characters. The parent deadline and dated
-partner heading must agree; ENLIGHT's abbreviated closing year comes from
-its article publication year. The complete actual current hub and ENLIGHT
-article state 15 November, with the article dated 8 October 2026; neither
-primary content states a closing clock or timezone. The adapter therefore
-publishes `2026-11-15` as a calendar date rather than inventing a Tallinn
-microsecond cutoff. Date-only status and cleanup use the shared index's UTC
-closing-calendar-day convention, not a claim about the publisher's clock.
+course URL, truncated to 24 hex characters. Upcoming rows use the set of official
+programme links and application year. The parent deadline and dated
+partner heading must agree. ENLIGHT's abbreviated closing year comes from
+its article publication year. The previously listed ENLIGHT round gave a
+15 November deadline in its 8 October 2026 article and the open-calls table.
+The adapter represents that deadline as the calendar date `2026-11-15`.
+The shared index applies its UTC closing-calendar-day convention to date-only
+deadlines.
 University student affiliation is not citizenship: eligible-country arrays
 remain empty. Exchange host countries come from explicit destination headings;
 ENLIGHT named host institutions remain attributed summary evidence without
-inferred country codes. Categories use the supported training/exchange offer.
+inferred country codes. Categories distinguish study mobility, the explicitly
+named research grant and the Erasmus+ traineeship.
 
 Run from this folder:
 
@@ -299,3 +306,127 @@ qualify this change. Earlier genuine native evidence retains its original code
 and date attribution; no new publisher collection, current factual review,
 complete native replay or production run is claimed. The maintainer alone owns
 workflow/state coordination and the maintenance rollout for issue #328.
+
+## Reviewed continuity repair — issue #419
+
+This revision supersedes the header-only 429 behavior described above. Every
+received publisher body, including robots and 429 responses, is bounded and
+assessed before a matching physical receipt can settle its owner. Current 429
+count, minimum 1800-second embargo and doubling of the retained interval/page
+gap are committed before fallible Retry-After parsing or historical exponential
+floors. All three complete HTTP-date forms are supported. Ambiguous combined
+Retry-After fields retain the positive MAX and leave the transaction pending.
+Duplicate Content-Length, conflicting transfer framing, unsupported coding,
+truncated bodies, unknown response outcomes and close/IO failures remain barriers.
+Ordinary robots 403 unavailability differs from an explicit human challenge.
+
+The finite recovery covers exactly nineteen proved pre-request missing-owner
+attempts, October 30 through November 17, following owned attempt 40927206756/1.
+It authenticates the complete forty-five-attempt ancestry, exact jobs, immutable
+producer source/workflow and each missing artifact inventory, then decodes the
+real nine-key artifact 12921456341 (1059-byte ZIP). An unexpected missing owner
+still stops restoration. This does not identify or claim to fix the hidden
+metadata subcause of the first historical failure.
+
+The explicit schema-3 transition preserves the full original research
+provenance, all forty-six known historical/native timing observations and every
+retained MAX/OR constraint. Job completion bounds extend administrative quiet
+and observation time only; they are not physical request starts or receipts.
+`legacy_429_history=unknown`, `legacy_hold_history=unlogged_fields_unknown` and
+unlogged historical owner/receipt uncertainty remain explicit. No old UUID or
+completed receipt is invented. Schema 4 gives only newly admitted physical,
+policy and logical work exact owners and matching receipts. Every intended
+compiled competition semantic guard may settle its own logical owner only when
+all physical/policy work is assessed and no persistence/refusal barrier exists.
+The parser, record schema, competition frontier and publication behavior remain
+unchanged; a changed current-call table still fails collection.
+
+A narrowly typed metadata transport/status/JSON failure may produce a distinct
+no-effect artifact after clean execution closure. It contains no pacing state
+or allowance. Its exact run/head/source code and original artifact digest are
+authenticated before traversal to the preceding owned state. Untrusted metadata,
+pending/stronger state, any existing output/family namespace, any publisher entry,
+journal commit or cleanup fault cannot be covered by that receipt. Exclusive
+flock authority, the original temporary root/private parent and exact journal
+bytes are checked around access/persistence/export; foreign generations remain
+untouched.
+
+The local family was absent at audit. Ordinary startup cannot bootstrap it.
+Initializer, first-native and hosted-producer approval markers are all `None`.
+The explicit initializer requires a reviewed machine/source/state-bound packet,
+refuses an existing family or retained outside authority, and preserves a one-use
+native claim. A fixed sibling authority retains the original temporary parent,
+family, journal, initializer receipt and lifecycle-lock identities. Moving the
+family and copying its initial bytes cannot create another allowance. A separate
+one-use controller records the original initializer subprocess exit and complete
+JSON before an outside success proof; healthy files after a failed close are not
+success. The maintainer supplies that exact observed proof digest to a separately
+PID-gated native launcher. Its outside one-use claim and pipe-delivered original
+claim identity survive a family move. Source and observer preflight verify this
+authority before metadata, claims and every wire. An independent localhost RAM
+observer must match the exact source/test/controller and process before native
+access. Its external controller records full response segments,
+physical owners, journal acknowledgments, logical inputs, original stdout and
+final durable bytes, and survives success or failure. It never initializes state.
+
+Private controls exercise the authentic ZIP through both returned and raised
+302 branches, full finite bridge drift negatives, real retained-FD faults, all
+sixteen original semantic guards, long restore/main/export boundaries, typed
+receipt barriers, initializer/readiness negatives and RAM failure lifetime. The
+original live test is unchanged and has **not** been run for this revision.
+Publisher access, initialization, workflow activation and merge require the
+maintainer's separate readiness decision for [issue #419](https://github.com/YouthOpps/data-pipeline/issues/419).
+
+## Announced upcoming application rounds
+
+The factual catalogue also includes the official open-calls hub’s announced
+upcoming application rows. These programmes are for University of Tartu students.
+Each official grouped row retains its programme links, published target group,
+support and application period. Month-only dates stay verbatim in the summary
+and have a null deadline. An explicit day retains its exact date. Every
+upcoming record has unknown application status and an upcoming tag. No application
+opening is inferred from a future deadline. IDs use the official link set and
+application year, independent of row order and mutable titles.
+
+The retained genuine 17 November response has zero current rounds and ten
+announced upcoming rows. Nine specify only a month and year, and Erasmus+ studies
+specifies 8 March 2027. This historical replay established parser semantics. Fresh hosted collection
+46414817937 subsequently passed the original native test and actual website
+consumer with ten raw/current records and zero rows for its empty control. The original current-call parsers and their established identities are
+preserved.
+
+Native official programme URLs and partner accordion UUID fragments identify
+announced rows. The link set plus application year rejects repeated identities
+within a complete table. Publisher titles and row order do not define IDs.
+The explicitly named Utrecht research grant is classified as grants, Erasmus+
+traineeship as internships, and study mobility as training.
+
+## Settled research continuation
+
+The exact 17 November hosted research archive 14374890675 contains the complete
+settled successor to the paused 45-attempt production ancestry. Its SHA-256 is
+`7a751454f36ab667338715463476fa6a524d86451931e54694a478a47da76de0`.
+The authentic schema-4 terminal retains 48 timing observations, all legacy
+unknown-history markers, research provenance, restriction maxima and completed
+physical, policy and logical receipts. Twelve journal acknowledgements and both
+HTTP 200 responses are retained. The native collection failed only on the old
+table-heading semantic guard. This archive establishes access-state continuity,
+not successful source collection.
+
+The source authenticates the exact run 44185051793/1, job 134399227862, source
+head, latest research attempt, artifact identity and digest before admitting
+this successor. The transition applies only while the production ancestry is
+exactly the reviewed 45 attempts ending at 44169842563/1. New owned production
+artifacts continue through the ordinary exact-owner decoder. The older expired
+issuer ZIP is not substituted with an invented state. The complete successor
+already preserves its known MAX values and all uncertainty. The hosted producer handoff retains the independently reviewed fresh terminal
+from run 46414817937/1, artifact 15375929097. It has 50 timing observations,
+two HTTP 200 responses and twelve journal acknowledgements, with all prior
+restrictions and unknown-history flags preserved. The genuine current hub now
+specifies six exact 14 January 2027 deadlines, one 8 March 2027 deadline and
+three month-only deadlines. All ten announced records retain unknown status.
+Local activation remains OFF. Normal production and live publication are
+verified separately after merging.
+
+Fresh native evidence: [issue comment 7277992621](https://github.com/YouthOpps/data-pipeline/issues/419#issuecomment-7277992621).
+Independent terminal acceptance: [issue comment 7278058702](https://github.com/YouthOpps/data-pipeline/issues/419#issuecomment-7278058702).
