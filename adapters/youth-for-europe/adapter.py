@@ -248,8 +248,12 @@ def check_robots(url):
     ):
         kind = "HTML" if re.search(r"<(?:!doctype|html|head|body|title)\b", text, re.I) else "text"
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
-        titles = PublicHtml(text).root.find(lambda node: node.tag == "title")
-        title = clean_text(titles[0].text()).casefold() if len(titles) == 1 else ""
+        try:
+            titles = PublicHtml(text).root.find(lambda node: node.tag == "title")
+            title = clean_text(titles[0].text()).casefold() if len(titles) == 1 else ""
+            title_count = len(titles)
+        except (ValueError, RecursionError):
+            title, title_count = "", -1
         title_labels = {
             "database error": "database_error",
             "error establishing a database connection": "database_error",
@@ -266,7 +270,7 @@ def check_robots(url):
         raise AdapterError(
             "Robots policy has no user-agent group: "
             f"kind={kind}, characters={len(text)}, sha256={digest}, "
-            f"title_count={len(titles)}, title_label={title_label}, "
+            f"title_count={title_count}, title_label={title_label}, "
             f"title_characters={len(title)}, title_sha256={title_digest}", "access"
         )
     agent = _USER_AGENT.split("/", 1)[0].lower()
