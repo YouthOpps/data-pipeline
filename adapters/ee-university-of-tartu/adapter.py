@@ -2298,6 +2298,8 @@ def prepare_collection():
     global _COLLECTION_LOCK_ID, _PUBLISHER_GATE_FAILED, _LOCAL_PRE_RESTORE_VERSION
     if _PUBLISHER_GATE_FAILED:
         raise AdapterError("Publisher completion persistence failed", "access")
+    if hosted_qa_mode() and not _RESTORED:
+        verify_hosted_qa_identity()
     if os.environ.get("GITHUB_ACTIONS") != "true":
         if _LOCAL_INITIALIZATION_APPROVAL is None or _LOCAL_NATIVE_APPROVAL is None:
             raise AdapterError(
@@ -2528,8 +2530,11 @@ def reviewed_local_legacy_state():
 def verify_local_publisher_start():
     """Recheck remote continuity after the local startup quiet guard."""
     global _LOCAL_FIRST_ACCESS_CHECKED
-    if os.environ.get("GITHUB_ACTIONS") == "true" or _LOCAL_FIRST_ACCESS_CHECKED:
+    qa = hosted_qa_mode()
+    if (os.environ.get("GITHUB_ACTIONS") == "true" and not qa) or _LOCAL_FIRST_ACCESS_CHECKED:
         return
+    if qa:
+        verify_hosted_qa_identity()
     latest = latest_family_run()
     current = (_SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS)
     if latest != _RESTORED_LATEST or current != _RESTORED_HISTORY:
@@ -2537,7 +2542,8 @@ def verify_local_publisher_start():
             "Family history changed before local publisher access", "access"
         )
     local_workflow_definition()
-    verify_observer_readiness(_LOCAL_NATIVE_APPROVAL)
+    if not qa:
+        verify_observer_readiness(_LOCAL_NATIVE_APPROVAL)
     _LOCAL_FIRST_ACCESS_CHECKED = True
 
 
@@ -2723,7 +2729,7 @@ def scan_family_history():
     global _SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS
     global _ORDERED_ATTEMPTS
     _SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS = {}, {}, {}
-    hosted = os.environ.get("GITHUB_ACTIONS") == "true"
+    hosted = os.environ.get("GITHUB_ACTIONS") == "true" and not hosted_qa_mode()
     current_id, current_attempt = current_run_identity() if hosted else (None, None)
     if not hosted:
         local_workflow_definition()
@@ -3178,6 +3184,8 @@ def export_family_artifact():
     """Atomically export trusted state; invalidate only our output generation."""
     global _EXPORTED_ID
     path = os.environ.get("TARTU_PACING_ARTIFACT_PATH")
+    if hosted_qa_mode():
+        raise AdapterError("QA uses distinct nonproducer state evidence", "access")
     if not path:
         return
     if not _STATE_TRUSTED or _PUBLISHER_GATE_FAILED:
@@ -3279,7 +3287,12 @@ def restore_family_artifact():
     if not hosted:
         verify_local_authority()
     incoming, latest = resolve_remote_continuity()
-    if hosted:
+    if hosted_qa_mode():
+        if latest != (44169842563, 1, SOURCE_ID) or len(_SCANNED_HISTORY) != 45:
+            raise AdapterError("Exact paused production history changed", "access")
+        incoming = merge_budget(incoming, validate_hosted_qa_approval())
+        _VERIFIED_REMOTE_CREATE = incoming
+    elif hosted:
         if _HOSTED_PRODUCER_APPROVAL is None:
             raise AdapterError(
                 "Reviewed native/producer approval remains OFF", "access"
@@ -3569,6 +3582,8 @@ def run():
         help="Write only this source to YouthOpps/data-source using DATA_SOURCE_TOKEN",
     )
     args = parser.parse_args()
+    if hosted_qa_mode():
+        raise AdapterError("Use the original nonpublishing QA test", "access")
     if args.publish:
         with phase("restore", 180):
             prepare_collection()
@@ -3725,6 +3740,8 @@ def header_rate_limit_response(response):
 _LOCAL_INITIALIZATION_APPROVAL = None
 _LOCAL_NATIVE_APPROVAL = None
 _HOSTED_PRODUCER_APPROVAL = None
+_HOSTED_QA_WITNESS = None
+_HOSTED_QA_APPROVAL = {'blocked': False, 'completed': 1794952752.2672188, 'continuity_anchor': '762dce04f4a42f32f4c151dc4ee299679463eda71fbf7251806498905d0cdd6f', 'family': 'youthopps-ee-university-of-tartu-publisher-v1', 'in_flight': False, 'interval': 12.2, 'inventory_completed': 1794952752.2672188, 'legacy_429_history': 'unknown', 'legacy_hold_history': 'unlogged_fields_unknown', 'legacy_transaction_history': 'owner_and_receipts_unlogged_unknown', 'logical': {'id': 'de0207c8065dc2ac566c923688a89958', 'pending': False, 'receipt': {'assessment': {'reason': 'compiled semantic guard'}, 'completed': 1794952752.306917, 'owner': 'de0207c8065dc2ac566c923688a89958'}, 'started': 1794952659.3664255, 'target': ''}, 'observed_429_since_transition': 0, 'observed_at': 1794952752.306917, 'page_gap': 30, 'physical': {'id': 'ad9192aa7f32cdf0aa69bd56c8e183b0', 'pending': False, 'receipt': {'assessment': {'body_sha256': '368c8d45209cb5d7ace214258d8f7309c2a6287a52b0557fefa10b7866562943', 'bytes': 416580, 'status': 200, 'url': 'https://ut.ee/en/open-calls'}, 'completed': 1794952752.2672234, 'owner': 'ad9192aa7f32cdf0aa69bd56c8e183b0'}, 'started': 1794952750.6066802, 'target': 'https://ut.ee/en/open-calls'}, 'policy': {'id': 'db4a48631265e7583aa0c4c60578a07d', 'pending': False, 'receipt': {'assessment': {'body_sha256': '9e3d71b1d54337ff9e485a454152239851a436dd4c523b8f29527db4a5360df7', 'bytes': 1809, 'kind': 'REP assessed', 'status': 200, 'target': 'https://ut.ee/en/open-calls', 'url': 'https://ut.ee/robots.txt'}, 'completed': 1794952738.4065042, 'owner': 'db4a48631265e7583aa0c4c60578a07d'}, 'started': 1794952737.659077, 'target': 'https://ut.ee/en/open-calls'}, 'rate_limit_until': 0, 'research_provenance': {'all_actual_log_hash_manifest_sha256': '5c73fbcf8b9aa11f11a6d53d237b352c9db3d366efd0da027cb86c69873cdbb1', 'complete_history_manifest_sha256': 'dd42a0939f62bde63c1e343dc2918afd0e532625df473d995232193f496ca945', 'exact_cancelled_no_job_count': 1, 'executed_completion_upper_bounds': 10, 'in_flight_legacy_semantics': 'Unknown old semantics; False proposed ONLY for explicitly reviewed one-off transition, never old-schema default', 'kind': 'explicit_unknown_legacy_transition', 'legacy_429_history': 'unknown', 'legacy_hold_history': 'unlogged_fields_unknown', 'legacy_wrapper_count': 11, 'old_local_journal': 'AUTHENTIC_ABSENT_NOT_ZERO', 'scope': 'Complete ten actual success logs provide no recovered content refusal; unlogged headers/strikes remain unknown. Old job completions are conservative upper bounds, not actual request starts.', 'source': 'ee-university-of-tartu'}, 'schema': 4, 'starts': [1792104166.4833934, 1792104167.3899724, 1792104179.590142, 1792104179.5919755, 1792104180.4125512, 1792104180.6398733, 1792104197.3905509, 1792104197.3911424, 1792104197.6323326, 1792104199.693189, 1792434260.4229486, 1792434278.223312, 1792434290.9225087, 1792434308.7228436, 1792513551.378799, 1792513569.1790934, 1792513582.0890417, 1792513599.889297, 1792600910.2536979, 1792600928.0540497, 1792600940.897707, 1792600958.6980371, 1792687374.4581275, 1792687392.25813, 1792687405.0141888, 1792687422.8144817, 1792773171.1150548, 1792773188.9154086, 1792773201.656748, 1792773219.4571614, 1792855647.5008998, 1792855665.3011847, 1792855678.1224592, 1792855695.9227967, 1792942687.2392924, 1792942705.0396755, 1792942717.835842, 1792942735.6361632, 1793038724.2248912, 1793038737.0437832, 1793122301.3047464, 1793122314.019934, 1793210204.7744994, 1793210218.0599513, 1793297101.902864, 1793297114.8489358, 1794952719.175693, 1794952750.6066098], 'until': 1794952719.1755428}
 _ORDERED_ATTEMPTS = []
 _REMOTE_CONTINUITY = None
 _TEMP_ROOT_FD = None
@@ -5219,6 +5236,112 @@ def verify_observer_readiness(native):
     return status
 
 
+def hosted_qa_mode():
+    return _HOSTED_QA_APPROVAL is not None
+
+
+def validate_hosted_qa_approval():
+    state = validate_budget(_HOSTED_QA_APPROVAL)
+    require_modern_state(state)
+    if canonical_digest(state) != "c54ae55fb56f99094839257f8305b0871ef6a7e196244a312bf7b0f8c11a6b92":
+        raise AdapterError("Exact research terminal changed", "access")
+    if state["blocked"] or state["in_flight"] or any(
+        state[k]["pending"] for k in ("physical", "policy", "logical")
+    ):
+        raise AdapterError("Research terminal is not settled", "access")
+    return state
+
+
+def verify_hosted_qa_identity():
+    validate_hosted_qa_approval()
+    repo = "YouthOpps/data-pipeline"
+    branch = "qa/tartu419-upcoming-native"
+    path = ".github/workflows/qa-tartu419-upcoming-native.yml"
+    expected = {
+        "GITHUB_ACTIONS": "true", "GITHUB_REPOSITORY": repo,
+        "GITHUB_REF": "refs/heads/" + branch,
+        "GITHUB_WORKFLOW_REF": f"{repo}/{path}@refs/heads/{branch}",
+        "GITHUB_EVENT_NAME": "push", "GITHUB_RUN_ATTEMPT": "1",
+        "GITHUB_JOB": "native", "GITHUB_ACTOR_ID": "12278069",
+    }
+    if (
+        any(os.environ.get(k) != v for k,v in expected.items())
+        or "DATA_SOURCE_TOKEN" in os.environ or "TARTU_PACING_ARTIFACT_PATH" in os.environ
+        or _HOSTED_PRODUCER_APPROVAL is not None
+        or _LOCAL_INITIALIZATION_APPROVAL is not None
+        or _LOCAL_NATIVE_APPROVAL is not None
+        or not callable(_HOSTED_QA_WITNESS)
+    ):
+        raise AdapterError("Exact nonpublishing QA environment required", "access")
+    head = os.environ.get("GITHUB_SHA", "")
+    run_text = os.environ.get("GITHUB_RUN_ID", "")
+    if not re.fullmatch(r"[0-9a-f]{40}",head) or not re.fullmatch(r"[1-9][0-9]*",run_text):
+        raise AdapterError("QA run identity invalid", "access")
+    run = int(run_text)
+    with open(os.environ["GITHUB_EVENT_PATH"], "rb") as stream:
+        event = json.loads(stream.read(262145))
+    if (
+        event.get("created") is not True or event.get("forced") is not False
+        or event.get("deleted") is not False or event.get("before") != "0"*40
+        or event.get("after") != head or event.get("ref") != expected["GITHUB_REF"]
+        or event.get("sender",{}).get("id") != 12278069
+    ):
+        raise AdapterError("Initial branch creation required", "access")
+    grant = None
+    for page in range(1,11):
+        comments = workflow_api(f"/issues/419/comments?per_page=100&page={page}")
+        if not isinstance(comments,list) or len(comments)>100:
+            raise AdapterError("Review comment inventory invalid", "access")
+        for comment in comments:
+            if (comment.get("user",{}).get("id") == 12278069
+                and f"Approved Tartu upcoming QA head {head}" in comment.get("body","").splitlines()):
+                if grant is not None:
+                    raise AdapterError("Ambiguous exact QA approval", "access")
+                grant=comment["id"]
+        if len(comments)<100:
+            break
+    else:
+        raise AdapterError("Incomplete review comment inventory", "access")
+    if grant is None:
+        raise AdapterError("Exact committed QA head lacks independent approval", "access")
+    status=workflow_api(f"/actions/runs/{run}/attempts/1")
+    if (
+        status.get("id") != run or status.get("run_attempt") != 1
+        or status.get("event") != "push" or status.get("status") != "in_progress"
+        or status.get("path") != path or status.get("head_sha") != head
+        or status.get("head_branch") != branch
+        or status.get("repository",{}).get("full_name") != repo
+        or status.get("head_repository",{}).get("full_name") != repo
+        or type(status.get("workflow_id")) is not int
+        or status["workflow_id"] == _WORKFLOW_ID
+    ):
+        raise AdapterError("Real QA run identity changed", "access")
+    workflow=status["workflow_id"]
+    definition=workflow_api(f"/actions/workflows/{workflow}")
+    inventory=workflow_api(f"/actions/workflows/{workflow}/runs?per_page=100")
+    jobs=workflow_api(f"/actions/runs/{run}/attempts/1/jobs?per_page=100")
+    rows=inventory.get("workflow_runs",[])
+    values=jobs.get("jobs",[])
+    if (
+        definition.get("id") != workflow or definition.get("path") != path
+        or definition.get("state") != "active"
+        or inventory.get("total_count") != 1 or len(rows)!=1
+        or rows[0].get("id") != run or rows[0].get("run_attempt") != 1
+        or rows[0].get("head_sha") != head
+        or jobs.get("total_count") != 1 or len(values)!=1
+        or values[0].get("run_id") != run or values[0].get("run_attempt") != 1
+        or values[0].get("head_sha") != head or values[0].get("head_branch") != branch
+        or values[0].get("name") != "native" or values[0].get("status") != "in_progress"
+    ):
+        raise AdapterError("One exclusive native job required", "access")
+    local_workflow_definition()
+    if source_revision_digest(head) != source_file_digest():
+        raise AdapterError("Native source differs from committed revision", "access")
+    _HOSTED_QA_WITNESS()
+    return {"workflow_id":workflow,"run_id":run,"run_attempt":1,"head_sha":head,
+            "ref":expected["GITHUB_REF"],"job_id":values[0]["id"],"grant":grant}
+
+
 def validate_hosted_approval():
     approval = _HOSTED_PRODUCER_APPROVAL
     if not isinstance(approval, dict) or set(approval) != {
@@ -5330,23 +5453,29 @@ def completed_attempt_inventory(run, *, include_current):
 
 _SEMANTIC_GUARD_SITES = frozenset(
     {
-        ("date_deadline", 155),
-        ("current_rows", 176),
-        ("current_rows", 191),
-        ("current_rows", 217),
-        ("current_rows", 220),
-        ("partner_records", 273),
-        ("partner_records", 305),
-        ("partner_records", 309),
-        ("enlight_records", 324),
-        ("enlight_records", 328),
-        ("enlight_records", 330),
-        ("enlight_records", 343),
-        ("enlight_records", 352),
-        ("enlight_records", 354),
-        ("enlight_records", 375),
-        ("enlight_records", 389),
-        ("collect_body", 398),
+        ('date_deadline', 156),
+        ('current_rows', 177),
+        ('current_rows', 221),
+        ('current_rows', 192),
+        ('current_rows', 218),
+        ('partner_records', 310),
+        ('partner_records', 274),
+        ('partner_records', 306),
+        ('enlight_records', 325),
+        ('enlight_records', 329),
+        ('enlight_records', 331),
+        ('enlight_records', 390),
+        ('enlight_records', 344),
+        ('enlight_records', 353),
+        ('enlight_records', 355),
+        ('enlight_records', 376),
+        ('upcoming_records', 404),
+        ('upcoming_records', 477),
+        ('upcoming_records', 423),
+        ('upcoming_records', 429),
+        ('upcoming_records', 451),
+        ('upcoming_records', 436),
+        ('upcoming_records', 446),
     }
 )
 
