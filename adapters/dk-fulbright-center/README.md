@@ -553,3 +553,21 @@ handled and its response context has closed successfully. Entry, body or
 close failures prevent another publisher opener in the same collection.
 An ordinary connection failure before any response still follows the
 existing bounded retry path.
+
+
+The complete original nonpublishing test at run 46415621757 used the reviewed
+close-handling candidate and 25 actual HTTP 200 responses. It replayed every
+non-robots document and validated all 33 raw and 30 eligible records through
+the current website consumer. The actual expired subset also produced a valid
+empty publication input. Complete response evidence was retained encrypted.
+
+The production continuation authenticates the retired native workflow, exact
+job, public-key and encrypted-result artifacts, and the separately reviewed
+terminal budget. It merges this budget above the genuine original production
+owner 46301141313/1 before publication. Later owners must preserve the inherited
+stronger scalar constraints, unknown-history flags and relevant rolling starts.
+The original #387 floor remains in force. No failure or request outcome is
+reclassified by this handback.
+
+Native evidence: https://github.com/YouthOpps/data-pipeline/actions/runs/46415621757
+Reviewed continuation: https://github.com/YouthOpps/data-pipeline/issues/343#issuecomment-7278368030

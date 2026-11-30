@@ -3469,7 +3469,30 @@ def production_maintenance_state(incoming):
         ) from None
 
 
-_DENMARK_CLOSE_HANDOFF = None
+_DENMARK_CLOSE_HANDOFF = {'decision': 'https://github.com/YouthOpps/data-pipeline/issues/343#issuecomment-7278368030',
+ 'proof_sha256': 'ad01e0e0087d59c79e24122b6214e84edb4372222904c48430e438d89b18ba28',
+ 'predecessor': [46301141313,
+                 1,
+                 'dk-fulbright-center',
+                 '44262b9f104c53c3dfb63d0b7849d213fdb6a5d5'],
+ 'predecessor_state_sha256': '50257f088d6eb3283a1859fc91316438d47c4059cf889d833f7f727a8d8ff84a',
+ 'state_sha256': 'a761e92af6100cf3748f0d5ce5eb5b62456bbf3ba998123e0ff86db9191f6e1b',
+ 'state_base64': 'eyJibG9ja2VkIjpmYWxzZSwiY29tcGxldGVkIjoxNzk2MDQxMjA4LjIwMDkzMDQsImNvbXBsZXRlZF9mbGlnaHRfaWQiOiI4OWE5YjgxNzI3NDAzMmQwZjQxMWJhM2I1ZDkzYmY2YyIsImNvbXBsZXRlZF9yZXF1ZXN0X2lkIjoiNWY5YTg4NzJjNzA4ZmVhYzJmNmZiZjA1ODIzMGQ0OTAiLCJmYW1pbHkiOiJ5b3V0aG9wcHMtZGstZnVsYnJpZ2h0LWNlbnRlci1wdWJsaXNoZXItdjEiLCJmbGlnaHRfaWQiOiI4OWE5YjgxNzI3NDAzMmQwZjQxMWJhM2I1ZDkzYmY2YyIsImZsaWdodF9raW5kIjoicG9saWN5IiwiZmxpZ2h0X3N0YXJ0ZWQiOjE3OTYwNDExOTQuNDcyNDQyMiwiaW5fZmxpZ2h0IjpmYWxzZSwiaW50ZXJ2YWwiOjEyLjIsImxhc3RfaW52ZW50b3J5X2NvbXBsZXRlZCI6MTc5NjA0MDcyOC4zNzg4MjI4LCJsZWdhY3lfcG9saWN5X2hpc3RvcnlfdW5rbm93biI6dHJ1ZSwibGVnYWN5X3JhdGVfaGlzdG9yeV91bmtub3duIjp0cnVlLCJub3RfYmVmb3JlIjoxNzk2MDQxMjIwLjQwMDkzMDQsIm9ic2VydmVkX2F0IjoxNzk2MDQxMjA4LjIwMDkzMDQsInBhZ2VfaW50ZXJ2YWwiOjMwLCJyYXRlX2xpbWl0X3N0cmlrZXMiOjAsInJhdGVfbGltaXRfdW50aWwiOjAsInJlcXVlc3RfaWQiOiI1ZjlhODg3MmM3MDhmZWFjMmY2ZmJmMDU4MjMwZDQ5MCIsInJlcXVlc3RfaW52ZW50b3J5IjpmYWxzZSwicmVxdWVzdF9vdXRjb21lIjoicmVzcG9uc2VfYXNzZXNzZWQiLCJyZXF1ZXN0X3N0YXJ0ZWQiOjE3OTYwNDEyMDYuNDc3MTYzMywic2NoZW1hIjozLCJzdGFydHMiOlsxNzk2MDQxMTYyLjg4NTU2ODEsMTc5NjA0MTE4NC42MDg1NDEsMTc5NjA0MTIwNi40NzcxNjMzXX0=',
+ 'native': {'workflow': 435623892,
+            'path': '.github/workflows/verify-dk-fulbright-490-native.yml',
+            'branch': 'qa/490-dk-fulbright-native-1130',
+            'run': 46415621757,
+            'head': 'c008b8bf185da86729081809f1b5cb8b726c2268',
+            'job': 141837436059,
+            'disposition': 'accepted_native',
+            'artifacts': [{'id': 15377916767,
+                           'name': 'denmark490-native-46415621757-1',
+                           'digest': 'sha256:f33a8cc8bbad7204f5b7d7d4bfc3aa7abfcd6717977e14af9999df9a1fcae534',
+                           'size_in_bytes': 983867},
+                          {'id': 15376496144,
+                           'name': 'denmark490-recovery-key-46415621757-1',
+                           'digest': 'sha256:2fec6e80c13948519f62b6542e0b03a8200cb034393977c7d49ec356c9885b46',
+                           'size_in_bytes': 626}]}}
 
 
 def apply_denmark_close_handoff(incoming, latest):
