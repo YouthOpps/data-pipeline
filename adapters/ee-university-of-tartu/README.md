@@ -390,3 +390,9 @@ specifies 8 March 2027. This static replay proves parser semantics only. Fresh
 collection, authenticated state continuation and production acceptance remain
 pending. The original current-call parsers and their established identities are
 preserved.
+
+Native official programme URLs and partner accordion UUID fragments identify
+announced rows. The link set plus application year rejects repeated identities
+within a complete table. Publisher titles and row order do not define IDs.
+The explicitly named Utrecht research grant is classified as grants, Erasmus+
+traineeship as internships, and study mobility as training.

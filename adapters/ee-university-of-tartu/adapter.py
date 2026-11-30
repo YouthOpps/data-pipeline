@@ -450,9 +450,14 @@ def upcoming_records(content):
         if identity in identities:
             raise AdapterError("Duplicate announced programme round", "parse")
         identities.add(identity)
+        categories = ["training"]
+        if links == ["https://ut.ee/en/node/115099"]:
+            categories = ["grants"]
+        elif links == ["https://ut.ee/en/content/erasmus-traineeship-grant"]:
+            categories = ["internships"]
         record = make_record(
             "Upcoming exchange round: " + cells[0].text(),
-            links[0], ["training"], tags=["exchange", "upcoming"],
+            links[0], categories, tags=["exchange", "upcoming"],
             method="tartu-announced-application-round",
             evidence=[SOURCE_URL, *links],
         )
