@@ -333,3 +333,5 @@ complete job logs have SHA-256 `014f2afb6adb1bdb10e6c2991e3a0bea2cb03a3cc56d1692
 and `755ca07875a198f8915d91222888d95665c310d82d4c1a7816a1c583e88e5486`.
 
 Evidence: https://github.com/YouthOpps/data-pipeline/pull/502#issuecomment-7241751792
+
+GitHub workflow metadata failures report the numeric HTTP status, a request failure, or an invalid JSON response. Diagnostics omit request URLs, credentials, exception text and response bodies.
