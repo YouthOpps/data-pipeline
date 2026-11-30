@@ -205,6 +205,8 @@ def assess(a, test, retained):
             "actual_wall_start": current,
             "actual_monotonic_start": row["actual_start"],
         })
+    if requests[2]["actual_start"] - requests[1]["completion"] < max(30, final_state["page_interval"]):
+        raise ValueError("Actual programme page spacing failed")
     interval = final_state["interval"]
     if min(gaps) < max(12.2, interval):
         raise ValueError("The retained current pacing floor was not observed")

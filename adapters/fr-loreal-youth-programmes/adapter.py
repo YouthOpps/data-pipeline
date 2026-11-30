@@ -173,7 +173,7 @@ def extract_facts(document, url):
         tags = ['internship', 'apprenticeship', 'programme overview']
     else:
         required = ('seedz management trainee programme', 'for graduates', 'at least three strategic rotations',
-                    'more than 40 countries', 'permanent, full-time team member')
+                    'more than 40 countries', 'permanent, full-time team member', 'same market')
         summary = ('Official SeedZ graduate programme overview. Participants join as permanent full-time '
                    'employees and complete at least three rotations, mainly within one market. '
                    'The programme operates in more than 40 countries. Openings and eligibility depend on the individual role.')
@@ -872,6 +872,11 @@ def robot_policy(journal, body, status):
     if status != 200:
         raise Stop('REP unreachable or redirected; no follow')
     text = body.decode('utf-8-sig', 'strict')
+    meaningful = [line.split('#', 1)[0].strip() for line in text.splitlines()]
+    meaningful = [line for line in meaningful if line]
+    if (re.search(r'<(?:!doctype|html|head|body)\b', text, re.I)
+            or any(':' not in line for line in meaningful)):
+        raise Stop('Malformed REP document; no permission inferred')
     groups, agents, rules, directives = [], [], [], []
     saw_rule = False
     for line in text.splitlines():
