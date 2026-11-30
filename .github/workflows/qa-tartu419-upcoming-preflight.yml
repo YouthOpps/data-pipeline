@@ -1,0 +1,23 @@
+name: Verify authenticated Tartu upcoming continuation without publisher access
+on:
+  push:
+    branches: [qa/tartu419-upcoming-preflight]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    if: github.repository == 'YouthOpps/data-pipeline' && github.event.created == true && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify genuine complete source history and retained terminal
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B qa/tartu419/preflight.py
