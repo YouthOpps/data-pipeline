@@ -1620,14 +1620,309 @@ def hosted_authority():
     return binding, identity_proof, verify
 
 
+CI_QA = None
+NATIVE_TEST_EXPORT = None
+RESEARCH_REPO = 'YouthOpps/ai-workspace'
+RESEARCH_REPO_ID = 1410255493
+RESEARCH_OWNERS = [(435605132, '.github/workflows/qa-loreal-programme-hubs.yml', (46412749286, 141827571243, '8e33eaf60e6a8291e7d6d7ca89a5e5932a34155b', 'qa/468-loreal-programme-hubs'), 'First contact loreal468hubs', 'success', (15374713042, 'auth-detail-samples-loreal468hubs-46412749286-1', 458460, '3d50555294f744bffdd8ae77afc743759f0170ed65fb5a3848ec9399babde21f'))]
+RESEARCH_OBSERVATIONS = [{'pre_opener_wall': 1796039501.0172906, 'url': 'https://careers.loreal.com/robots.txt', 'request_id': '50b755028ff4410fbd87cc1cf186570b'}, {'pre_opener_wall': 1796039559.6344647, 'url': 'https://careers.loreal.com/en/internship-apprenticeship', 'request_id': 'bd9c71a604c04dd79c9f6c765e6ebd26'}, {'pre_opener_wall': 1796039617.2769182, 'url': 'https://careers.loreal.com/en/loreal-seedz-management-trainee-programme', 'request_id': 'a4397fce799f40ccbfaca13f51233816'}]
+TRANSFER_STATE = {'blocked': False,
+ 'completed': 1796039617.5030346,
+ 'completed_logical_id': '472b5445d07e4eb8a794eed6ac3c92d6',
+ 'completed_physical_id': 'a4397fce799f40ccbfaca13f51233816',
+ 'family': 'youthopps-loreal-careers-publisher-v1',
+ 'in_flight': False,
+ 'interval': 12.2,
+ 'inventory_completed': 1795115356.7506547,
+ 'legacy_policy_history_unknown': True,
+ 'legacy_rate_history_unknown': True,
+ 'logical_id': '472b5445d07e4eb8a794eed6ac3c92d6',
+ 'not_before': 1796039629.7030346,
+ 'observed_at': 1796039617.5030346,
+ 'outcome': 'response_assessed',
+ 'page_interval': 30,
+ 'physical_id': 'a4397fce799f40ccbfaca13f51233816',
+ 'physical_pending': False,
+ 'physical_started': 1796039603.204997,
+ 'policy': {'body_sha256': '7fb95a2afe090d45054483af9ff9158490361a79f62b738b48a2772506f822d1',
+            'legacy_allowed': True,
+            'new_allowed': True,
+            'status': 200,
+            'unavailable': False,
+            'url': 'https://careers.loreal.com/robots.txt'},
+ 'rate_limit_strikes': 0,
+ 'rate_limit_until': 0,
+ 'rates': [],
+ 'schema': 1,
+ 'starts': [1795079134.1527157,
+            1795079135.5604587,
+            1795079150.9773407,
+            1795079152.4012423,
+            1795086171.563193,
+            1795086175.0491414,
+            1795086194.6159022,
+            1795086198.1998827,
+            1795086809.2897613,
+            1795086811.7408485,
+            1795086829.0385857,
+            1795086831.6458833,
+            1795115305.37898,
+            1795115314.389591,
+            1795115345.865067,
+            1795115354.9078872,
+            1795116666.0746238,
+            1795116680.6515582,
+            1795116724.3214393,
+            1795116739.01927,
+            1795116782.6076846,
+            1795116797.6636367,
+            1796039486.3538616,
+            1796039501.0172906,
+            1796039545.7420459,
+            1796039559.6344647,
+            1796039603.204997,
+            1796039617.2769182],
+ 'target': 'https://careers.loreal.com/en/loreal-seedz-management-trainee-programme'}
+TRANSFER_SHA = '9bb5354a378c1458764c2b1638be6f07b982b6de0c8e84bbfe71927247893c4d'
+
+def qa_stop(stage):
+    problem = Stop("Hosted QA preflight could not verify " + stage)
+    problem.qa_stage = stage
+    raise problem
+
+
+def research_api(path):
+    """Read the approved public research owner using the job's read-only token."""
+    return api_bytes(RESEARCH_REPO, path)
+
+
+def matches(row, expected):
+    return isinstance(row, dict) and all(
+        type(row.get(key)) is type(value) and row.get(key) == value
+        for key, value in expected.items()
+    )
+
+
+def repository_owner(row):
+    return all(matches(row.get(key), {"full_name": RESEARCH_REPO, "id": RESEARCH_REPO_ID})
+               for key in ("repository", "head_repository"))
+
+
+def retired_history(workflow_id, path, expected_ids):
+    workflow = research_api(f"/actions/workflows/{workflow_id}")
+    inventory = research_api(f"/actions/workflows/{workflow_id}/runs?per_page=100")
+    runs = inventory["workflow_runs"]
+    if (not matches(workflow, {"id": workflow_id, "path": path, "state": "disabled_manually"})
+            or inventory["total_count"] != len(runs)
+            or tuple(row["id"] for row in runs) != expected_ids):
+        qa_stop("retired_research_history")
+    return {row["id"]: row for row in runs}
+
+
+def verify_owner(identity, workflow_id, path, listed, *, job_name, conclusion, step_history):
+    run_id, job_id, head, branch = identity
+    expected = {"id": run_id, "head_sha": head, "head_branch": branch, "path": path,
+                "workflow_id": workflow_id, "run_attempt": 1, "event": "push",
+                "status": "completed", "conclusion": conclusion}
+    attempt = research_api(f"/actions/runs/{run_id}/attempts/1")
+    if any(not matches(row, expected) or not repository_owner(row) for row in (listed, attempt)):
+        qa_stop("research_exact_attempt")
+    job = research_api(f"/actions/jobs/{job_id}")
+    if not matches(job, {"id": job_id, "name": job_name, "run_id": run_id, "run_attempt": 1,
+                         "head_sha": head, "head_branch": branch, "status": "completed",
+                         "conclusion": conclusion}):
+        qa_stop("research_exact_job")
+    jobs = research_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    count = 1
+    exact = [row for row in jobs["jobs"] if row.get("name") == job_name]
+    if (len(jobs["jobs"]) != count or jobs["total_count"] != count
+            or len(exact) != 1 or exact[0].get("id") != job_id):
+        qa_stop("research_exact_job_inventory")
+    steps = {row["name"]: row["conclusion"] for row in job["steps"]}
+    if any(steps.get(name) != status for name, status in step_history.items()):
+        qa_stop("research_exact_job_steps")
+    started, completed = job["started_at"], job["completed_at"]
+    if not started <= completed:
+        qa_stop("research_job_chronology")
+    return started, completed
+
+
+def verify_archive(identity, archive, *, count):
+    run_id, _, head, branch = identity
+    artifact_id, name, size, sha = archive
+    listing = research_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    exact = [row for row in listing["artifacts"] if row.get("name") == name]
+    if (len(listing["artifacts"]) != count or listing["total_count"] != count or len(exact) != 1):
+        qa_stop("research_exact_artifact_inventory")
+    for artifact in (exact[0], research_api(f"/actions/artifacts/{artifact_id}")):
+        if (not matches(artifact, {"id": artifact_id, "name": name, "size_in_bytes": size,
+                                   "digest": "sha256:" + sha, "expired": False})
+                or not matches(artifact.get("workflow_run"), {
+                    "id": run_id, "head_sha": head, "head_branch": branch,
+                    "repository_id": RESEARCH_REPO_ID, "head_repository_id": RESEARCH_REPO_ID,
+                })):
+            qa_stop("research_exact_artifact")
+    return sha
+
+
+LEGACY_OWNERS = [(423613642, '.github/workflows/qa-loreal-careers-terms-first-contact.yml', (44493047521, 135453244632, '8740993b9f08b6cbf502657b1baf78ae7dcd8328', 'qa/loreal-careers-terms-first-contact'), 'First contact loreal468', 'success'), (423723705, '.github/workflows/qa-loreal-careers-detail-research.yml', (44511002583, 135514906382, '9cbf65a21e5db33676e9cf99074626944254e263', 'qa/loreal-careers-detail-research'), 'First contact loreal468detail', 'success'), (423733916, '.github/workflows/qa-loreal-careers-sitemap-research.yml', (44512663014, 135520585401, '2544b743a07994e9c5fb67fcc8c715d72645e441', 'qa/loreal-careers-sitemap-research'), 'First contact loreal468sitemap', 'failure'), (423748728, '.github/workflows/qa-loreal-received-sitemap-redirect-settlement.yml', (44514917309, 135528306248, '15b015eff5c4b29b0a203ad3ff02d83e026503e2', 'qa/468-loreal-received-sitemap-redirect-settlement'), 'settle', 'success'), (424218049, '.github/workflows/qa-loreal-careers-canonical-sitemap.yml', (44594857926, 135810284005, '89dd0ed5d3820eb801ae9ef64856dc2eaa2bc942', 'qa/468-loreal-canonical-sitemap'), 'First contact loreal468canonical', 'success'), (424227455, '.github/workflows/qa-loreal-careers-detail-samples.yml', (44596790681, 135817108253, '8546f2881639ee542f248a7740063f23aef584a4', 'qa/468-loreal-careers-detail-samples'), 'First contact loreal468samples', 'failure'), (424237743, '.github/workflows/qa-loreal-detail-control-auth.yml', (44598725267, 135824002906, '7714232a4318b07895e818328e15e6510bbc0f39', 'qa/468-loreal-detail-control-auth'), 'First contact loreal468samplesauth', 'success')]
+
+
+def verify_research_artifact():
+    for workflow, path, owner, job, conclusion in LEGACY_OWNERS:
+        history = retired_history(workflow, path, (owner[0],))
+        verify_owner(owner, workflow, path, history[owner[0]], job_name=job,
+                     conclusion=conclusion, step_history={})
+    for workflow, path, owner, job, conclusion, artifact in RESEARCH_OWNERS:
+        history = retired_history(workflow, path, (owner[0],))
+        verify_owner(owner, workflow, path, history[owner[0]], job_name=job,
+                     conclusion=conclusion, step_history={})
+        verify_archive(owner, artifact, count=1)
+
+
+def reviewed_transfer():
+    state = validate(copy.deepcopy(TRANSFER_STATE))
+    if digest(canonical(state)) != TRANSFER_SHA or state['blocked'] or state['in_flight'] or state['physical_pending']:
+        raise Stop('Expected the exact settled L’Oréal research state')
+    return state
+
+
+def ci_qa_authority():
+    binding = ci_qa_binding()
+    verify_research_artifact()
+    expected = initialize_hosted(reviewed_transfer())
+
+    def verify():
+        verify_research_artifact()
+        if ci_qa_binding() != binding:
+            qa_stop("native_authority_moved")
+
+    return binding, expected, verify
+
+
+
+def ci_qa_binding():
+    """Admit exactly one authenticated first attempt in a separate QA workflow."""
+    config = CI_QA
+    if (
+        not __debug__
+        or not HOSTED
+        or os.environ.get("DATA_SOURCE_TOKEN")
+        or type(config) is not dict
+        or not re.fullmatch(
+            r"https://github\.com/YouthOpps/data-pipeline/issues/534#issuecomment-[1-9][0-9]*",
+            config.get("review_evidence", ""),
+        )
+        or config["review_evidence"].endswith("-6961673205")
+    ):
+        raise Stop("Native GitHub Actions authority is disabled")
+    branch = config["branch"]
+    if not re.fullmatch(r"qa/534-loreal-[a-f0-9]{16}", branch):
+        raise Stop("Unexpected native GitHub Actions branch")
+    head = os.environ.get("GITHUB_SHA", "")
+    run_id = int(os.environ.get("GITHUB_RUN_ID", "0"))
+    path = ".github/workflows/verify-" + SOURCE_ID + ".yml"
+    if (
+        not re.fullmatch(r"[a-f0-9]{40}", head)
+        or run_id <= 0
+        or os.environ.get("GITHUB_REPOSITORY") != REPOSITORY
+        or os.environ.get("GITHUB_REF") != "refs/heads/" + branch
+        or os.environ.get("GITHUB_EVENT_NAME") != "push"
+        or os.environ.get("GITHUB_RUN_ATTEMPT") != "1"
+        or os.environ.get("GITHUB_WORKFLOW_SHA") != head
+        or os.environ.get("GITHUB_WORKFLOW_REF")
+        != REPOSITORY + "/" + path + "@refs/heads/" + branch
+    ):
+        raise Stop("Native GitHub Actions attempt context differs")
+    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    if (event.get("created") is not True or event.get("before") != "0" * 40
+            or event.get("after") != head or event.get("ref") != "refs/heads/" + branch):
+        raise Stop("Native workflow does not own the original branch creation")
+    if workflow_api("/actions/workflows/" + WORKFLOW_FILE, allow_missing=True) is not None:
+        raise Stop("A production workflow already owns the publisher allowance")
+    endpoint = f"/actions/runs/{run_id}/attempts/1"
+    required = {
+        "id": run_id, "run_attempt": 1, "head_sha": head,
+        "head_branch": branch, "path": path, "event": "push",
+    }
+    for poll in range(5):
+        exact = workflow_api(endpoint)
+        workflow_id = exact.get("workflow_id")
+        if type(workflow_id) is not int or workflow_id <= 0:
+            qa_stop("current_workflow_id")
+        for key, value in required.items():
+            if type(exact.get(key)) is not type(value) or exact.get(key) != value:
+                qa_stop("current_run_" + key)
+        for key in ("repository", "head_repository"):
+            if (exact.get(key) or {}).get("full_name") != REPOSITORY:
+                qa_stop("current_run_" + key)
+        workflow = workflow_api(f"/actions/workflows/{workflow_id}")
+        if (workflow.get("id") != workflow_id or workflow.get("path") != path
+                or workflow.get("state") != "active"):
+            qa_stop("current_workflow_owner")
+        inventory = workflow_api(f"/actions/workflows/{workflow_id}/runs?per_page=100")
+        history = inventory["workflow_runs"]
+        if type(inventory.get("total_count")) is not int or inventory["total_count"] > 1:
+            qa_stop("non_unique_history")
+        if len(history) > 1 or inventory["total_count"] != len(history):
+            qa_stop("invalid_history")
+        if history:
+            for key, value in {**required, "workflow_id": workflow_id}.items():
+                if type(history[0].get(key)) is not type(value) or history[0].get(key) != value:
+                    qa_stop("history_" + key)
+            for key in ("repository", "head_repository"):
+                if (history[0].get(key) or {}).get("full_name") != REPOSITORY:
+                    qa_stop("history_" + key)
+        jobs = workflow_api(endpoint + "/jobs?per_page=100")
+        rows = jobs["jobs"]
+        if (type(jobs.get("total_count")) is not int or len(rows) > 1
+                or jobs["total_count"] != len(rows)):
+            qa_stop("non_unique_job")
+        if rows:
+            job = rows[0]
+            if type(job.get("id")) is not int or job["id"] <= 0:
+                qa_stop("current_job_id")
+            for key, value in {
+                "head_sha": head, "head_branch": branch, "run_id": run_id,
+                "run_attempt": 1, "name": "verify",
+            }.items():
+                if type(job.get(key)) is not type(value) or job.get(key) != value:
+                    qa_stop("current_job_" + key)
+        statuses = [exact.get("status")] + [row.get("status") for row in history + rows]
+        if any(status not in {"queued", "requested", "waiting", "pending", "in_progress"}
+               for status in statuses):
+            qa_stop("terminal_or_unknown_status")
+        if statuses == ["in_progress"] * 3:
+            break
+        if poll == 4:
+            qa_stop("startup_metadata_not_ready")
+        time.sleep(poll + 1)
+    if workflow_api("/git/ref/heads/" + branch)["object"]["sha"] != head:
+        raise Stop("Native branch moved during preflight")
+    if authenticated_source_hash(head) != own_source_hash():
+        raise Stop("Native source differs from its immutable commit")
+    for filename in (
+        f"adapters/{SOURCE_ID}/test_adapter.py",
+        path,
+        ".github/qa/loreal534-observer.py",
+        ".github/qa/loreal534-consumer.mjs",
+        ".github/qa/loreal534-review.pem",
+    ):
+        response = workflow_api("/contents/" + filename + "?ref=" + head)
+        if response["path"] != filename or response["encoding"] != "base64":
+            raise Stop("Native test inputs lack immutable bytes")
+        raw = base64.b64decode("".join(response["content"].split()), validate=True)
+        if len(raw) != response["size"] or raw != Path(filename).read_bytes():
+            raise Stop("Native test inputs differ from immutable commit")
+    return workflow_id, run_id, 1, head, rows[0]["id"]
+
+
 def collect(*, publishing=False):
     """Collect both complete official L’Oréal programme pages."""
-    global HOSTED_EXPORT
+    global HOSTED_EXPORT, NATIVE_TEST_EXPORT
     if GATE_FAILED or AUDIT["requests"]:
         raise Stop("Collection cannot reenter the original publisher authority")
-    if not publishing:
-        raise Stop("The native test requires its independently reviewed GitHub Actions owner")
-    binding, expected, proof = hosted_authority()
+    binding, expected, proof = hosted_authority() if publishing else ci_qa_authority()
     journal = Journal(expected, proof)
     records = None
     failure = None
@@ -1669,7 +1964,10 @@ def collect(*, publishing=False):
             failure = error
         finally:
             state = copy.deepcopy(journal.read())
-    HOSTED_EXPORT = (binding, state, expected, journal.capture_claim)
+    if publishing:
+        HOSTED_EXPORT = (binding, state, expected, journal.capture_claim)
+    else:
+        NATIVE_TEST_EXPORT = (binding, state, expected, journal.capture_claim)
     if failure is not None:
         raise failure
     return records
