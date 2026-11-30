@@ -1,4 +1,4 @@
-# University of Tartu current opportunities
+# University of Tartu exchange application rounds
 
 This standalone standard-library adapter collects the official
 [open-calls table](https://ut.ee/en/open-calls) and the linked
@@ -12,19 +12,22 @@ Public access is not an open licence. Original notice links, University of
 Tartu attribution and bounded factual summaries are retained. It never signs
 in, accesses SoleMOVE applications or crawls external course destinations.
 
-The current-call table determines inventory, excluding upcoming competitions,
-evergreen scholarship directories and historical partner accordions. Every
-named exchange destination must have a matching explicitly dated detail;
+The current-call and announced upcoming-round tables determine inventory.
+Evergreen scholarship directories and historical partner accordions are outside
+that inventory. Every current exchange destination must have a matching dated detail;
 ENLIGHT heading links expand into individual course records, with duplicate
 and full-link coverage checks. Unknown current-call routes or changed content
 boundaries fail instead of publishing a partial inventory.
 The current section may be titled “Competitions currently open” or “Application
 rounds currently open.” The publisher's four-dash row explicitly reports zero
-open rounds. This outcome keeps the last-good records and success timestamp
-and reports zero open rounds through the existing failure metadata flow.
+open rounds. The adapter can still index officially announced upcoming rounds
+with unknown application status and the publisher's exact date precision. If
+both inventories contain no records, the existing nonempty validation preserves
+the last-good data and reports a failure.
 
 Stable IDs hash the source slug and exchange title/year identity or ENLIGHT
-course URL, truncated to 24 hex characters. The parent deadline and dated
+course URL, truncated to 24 hex characters. Upcoming rows use the set of official
+programme links and application year. The parent deadline and dated
 partner heading must agree. ENLIGHT's abbreviated closing year comes from
 its article publication year. The previously listed ENLIGHT round gave a
 15 November deadline in its 8 October 2026 article and the open-calls table.
@@ -34,7 +37,8 @@ deadlines.
 University student affiliation is not citizenship: eligible-country arrays
 remain empty. Exchange host countries come from explicit destination headings;
 ENLIGHT named host institutions remain attributed summary evidence without
-inferred country codes. Categories use the supported training/exchange offer.
+inferred country codes. Categories distinguish study mobility, the explicitly
+named research grant and the Erasmus+ traineeship.
 
 Run from this folder:
 
