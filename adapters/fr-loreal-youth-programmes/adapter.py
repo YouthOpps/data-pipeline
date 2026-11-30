@@ -1621,7 +1621,7 @@ def hosted_authority():
     return binding, identity_proof, verify
 
 
-CI_QA = None
+CI_QA = {'branch': 'qa/534-loreal-83bac91f05ae2d67', 'review_evidence': 'https://github.com/YouthOpps/data-pipeline/issues/534#issuecomment-7278087529'}
 NATIVE_TEST_EXPORT = None
 RESEARCH_REPO = 'YouthOpps/ai-workspace'
 RESEARCH_REPO_ID = 1410255493
