@@ -4130,19 +4130,33 @@ def reviewed_native_continuation():
     jobs = workflow_api("/actions/runs/44185051793/attempts/1/jobs?per_page=100")
     latest = workflow_api("/actions/workflows/421919216/runs?per_page=1")
     inventory = workflow_api("/actions/runs/44185051793/artifacts?per_page=100")
+    workflow = workflow_api("/actions/workflows/421919216")
     head = "39765a5fec87edbd1f8213d09b0a0b5ec91642dd"
     if (
         run.get("id") != 44185051793 or run.get("run_attempt") != 1
         or run.get("workflow_id") != 421919216 or run.get("head_sha") != head
+        or run.get("repository", {}).get("full_name") != "YouthOpps/data-pipeline"
+        or run.get("head_repository", {}).get("full_name") != "YouthOpps/data-pipeline"
+        or run.get("path") != ".github/workflows/qa-tartu419-native-r2.yml"
+        or run.get("head_branch") != "qa/tartu419-native-r2"
+        or workflow.get("id") != 421919216
+        or workflow.get("path") != ".github/workflows/qa-tartu419-native-r2.yml"
+        or workflow.get("state") != "disabled_manually"
         or run.get("status") != "completed" or run.get("conclusion") != "failure"
         or jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1
         or jobs["jobs"][0].get("id") != 134399227862
         or jobs["jobs"][0].get("run_id") != 44185051793
         or jobs["jobs"][0].get("head_sha") != head
+        or jobs["jobs"][0].get("run_attempt") != 1
+        or jobs["jobs"][0].get("head_branch") != "qa/tartu419-native-r2"
+        or jobs["jobs"][0].get("name") != "native"
+        or jobs["jobs"][0].get("conclusion") != "failure"
         or jobs["jobs"][0].get("status") != "completed"
         or len(latest.get("workflow_runs", [])) != 1
         or latest["workflow_runs"][0].get("id") != 44185051793
         or latest["workflow_runs"][0].get("run_attempt") != 1
+        or latest["workflow_runs"][0].get("head_sha") != head
+        or latest["workflow_runs"][0].get("workflow_id") != 421919216
         or inventory.get("total_count") != 1
         or len(inventory.get("artifacts", [])) != 1
     ):
