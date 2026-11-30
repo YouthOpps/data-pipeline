@@ -198,7 +198,8 @@ def normalize(facts, checked_at):
         'title': row['title'], 'url': row['url'], 'source': SOURCE_ID, 'source_url': SOURCE_URL,
         'published_at': None, 'summary': row['summary'], 'tags': row['tags'],
         'location': None, 'deadline': None, 'language': 'en',
-        'category': 'internships', 'categories': ['internships'],
+        'category': 'internships' if row['url'] == ENTRY else 'jobs',
+        'categories': ['internships'] if row['url'] == ENTRY else ['jobs'],
         'kind': 'programme', 'host_countries': [], 'eligible_countries': [],
         'publisher_country': 'FR', 'status': 'unknown',
         'classification': {'method': 'official-programme-overview', 'status': 'unknown', 'evidence': [row['url']]},
@@ -232,7 +233,8 @@ def validate_records(records, *, allow_empty=False):
         url = record['url']
         if (url not in PROGRAMME_URLS or record['source'] != SOURCE_ID or record['source_url'] != ENTRY
                 or record['id'] != SOURCE_ID + '-' + digest(url.encode())[:24] or record['id'] in seen
-                or record['category'] != 'internships' or record['categories'] != ['internships']
+                or record['category'] != ('internships' if url == ENTRY else 'jobs')
+                or record['categories'] != (['internships'] if url == ENTRY else ['jobs'])
                 or record['kind'] != 'programme' or record['publisher_country'] != 'FR'
                 or record['host_countries'] != [] or record['eligible_countries'] != []
                 or not isinstance(record['title'], str) or not record['title'].strip()
