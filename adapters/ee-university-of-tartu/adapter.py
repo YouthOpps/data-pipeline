@@ -3724,7 +3724,145 @@ def header_rate_limit_response(response):
 # Issue 419: these are activation gates, not defaults or bootstrap permissions.
 _LOCAL_INITIALIZATION_APPROVAL = None
 _LOCAL_NATIVE_APPROVAL = None
-_HOSTED_PRODUCER_APPROVAL = None
+_HOSTED_PRODUCER_APPROVAL = json.loads(r'''
+{
+  "activation_evidence": "https://github.com/YouthOpps/data-pipeline/issues/419#issuecomment-7278058702",
+  "native_evidence": "https://github.com/YouthOpps/data-pipeline/issues/419#issuecomment-7277992621",
+  "source": "ee-university-of-tartu",
+  "state": {
+    "blocked": false,
+    "completed": 1796040303.857928,
+    "continuity_anchor": "762dce04f4a42f32f4c151dc4ee299679463eda71fbf7251806498905d0cdd6f",
+    "family": "youthopps-ee-university-of-tartu-publisher-v1",
+    "in_flight": false,
+    "interval": 12.2,
+    "inventory_completed": 1796040303.857928,
+    "legacy_429_history": "unknown",
+    "legacy_hold_history": "unlogged_fields_unknown",
+    "legacy_transaction_history": "owner_and_receipts_unlogged_unknown",
+    "logical": {
+      "id": "6472c4aebf3701a1c1d02c8199fcec0e",
+      "pending": false,
+      "receipt": {
+        "assessment": {
+          "reason": "collection complete"
+        },
+        "completed": 1796040303.8952,
+        "owner": "6472c4aebf3701a1c1d02c8199fcec0e"
+      },
+      "started": 1796040204.1482265,
+      "target": ""
+    },
+    "observed_429_since_transition": 0,
+    "observed_at": 1796040303.8952,
+    "page_gap": 30,
+    "physical": {
+      "id": "2cf1653e9a0829aa98e71964c71f02e4",
+      "pending": false,
+      "receipt": {
+        "assessment": {
+          "body_sha256": "f649d8ad55f57f5550eb1585edf9d774b4ba0d5c79ae5ed12099bd6eab7ba0a8",
+          "bytes": 422588,
+          "status": 200,
+          "url": "https://ut.ee/en/open-calls"
+        },
+        "completed": 1796040303.8579323,
+        "owner": "2cf1653e9a0829aa98e71964c71f02e4"
+      },
+      "started": 1796040302.6738553,
+      "target": "https://ut.ee/en/open-calls"
+    },
+    "policy": {
+      "id": "fdeb9160a176684ff4c5ae1ccdf2b0fe",
+      "pending": false,
+      "receipt": {
+        "assessment": {
+          "body_sha256": "9e3d71b1d54337ff9e485a454152239851a436dd4c523b8f29527db4a5360df7",
+          "bytes": 1809,
+          "kind": "REP assessed",
+          "status": 200,
+          "target": "https://ut.ee/en/open-calls",
+          "url": "https://ut.ee/robots.txt"
+        },
+        "completed": 1796040290.4736798,
+        "owner": "fdeb9160a176684ff4c5ae1ccdf2b0fe"
+      },
+      "started": 1796040289.7219186,
+      "target": "https://ut.ee/en/open-calls"
+    },
+    "rate_limit_until": 0,
+    "research_provenance": {
+      "all_actual_log_hash_manifest_sha256": "5c73fbcf8b9aa11f11a6d53d237b352c9db3d366efd0da027cb86c69873cdbb1",
+      "complete_history_manifest_sha256": "dd42a0939f62bde63c1e343dc2918afd0e532625df473d995232193f496ca945",
+      "exact_cancelled_no_job_count": 1,
+      "executed_completion_upper_bounds": 10,
+      "in_flight_legacy_semantics": "Unknown old semantics; False proposed ONLY for explicitly reviewed one-off transition, never old-schema default",
+      "kind": "explicit_unknown_legacy_transition",
+      "legacy_429_history": "unknown",
+      "legacy_hold_history": "unlogged_fields_unknown",
+      "legacy_wrapper_count": 11,
+      "old_local_journal": "AUTHENTIC_ABSENT_NOT_ZERO",
+      "scope": "Complete ten actual success logs provide no recovered content refusal; unlogged headers/strikes remain unknown. Old job completions are conservative upper bounds, not actual request starts.",
+      "source": "ee-university-of-tartu"
+    },
+    "schema": 4,
+    "starts": [
+      1792104166.4833934,
+      1792104167.3899724,
+      1792104179.590142,
+      1792104179.5919755,
+      1792104180.4125512,
+      1792104180.6398733,
+      1792104197.3905509,
+      1792104197.3911424,
+      1792104197.6323326,
+      1792104199.693189,
+      1792434260.4229486,
+      1792434278.223312,
+      1792434290.9225087,
+      1792434308.7228436,
+      1792513551.378799,
+      1792513569.1790934,
+      1792513582.0890417,
+      1792513599.889297,
+      1792600910.2536979,
+      1792600928.0540497,
+      1792600940.897707,
+      1792600958.6980371,
+      1792687374.4581275,
+      1792687392.25813,
+      1792687405.0141888,
+      1792687422.8144817,
+      1792773171.1150548,
+      1792773188.9154086,
+      1792773201.656748,
+      1792773219.4571614,
+      1792855647.5008998,
+      1792855665.3011847,
+      1792855678.1224592,
+      1792855695.9227967,
+      1792942687.2392924,
+      1792942705.0396755,
+      1792942717.835842,
+      1792942735.6361632,
+      1793038724.2248912,
+      1793038737.0437832,
+      1793122301.3047464,
+      1793122314.019934,
+      1793210204.7744994,
+      1793210218.0599513,
+      1793297101.902864,
+      1793297114.8489358,
+      1794952719.175693,
+      1794952750.6066098,
+      1796040263.5324242,
+      1796040302.67379
+    ],
+    "until": 1796040263.5322921
+  },
+  "state_sha256": "60fd5b92f5ae785599c6f04f39b38646e8e571dc3c7a991a8c4b144fe427a1c8"
+}
+''')
 _ORDERED_ATTEMPTS = []
 _REMOTE_CONTINUITY = None
 _TEMP_ROOT_FD = None
@@ -5253,7 +5391,19 @@ def validate_hosted_approval():
         raise AdapterError(
             "Stronger unexported native barrier forbids new allowance/receipt", "access"
         )
-    if merge_budget(state, reviewed_upgrade(copy.deepcopy(_HISTORICAL_MAX))) != state:
+    # Completed transaction receipts remain part of the authenticated terminal.
+    # MAX merging intentionally removes their owners before the next transaction.
+    merged = merge_budget(state, reviewed_upgrade(copy.deepcopy(_HISTORICAL_MAX)))
+    if (
+        merged["blocked"]
+        or merged["in_flight"]
+        or any(merged[key]["pending"] for key in ("physical", "policy", "logical"))
+        or any(
+            value != state[key]
+            for key, value in merged.items()
+            if key not in {"physical", "policy", "logical"}
+        )
+    ):
         raise AdapterError("Hosted native approval omits full retained MAX", "access")
     return state
 

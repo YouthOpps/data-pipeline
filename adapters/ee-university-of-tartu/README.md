@@ -307,7 +307,7 @@ and date attribution; no new publisher collection, current factual review,
 complete native replay or production run is claimed. The maintainer alone owns
 workflow/state coordination and the maintenance rollout for issue #328.
 
-## Reviewed continuity repair — issue #419 (activation OFF)
+## Reviewed continuity repair — issue #419
 
 This revision supersedes the header-only 429 behavior described above. Every
 received publisher body, including robots and 429 responses, is bounded and
@@ -390,9 +390,9 @@ application year, independent of row order and mutable titles.
 
 The retained genuine 17 November response has zero current rounds and ten
 announced upcoming rows. Nine specify only a month and year, and Erasmus+ studies
-specifies 8 March 2027. This static replay proves parser semantics only. Fresh
-collection, authenticated state continuation and production acceptance remain
-pending. The original current-call parsers and their established identities are
+specifies 8 March 2027. This historical replay established parser semantics. Fresh hosted collection
+46414817937 subsequently passed the original native test and actual website
+consumer with ten raw/current records and zero rows for its empty control. The original current-call parsers and their established identities are
 preserved.
 
 Native official programme URLs and partner accordion UUID fragments identify
@@ -419,6 +419,14 @@ this successor. The transition applies only while the production ancestry is
 exactly the reviewed 45 attempts ending at 44169842563/1. New owned production
 artifacts continue through the ordinary exact-owner decoder. The older expired
 issuer ZIP is not substituted with an invented state. The complete successor
-already preserves its known MAX values and all uncertainty. Production and
-local activation markers remain OFF pending independently reviewed fresh
-collection and handoff.
+already preserves its known MAX values and all uncertainty. The hosted producer handoff retains the independently reviewed fresh terminal
+from run 46414817937/1, artifact 15375929097. It has 50 timing observations,
+two HTTP 200 responses and twelve journal acknowledgements, with all prior
+restrictions and unknown-history flags preserved. The genuine current hub now
+specifies six exact 14 January 2027 deadlines, one 8 March 2027 deadline and
+three month-only deadlines. All ten announced records retain unknown status.
+Local activation remains OFF. Normal production and live publication are
+verified separately after merging.
+
+Fresh native evidence: [issue comment 7277992621](https://github.com/YouthOpps/data-pipeline/issues/419#issuecomment-7277992621).
+Independent terminal acceptance: [issue comment 7278058702](https://github.com/YouthOpps/data-pipeline/issues/419#issuecomment-7278058702).
