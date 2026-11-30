@@ -248,9 +248,30 @@ def check_robots(url):
     ):
         kind = "HTML" if re.search(r"<(?:!doctype|html|head|body|title)\b", text, re.I) else "text"
         digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        try:
+            titles = PublicHtml(text).root.find(lambda node: node.tag == "title")
+            title = clean_text(titles[0].text()).casefold() if len(titles) == 1 else ""
+            title_count = len(titles)
+        except (ValueError, RecursionError):
+            title, title_count = "", -1
+        title_labels = {
+            "database error": "database_error",
+            "error establishing a database connection": "database_error",
+            "service unavailable": "service_unavailable",
+            "503 service unavailable": "service_unavailable",
+            "internal server error": "server_error",
+            "500 internal server error": "server_error",
+            "just a moment...": "challenge_title",
+            "access denied": "access_denied_title",
+            "403 forbidden": "access_denied_title",
+        }
+        title_label = title_labels.get(title, "unrecognized")
+        title_digest = hashlib.sha256(title.encode("utf-8")).hexdigest()
         raise AdapterError(
             "Robots policy has no user-agent group: "
-            f"kind={kind}, characters={len(text)}, sha256={digest}", "access"
+            f"kind={kind}, characters={len(text)}, sha256={digest}, "
+            f"title_count={title_count}, title_label={title_label}, "
+            f"title_characters={len(title)}, title_sha256={title_digest}", "access"
         )
     agent = _USER_AGENT.split("/", 1)[0].lower()
     specific = [g for g in groups if agent in g["agents"]]
