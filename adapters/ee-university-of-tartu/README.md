@@ -396,3 +396,25 @@ announced rows. The link set plus application year rejects repeated identities
 within a complete table. Publisher titles and row order do not define IDs.
 The explicitly named Utrecht research grant is classified as grants, Erasmus+
 traineeship as internships, and study mobility as training.
+
+## Settled research continuation
+
+The exact 17 November hosted research archive 14374890675 contains the complete
+settled successor to the paused 45-attempt production ancestry. Its SHA-256 is
+`7a751454f36ab667338715463476fa6a524d86451931e54694a478a47da76de0`.
+The authentic schema-4 terminal retains 48 timing observations, all legacy
+unknown-history markers, research provenance, restriction maxima and completed
+physical, policy and logical receipts. Twelve journal acknowledgements and both
+HTTP 200 responses are retained. The native collection failed only on the old
+table-heading semantic guard. This archive establishes access-state continuity,
+not successful source collection.
+
+The source authenticates the exact run 44185051793/1, job 134399227862, source
+head, latest research attempt, artifact identity and digest before admitting
+this successor. The transition applies only while the production ancestry is
+exactly the reviewed 45 attempts ending at 44169842563/1. New owned production
+artifacts continue through the ordinary exact-owner decoder. The older expired
+issuer ZIP is not substituted with an invented state. The complete successor
+already preserves its known MAX values and all uncertainty. Production and
+local activation markers remain OFF pending independently reviewed fresh
+collection and handoff.

@@ -2867,8 +2867,11 @@ def source_revision_digest(head):
     return hashlib.sha256(content).hexdigest()
 
 
-def download_inert_artifact(identity, artifact_id, digest=None):
+def download_inert_artifact(
+    identity, artifact_id, digest=None, *, native_continuation=False
+):
     ("Download a bounded authenticated artifact, stripping " "cross-origin auth.")
+    byte_limit = 2_000_000 if native_continuation else 32768
     token = os.environ.get("GITHUB_TOKEN", "")
     if not token and os.environ.get("GITHUB_ACTIONS") == "true":
         raise AdapterError("Workflow state credentials missing", "access")
@@ -2916,9 +2919,9 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             raise ValueError("Literal artifact address")
         # Signed URL is never stored or included in exceptions; no auth header.
         status, _, body = request_bytes(
-            destination, byte_limit=32768, infrastructure=True
+            destination, byte_limit=byte_limit, infrastructure=True
         )
-        if status != 200 or len(body) > 32768:
+        if status != 200 or len(body) > byte_limit:
             raise ValueError("Invalid artifact response")
         if digest is not None:
             if (
@@ -2927,6 +2930,8 @@ def download_inert_artifact(identity, artifact_id, digest=None):
                 or digest[7:] != hashlib.sha256(body).hexdigest()
             ):
                 raise ValueError("Artifact digest mismatch")
+        if native_continuation:
+            return decode_reviewed_native_state(body, identity, artifact_id)
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
             entries = archive.infolist()
             if len(entries) != 1 or entries[0].filename != "pacing-state.json":
@@ -4011,6 +4016,10 @@ def resolve_remote_continuity():
             or _SCANNED_JOB_DIGESTS.get((*key, 1)) != pin["jobs_sha256"]
         ):
             raise AdapterError("Reviewed immutable ancestry changed", "access")
+    if latest == (44169842563, 1, SOURCE_ID) and len(_SCANNED_HISTORY) == 45:
+        incoming = reviewed_native_continuation()
+        _REMOTE_CONTINUITY = (incoming, latest)
+        return copy.deepcopy(_REMOTE_CONTINUITY)
     for candidate in reversed(_ORDERED_ATTEMPTS):
         identity = candidate[2:]
         run, attempt, source = identity
@@ -4055,6 +4064,104 @@ def resolve_remote_continuity():
         _REMOTE_CONTINUITY = (incoming, latest)
         return copy.deepcopy(_REMOTE_CONTINUITY)
     raise AdapterError("No exact authenticated owned state remains", "access")
+
+
+
+def decode_reviewed_native_state(body, identity, artifact_id):
+    """Decode the authenticated, settled November research terminal."""
+    if identity != (44185051793, 1, SOURCE_ID) or artifact_id != 14374890675:
+        raise ValueError("Unreviewed native continuation identity")
+    if hashlib.sha256(body).hexdigest() != (
+        "7a751454f36ab667338715463476fa6a524d86451931e54694a478a47da76de0"
+    ):
+        raise ValueError("Native continuation ZIP changed")
+    with zipfile.ZipFile(io.BytesIO(body)) as archive:
+        entries = archive.infolist()
+        if sorted(entry.filename for entry in entries) != [
+            "capture.cms", "qa-pacing-evidence.json"
+        ]:
+            raise ValueError("Native continuation members changed")
+        entry = archive.getinfo("qa-pacing-evidence.json")
+        if entry.file_size != 8811 or entry.flag_bits & 1:
+            raise ValueError("Native continuation metadata changed")
+        evidence = json.loads(archive.read(entry))
+    if (
+        evidence.get("schema") != "tartu-hosted-qa-evidence-v1"
+        or evidence.get("source") != SOURCE_ID
+        or evidence.get("identity", {}).get("run_id") != 44185051793
+        or evidence["identity"].get("run_attempt") != 1
+        or evidence["identity"].get("job_id") != 134399227862
+        or evidence["identity"].get("workflow_id") != 421919216
+        or evidence.get("head_sha") != "39765a5fec87edbd1f8213d09b0a0b5ec91642dd"
+        or evidence.get("execution_closed") is not True
+        or evidence.get("native_started") is not True
+        or evidence.get("publisher_entries") != 2
+        or evidence.get("journal_commits") != 12
+        or evidence.get("unqualified_last_acknowledgement") is not None
+    ):
+        raise ValueError("Native continuation provenance changed")
+    terminal = evidence["post_run_state"]
+    state = validate_budget(terminal["state"])
+    require_modern_state(state)
+    if (
+        canonical_digest(state) != (
+            "c54ae55fb56f99094839257f8305b0871ef6a7e196244a312bf7b0f8c11a6b92"
+        )
+        or terminal["sha256"] != (
+            "7be3c2834a2a307e3a9e4b7fbc4ca87c8cbb07b5b89b34a0c27ac8bb6a537c82"
+        )
+        or state["blocked"] or state["in_flight"]
+        or any(state[k]["pending"] for k in ("physical", "policy", "logical"))
+        or any(
+            value != state[key]
+            for key, value in merge_budget(
+                state, reviewed_upgrade(copy.deepcopy(_HISTORICAL_MAX))
+            ).items()
+            if key not in {"physical", "policy", "logical"}
+        )
+    ):
+        raise ValueError("Native continuation lost restrictions or is unresolved")
+    return state
+
+
+def reviewed_native_continuation():
+    """Authenticate the exact research successor to the paused production family."""
+    run = workflow_api("/actions/runs/44185051793/attempts/1")
+    jobs = workflow_api("/actions/runs/44185051793/attempts/1/jobs?per_page=100")
+    latest = workflow_api("/actions/workflows/421919216/runs?per_page=1")
+    inventory = workflow_api("/actions/runs/44185051793/artifacts?per_page=100")
+    head = "39765a5fec87edbd1f8213d09b0a0b5ec91642dd"
+    if (
+        run.get("id") != 44185051793 or run.get("run_attempt") != 1
+        or run.get("workflow_id") != 421919216 or run.get("head_sha") != head
+        or run.get("status") != "completed" or run.get("conclusion") != "failure"
+        or jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1
+        or jobs["jobs"][0].get("id") != 134399227862
+        or jobs["jobs"][0].get("run_id") != 44185051793
+        or jobs["jobs"][0].get("head_sha") != head
+        or jobs["jobs"][0].get("status") != "completed"
+        or len(latest.get("workflow_runs", [])) != 1
+        or latest["workflow_runs"][0].get("id") != 44185051793
+        or latest["workflow_runs"][0].get("run_attempt") != 1
+        or inventory.get("total_count") != 1
+        or len(inventory.get("artifacts", [])) != 1
+    ):
+        raise AdapterError("Native continuation owner or history changed", "access")
+    artifact = inventory["artifacts"][0]
+    digest = "sha256:7a751454f36ab667338715463476fa6a524d86451931e54694a478a47da76de0"
+    if (
+        artifact.get("id") != 14374890675
+        or artifact.get("name") != "tartu-native-qa-r2-state-1"
+        or artifact.get("digest") != digest or artifact.get("expired") is not False
+        or artifact.get("size_in_bytes") != 1243844
+        or artifact.get("workflow_run", {}).get("id") != 44185051793
+        or artifact["workflow_run"].get("head_sha") != head
+    ):
+        raise AdapterError("Native continuation archive changed", "access")
+    return download_inert_artifact(
+        (44185051793, 1, SOURCE_ID), 14374890675, digest,
+        native_continuation=True,
+    )
 
 
 def validate_no_effect_receipt(receipt, identity):
