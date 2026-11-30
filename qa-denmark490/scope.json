@@ -3,7 +3,7 @@
   "approval_issue": 343,
   "candidate": "fa45461cfe0399a6f85e3e65c7de389eaf151c34",
   "candidate_pr": 490,
-  "enabled": false,
+  "enabled": true,
   "production": {
     "archive_sha256": "7db9ae5c71cdbec3b115f777b1af90c499216b647a349b0ef81fb7fa6ba0d741",
     "archive_size": 655,
