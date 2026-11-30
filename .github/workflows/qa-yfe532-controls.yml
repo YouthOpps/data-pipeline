@@ -1,0 +1,19 @@
+name: Verify bounded YFE malformed policy diagnostics
+on:
+  push:
+    branches: [qa/532-yfe-policy-controls]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -B .github/qa/yfe532-controls.py
