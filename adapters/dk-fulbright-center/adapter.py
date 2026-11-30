@@ -1851,7 +1851,7 @@ _ARTIFACT_NAME = "dk-fulbright-center-pacing-state"
 # the generic short-job bound; actual immutable restoration errors prove them.
 _NO_ACCESS_SOURCE_BLOB = "b456d5fbaf6de6f5718d7c2e7eee2a74d743f8fb"
 _NO_ACCESS_WORKFLOW_BLOB = "6c78c27897b042a47fe87c79df424a0ed89f583b"
-_REVIEWED_PRODUCER_WORKFLOW_BLOB = 'e243767d1a59468b4d4407eb69495eb94b50a258'
+_REVIEWED_PRODUCER_WORKFLOW_BLOB = 'a7459106c56069f195a6d4386ec4db8fc238065c'
 _NO_ACCESS_ATTEMPTS = {
     41095604718: (
         124200416205, "2026-10-30T17:04:38Z", "2026-10-30T17:04:45Z",
@@ -3469,6 +3469,149 @@ def production_maintenance_state(incoming):
         ) from None
 
 
+_DENMARK_CLOSE_HANDOFF = {'decision': 'https://github.com/YouthOpps/data-pipeline/issues/343#issuecomment-7278368030',
+ 'proof_sha256': 'ad01e0e0087d59c79e24122b6214e84edb4372222904c48430e438d89b18ba28',
+ 'predecessor': [46301141313,
+                 1,
+                 'dk-fulbright-center',
+                 '44262b9f104c53c3dfb63d0b7849d213fdb6a5d5'],
+ 'predecessor_state_sha256': '50257f088d6eb3283a1859fc91316438d47c4059cf889d833f7f727a8d8ff84a',
+ 'state_sha256': 'a761e92af6100cf3748f0d5ce5eb5b62456bbf3ba998123e0ff86db9191f6e1b',
+ 'state_base64': 'eyJibG9ja2VkIjpmYWxzZSwiY29tcGxldGVkIjoxNzk2MDQxMjA4LjIwMDkzMDQsImNvbXBsZXRlZF9mbGlnaHRfaWQiOiI4OWE5YjgxNzI3NDAzMmQwZjQxMWJhM2I1ZDkzYmY2YyIsImNvbXBsZXRlZF9yZXF1ZXN0X2lkIjoiNWY5YTg4NzJjNzA4ZmVhYzJmNmZiZjA1ODIzMGQ0OTAiLCJmYW1pbHkiOiJ5b3V0aG9wcHMtZGstZnVsYnJpZ2h0LWNlbnRlci1wdWJsaXNoZXItdjEiLCJmbGlnaHRfaWQiOiI4OWE5YjgxNzI3NDAzMmQwZjQxMWJhM2I1ZDkzYmY2YyIsImZsaWdodF9raW5kIjoicG9saWN5IiwiZmxpZ2h0X3N0YXJ0ZWQiOjE3OTYwNDExOTQuNDcyNDQyMiwiaW5fZmxpZ2h0IjpmYWxzZSwiaW50ZXJ2YWwiOjEyLjIsImxhc3RfaW52ZW50b3J5X2NvbXBsZXRlZCI6MTc5NjA0MDcyOC4zNzg4MjI4LCJsZWdhY3lfcG9saWN5X2hpc3RvcnlfdW5rbm93biI6dHJ1ZSwibGVnYWN5X3JhdGVfaGlzdG9yeV91bmtub3duIjp0cnVlLCJub3RfYmVmb3JlIjoxNzk2MDQxMjIwLjQwMDkzMDQsIm9ic2VydmVkX2F0IjoxNzk2MDQxMjA4LjIwMDkzMDQsInBhZ2VfaW50ZXJ2YWwiOjMwLCJyYXRlX2xpbWl0X3N0cmlrZXMiOjAsInJhdGVfbGltaXRfdW50aWwiOjAsInJlcXVlc3RfaWQiOiI1ZjlhODg3MmM3MDhmZWFjMmY2ZmJmMDU4MjMwZDQ5MCIsInJlcXVlc3RfaW52ZW50b3J5IjpmYWxzZSwicmVxdWVzdF9vdXRjb21lIjoicmVzcG9uc2VfYXNzZXNzZWQiLCJyZXF1ZXN0X3N0YXJ0ZWQiOjE3OTYwNDEyMDYuNDc3MTYzMywic2NoZW1hIjozLCJzdGFydHMiOlsxNzk2MDQxMTYyLjg4NTU2ODEsMTc5NjA0MTE4NC42MDg1NDEsMTc5NjA0MTIwNi40NzcxNjMzXX0=',
+ 'native': {'workflow': 435623892,
+            'path': '.github/workflows/verify-dk-fulbright-490-native.yml',
+            'branch': 'qa/490-dk-fulbright-native-1130',
+            'run': 46415621757,
+            'head': 'c008b8bf185da86729081809f1b5cb8b726c2268',
+            'job': 141837436059,
+            'disposition': 'accepted_native',
+            'artifacts': [{'id': 15377916767,
+                           'name': 'denmark490-native-46415621757-1',
+                           'digest': 'sha256:f33a8cc8bbad7204f5b7d7d4bfc3aa7abfcd6717977e14af9999df9a1fcae534',
+                           'size_in_bytes': 983867},
+                          {'id': 15376496144,
+                           'name': 'denmark490-recovery-key-46415621757-1',
+                           'digest': 'sha256:2fec6e80c13948519f62b6542e0b03a8200cb034393977c7d49ec356c9885b46',
+                           'size_in_bytes': 626}]}}
+
+
+def apply_denmark_close_handoff(incoming, latest):
+    """Carry the exact reviewed native budget above the original production owner."""
+    approved = _DENMARK_CLOSE_HANDOFF
+    if not isinstance(approved, dict) or set(approved) != {
+        'decision', 'proof_sha256', 'predecessor', 'predecessor_state_sha256',
+        'native', 'state_sha256', 'state_base64',
+    }:
+        raise AdapterError('Denmark close handback approval is absent', 'access')
+    if not (re.fullmatch(r'https://github\.com/YouthOpps/data-pipeline/issues/343#issuecomment-[1-9][0-9]*',
+                         approved['decision'])
+            and re.fullmatch(r'[a-f0-9]{64}', approved['proof_sha256'])):
+        raise AdapterError('Denmark close handback decision differs', 'access')
+    try:
+        raw = base64.b64decode(approved['state_base64'], validate=True)
+        if len(raw) > 32768:
+            raise ValueError()
+        floor = validate_budget(json.loads(raw))
+        compact = json.dumps(floor, sort_keys=True, separators=(',', ':')).encode()
+        if hashlib.sha256(compact).hexdigest() != approved['state_sha256']:
+            raise ValueError()
+        if (floor['schema'] != 3 or floor['blocked'] or floor['in_flight']
+                or not floor['legacy_policy_history_unknown'] or not floor['legacy_rate_history_unknown']):
+            raise ValueError()
+    except (ValueError, TypeError, KeyError):
+        raise AdapterError('Denmark close native journal differs', 'access') from None
+    if tuple(approved['predecessor']) == latest:
+        # The original strict decoder has already verified this production artifact.
+        compact = json.dumps(incoming, sort_keys=True, separators=(',', ':')).encode()
+        if hashlib.sha256(compact).hexdigest() != approved['predecessor_state_sha256']:
+            raise AdapterError('Pinned Denmark predecessor journal differs', 'access')
+        decision_id = approved['decision'].rsplit('-', 1)[-1]
+        comment = workflow_api(f'/issues/comments/{decision_id}')
+        expected_grant = [
+            'Approved Denmark production handback ' + approved['proof_sha256'],
+            'Denmark production state ' + approved['state_sha256'],
+            'Denmark retired native ' + str(approved['native']['run']) + '/1',
+        ]
+        lines = comment.get('body', '').splitlines()
+        if (comment.get('html_url') != approved['decision']
+                or comment.get('issue_url') != 'https://api.github.com/repos/YouthOpps/data-pipeline/issues/343'
+                or comment['user']['id'] != 12278069 or comment['user']['type'] != 'User'
+                or comment['created_at'] != comment['updated_at']
+                or any(lines.count(line) != 1 for line in expected_grant)):
+            raise AdapterError('Denmark handback grant differs', 'access')
+        verify_denmark_close_owner(approved['native'])
+        return merge_budgets(incoming, floor, time.time())
+    values = ('not_before', 'interval', 'page_interval', 'completed', 'last_inventory_completed',
+              'rate_limit_strikes', 'rate_limit_until', 'observed_at')
+    if (incoming['schema'] != 3 or any(incoming[key] < floor[key] for key in values)
+            or any(floor[key] and not incoming[key] for key in
+                   ('legacy_rate_history_unknown', 'legacy_policy_history_unknown'))
+            or any(stamp > incoming['observed_at'] - 60 and stamp not in incoming['starts']
+                   for stamp in floor['starts'])):
+        raise AdapterError('Newest canonical Denmark artifact has not inherited the native floor', 'access')
+    return incoming
+
+
+def verify_denmark_close_owner(native):
+    """Bind the original, retired QA job and both authentic handback archives."""
+    def matches(row, **fields):
+        return all(type(row.get(key)) is type(value) and row[key] == value for key, value in fields.items())
+
+    disposition = native['disposition']
+    if disposition == 'accepted_native':
+        conclusion, observe, upload = 'success', 'success', 'success'
+    elif disposition == 'recovered_authenticated_terminal':
+        conclusion, observe, upload = native['conclusion'], native['observe'], native['upload']
+        if (conclusion != 'failure' or observe not in {'failure','success'}
+                or upload not in {'success','failure'} or 'failure' not in (observe, upload)):
+            raise AdapterError('Expected specific recovered terminal failure', 'access')
+    else:
+        raise AdapterError('Unrecognized Denmark custody disposition', 'access')
+    workflow = workflow_api(f'/actions/workflows/{native["workflow"]}')
+    if not matches(workflow, id=native['workflow'], path=native['path'], state='disabled_manually'):
+        raise AdapterError('Denmark native workflow must be retired before handback', 'access')
+    inventory = workflow_api(f'/actions/workflows/{native["workflow"]}/runs?per_page=2')
+    endpoint = f'/actions/runs/{native["run"]}/attempts/1'
+    exact = workflow_api(endpoint)
+    if (inventory['total_count'] != 1 or len(inventory['workflow_runs']) != 1
+            or inventory['workflow_runs'][0]['id'] != native['run']
+            or not matches(exact, id=native['run'], workflow_id=native['workflow'],
+                           path=native['path'], run_attempt=1, event='push', status='completed',
+                           conclusion=conclusion, head_sha=native['head'], head_branch=native['branch'])
+            or exact['actor']['id'] != 12278069 or exact['actor']['type'] != 'User'
+            or exact['triggering_actor']['id'] != 12278069 or exact['triggering_actor']['type'] != 'User'
+            or exact['repository']['full_name'] != 'YouthOpps/data-pipeline'
+            or exact['head_repository']['full_name'] != 'YouthOpps/data-pipeline'):
+        raise AdapterError('Denmark native original attempt differs', 'access')
+    jobs = workflow_api(endpoint + '/jobs?per_page=2')
+    if (jobs['total_count'] != 1 or len(jobs['jobs']) != 1
+            or not matches(jobs['jobs'][0], id=native['job'], run_id=native['run'], run_attempt=1,
+                           head_sha=native['head'], head_branch=native['branch'], status='completed',
+                           conclusion=conclusion, name='Verify Denmark native close handling')):
+        raise AdapterError('Denmark native original job differs', 'access')
+    steps = {item['name']: item['conclusion'] for item in jobs['jobs'][0]['steps']}
+    if (steps.get('Upload the before-wire recovery public key') != 'success'
+            or steps.get('Run the original Denmark nonpublishing test under reviewed custody') != observe
+            or steps.get('Upload encrypted result and exact owned state evidence') != upload):
+        raise AdapterError('Denmark native outcome or custody is incomplete', 'access')
+    expected_names = {f'denmark490-recovery-key-{native["run"]}-1'}
+    if upload == 'success' or len(native['artifacts']) == 2:
+        expected_names.add(f'denmark490-native-{native["run"]}-1')
+    artifacts = workflow_api(f'/actions/runs/{native["run"]}/artifacts?per_page=3')
+    if (artifacts['total_count'] != len(artifacts['artifacts'])
+            or len(native['artifacts']) != len(expected_names)
+            or len(artifacts['artifacts']) != len(expected_names)
+            or {a['name'] for a in native['artifacts']} != expected_names
+            or {a['name'] for a in artifacts['artifacts']} != expected_names):
+        raise AdapterError('Denmark native artifact inventory differs', 'access')
+    for expected in native['artifacts']:
+        found = workflow_api(f'/actions/artifacts/{expected["id"]}')
+        if (not matches(found, **expected, expired=False) or found not in artifacts['artifacts']
+                or not matches(found['workflow_run'], id=native['run'], head_sha=native['head'],
+                               head_branch=native['branch'])):
+            raise AdapterError('Exact Denmark native archive differs', 'access')
+
+
 def restored_state():
     """Restore the actual modern owner; legacy approvals are not fallback."""
     latest = latest_family_run()
@@ -3546,11 +3689,9 @@ def restored_state():
             raise AdapterError(
                 "Reviewed no-access ancestry incomplete", "access"
             )
-    return production_maintenance_state(
-        preserve_no_access_bounds(
-            download_inert_artifact(latest, artifact["id"], artifact["digest"])
-        )
-    )
+    incoming = download_inert_artifact(latest, artifact["id"], artifact["digest"])
+    carry = apply_denmark_close_handoff(incoming, latest)
+    return production_maintenance_state(preserve_no_access_bounds(carry))
 
 
 def require_existing_local_state():
@@ -4144,7 +4285,7 @@ def publisher_attempt(inventory=False):
     try:
         yield frame
     except PolicyStop:
-        frame["assessed"] = True
+        frame["assessed"] = not _PUBLISHER_GATE_FAILED
         raise
     except (urllib.error.URLError, TimeoutError, OSError) as error:
         ordinary_no_response = (
@@ -4508,11 +4649,7 @@ def request_bytes(
                 ) from None
             raise
         frame["received"] = True
-        with (
-            header_rate_limit_response(response)
-            if response.status == 429
-            else response
-        ):
+        with publisher_response(response, frame):
             status, response_headers = response.status, response.headers
             record_retry_after(
                 response_headers.get_all("Retry-After", []), status
@@ -7207,22 +7344,40 @@ def close_directory_descriptor(descriptor, expected):
 
 
 @contextlib.contextmanager
-def header_rate_limit_response(response):
-    """Defer an assessed policy stop until response closure is verified."""
-    stop = None
+def publisher_response(response, frame):
+    """Assess a received response only after successful body handling and close."""
+    primary = None
+    entered = False
     try:
         with response:
+            entered = True
             try:
                 yield
-            except PolicyStop as error:
-                stop = error
+            except BaseException as error:
+                primary = error
     except BaseException as error:
-        error._header429_unassessed = True
-        with contextlib.suppress(BaseException):
-            journal_failure()
+        if not entered:
+            with contextlib.suppress(BaseException):
+                response.close()
+        frame["assessed"] = False
+        error._response_unassessed = True
+        if response.status == 429:
+            error._header429_unassessed = True
+        journal_failure()
+        if primary is not None:
+            primary._response_unassessed = True
+            if response.status == 429:
+                primary._header429_unassessed = True
+            raise primary from error
         raise
-    if stop is not None:
-        raise stop
+    if primary is not None:
+        if not isinstance(primary, PolicyStop):
+            frame["assessed"] = False
+            primary._response_unassessed = True
+            if response.status == 429:
+                primary._header429_unassessed = True
+            journal_failure()
+        raise primary
 
 
 if __name__ == "__main__":
