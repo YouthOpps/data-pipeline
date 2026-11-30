@@ -391,3 +391,14 @@ Header-only encrypted envelopes include the full headers and an empty body;
 their zero body-byte counters do not indicate missing headers. The exact old
 malformed response remains unconfirmed. This continuation does not relax the
 complete closing-inventory comparison or robots assessment.
+
+### Malformed robots response diagnostics
+
+The 29 November scheduled refresh received an HTML robots response without a
+user-agent group. Issue #532 adds the number of HTML title elements, a fixed
+recognized error-title label, and the normalized title length and SHA-256 to
+the existing failure message. Unknown or ambiguous titles use `unrecognized`.
+Arbitrary title text and response bodies are not logged. Labels describe only
+the failed response and do not change access decisions. All malformed-policy
+rejection, transport, pacing and collection behavior remains in force. The
+original failed HTML was not retained, so its exact cause remains unknown.
