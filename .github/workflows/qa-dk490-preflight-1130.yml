@@ -1,0 +1,37 @@
+name: Verify Denmark close fix readiness without publisher access
+on:
+  push:
+    branches: [qa/490-dk-fulbright-preflight-1130]
+permissions:
+  actions: read
+  contents: read
+  issues: read
+  pull-requests: read
+jobs:
+  verify:
+    if: github.repository == 'YouthOpps/data-pipeline' && github.event.created && !github.event.deleted && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: YouthOpps/youthopps.github.io
+          ref: 8024eddb61062678f797a9566efa99b85543e25f
+          path: _qa/website
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: YouthOpps/data-source
+          ref: 7a4e3855c40f7829da2a8f6cec1a8850ba8aa79b
+          path: _qa/data-source
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify original owner and consumer with source access disabled
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B qa-denmark490/readiness.py

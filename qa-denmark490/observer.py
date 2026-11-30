@@ -296,6 +296,22 @@ def consume(adapter, records, stamp):
     return result
 
 
+def consumer_readiness(adapter):
+    """Check actual source and consumer call contracts before publisher access."""
+    records = json.loads((ROOT / '_qa/data-source/datas/dk-fulbright-center/data.json').read_bytes())
+    stamp = adapter.utc_now()
+    consume(adapter, records, stamp)
+    consume(adapter, adapter.remove_expired_records(records, stamp), stamp)
+    consume(adapter, [], stamp)
+    wrong = copy.deepcopy(records)
+    wrong[0]['source'] = 'wrong-source'
+    metadata = adapter.metadata(stamp, {}, records, checked_at=stamp)
+    result = subprocess.run(['node', str(PACKET / 'consumer.mjs')],
+                            input=canonical({'records': wrong, 'metadata': metadata}),
+                            capture_output=True, timeout=30)
+    require(result.returncode != 0, 'Consumer accepted a wrong-source record')
+
+
 def assess(adapter, capture):
     records = json.loads(capture['stdout'])
     adapter.validate_records(records)
@@ -382,6 +398,7 @@ def main():
         escrow = Escrow(proof['installed_authority'], upload_cipher,
                         lambda data: openssl('dgst','-sha256','-sign',str(private),input=data))
         adapter = load_adapter(custody, capture)
+        consumer_readiness(adapter)
         instrument(adapter, custody, capture, escrow)
         with adapter.execution():
             test_original(capture)

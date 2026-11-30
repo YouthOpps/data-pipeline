@@ -3,6 +3,7 @@ import {loadData} from '../_qa/website/scripts/data.mjs';
 let serialized='';
 for await (const chunk of process.stdin) serialized+=chunk;
 const input=JSON.parse(serialized);
+if (input.metadata.source !== 'dk-fulbright-center' || input.records.some(record => record.source !== 'dk-fulbright-center')) throw Error('Wrong source evidence');
 const root='/ram/datas';
 const folder=`${root}/dk-fulbright-center`;
 fs.lstat=async file=>{if (file!==root&&!file.startsWith(folder+'/')) throw Error('bad input');return {isSymbolicLink:()=>false}};

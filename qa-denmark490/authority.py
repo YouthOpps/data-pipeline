@@ -11,7 +11,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 REPOSITORY = 'YouthOpps/data-pipeline'
-BRANCH = 'qa/490-dk-fulbright-native'
+BRANCH = 'qa/490-dk-fulbright-native-1130'
 REF = 'refs/heads/' + BRANCH
 WORKFLOW = '.github/workflows/verify-dk-fulbright-490-native.yml'
 USER = {'id': 12278069, 'type': 'User'}
@@ -165,6 +165,7 @@ class Custody:
         for file, expected in self.scope['website']['files'].items():
             path = ROOT / '_qa/website' / file
             require(path.resolve() == path and digest(path.read_bytes()) == expected, 'Website consumer differs')
+        require(digest((ROOT/'_qa/data-source/datas/dk-fulbright-center/data.json').read_bytes()) == self.scope['data']['sha256'], 'Published source fixture differs')
         require(digest((ROOT/'qa-denmark490/reviewer.pem').read_bytes()) == self.scope['reviewer_sha256'],
                 'Reviewer certificate differs')
 
