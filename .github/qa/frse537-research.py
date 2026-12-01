@@ -24,7 +24,7 @@ with a.execution(), a.phase('prepublication', 800):
     for url in urls:
         doc = a.read_html(url, inventory=url == urls[0])
         main = a.one(a.nodes(doc, 'main'), 'main')
-        facts.append({'url':url, 'pages':sorted(a.page_numbers(doc)),
+        facts.append({'url':url, 'pagination_attributes':[{k:n.attrs[k] for k in ('data-page','data-pagescount') if k in n.attrs} for n in doc.walk() if any(k in n.attrs for k in ('data-page','data-pagescount'))],
           'classes':sorted({n.attrs.get('class','') for n in main.walk() if n.attrs.get('class')}),
           'links':[{'text':n.text()[:90], 'href':n.attrs['href']} for n in a.nodes(main,'a') if n.attrs.get('href') and (n.attrs['href'].startswith('/aktualnosci') or 'page' in n.attrs['href'])],
           'heading':[n.text()[:150] for n in main.walk() if n.tag in ('h1','h2')],
