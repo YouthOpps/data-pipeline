@@ -1689,18 +1689,18 @@ def read_public_source_snapshot(revision=None):
     return records, previous
 
 
-def known_news_candidates(records=None, previous=None):
+def known_news_candidates(records=None, previous=None, recovery_prior=None):
     """Recover known calls once, then revalidate the current published frontier."""
     if records is None:
         records, previous = read_public_source_snapshot()
     validate_records(records, allow_empty=True)
     previous = previous or {}
-    snapshots = [records]
+    snapshots = [(records, False)]
     if previous.get("news_revalidation_version") != 1:
         recovery, _ = read_public_source_snapshot(_NEWS_RECOVERY_REVISION)
-        snapshots.append(recovery)
+        snapshots.append((recovery, True))
     candidates = {}
-    for snapshot in snapshots:
+    for snapshot, recovering in snapshots:
         current = remove_expired_records(snapshot, utc_now()) if snapshot else []
         for record in current:
             parsed = urllib.parse.urlsplit(record["url"])
@@ -1710,6 +1710,11 @@ def known_news_candidates(records=None, previous=None):
                     or record.get("application_closed") is True):
                 continue
             candidates.setdefault(record["url"], record["categories"][0])
+            if recovering and recovery_prior is not None:
+                recovery_prior.append({
+                    key: record[key]
+                    for key in ("id", "created_at", "first_seen_at")
+                })
     return candidates
 
 
@@ -2508,12 +2513,13 @@ def run_body(publishing):
                                             candidate_records)
                     old, previous = candidate_records, candidate_metadata
                 snapshot = candidate
-            known_news = (known_news_candidates(old, previous) if publishing
-                          else known_news_candidates())
+            recovery_prior = []
+            known_news = (known_news_candidates(old, previous, recovery_prior)
+                          if publishing else known_news_candidates())
             records = collect(known_news)
             checked = utc_now()
             records = remove_expired_records(records, checked)
-            fresh_records(records, old, attempt, checked)
+            fresh_records(records, recovery_prior + old, attempt, checked)
             outcome = metadata(attempt, previous, records, checked_at=checked)
             desired = {
                 "data.json": serialize(records),
