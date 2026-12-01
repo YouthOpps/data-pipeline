@@ -1,0 +1,69 @@
+name: FRSE 537 targeted official catalogue research
+on:
+  push:
+    branches: [qa/537-research-preflight, qa/537-research-live]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: youthopps-frse-publisher-v1
+  queue: max
+  cancel-in-progress: false
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: YouthOpps/youthopps.github.io
+          ref: 16988009c49f282cec94f33dc3677a370abea0c5
+          path: website
+          persist-credentials: false
+      - name: Verify exact run, candidate, previous owner and real ZIP
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B .github/qa/frse537-prepare.py
+      - name: Prepare isolated maintenance runner
+        run: |
+          docker pull python:3.12-bookworm
+          mkdir -m 700 "$RUNNER_TEMP/frse-evidence"
+          mkdir -m 700 /dev/shm/frse537
+          python -m py_compile .github/qa/frse537-prepare.py .github/qa/frse537-research.py .github/qa/sitecustomize.py
+      - name: Confirm container journal ownership without any network access
+        run: |
+          docker run --rm --network none --read-only --user "$(id -u):$(id -g)" --tmpfs /tmp \
+            -v "$GITHUB_WORKSPACE:/src:ro" -v "$RUNNER_TEMP/frse-seed:/tmp/youthopps-frse-publisher-v1-$(id -u)" \
+            -e TMPDIR=/tmp -w /src/adapters/pl-frse python:3.12-bookworm \
+            python -B -c 'import adapter as a; a.require_existing_local_state(); print("Exact native mature-state journal accepted with network disabled")'
+      - name: Run actual publisher collection without production credentials
+        if: github.ref == 'refs/heads/qa/537-research-live'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          docker run --rm --read-only --user "$(id -u):$(id -g)" --tmpfs /tmp \
+            -v "$GITHUB_WORKSPACE:/src:ro" -v "/dev/shm/frse537:/ram" \
+            -v "$RUNNER_TEMP/frse-seed:/tmp/youthopps-frse-publisher-v1-$(id -u)" \
+            -e GITHUB_TOKEN -e TMPDIR=/tmp -e FRSE_NATIVE_OBSERVER=1 -e PYTHONPATH=/src/.github/qa -w /src python:3.12-bookworm \
+            python -B .github/qa/frse537-research.py
+      - name: Preserve the actual terminal journal and receipts for handback review
+        if: always() && github.ref == 'refs/heads/qa/537-research-live'
+        run: |
+          cp "$RUNNER_TEMP/frse-seed/state.json" "$RUNNER_TEMP/frse-evidence/terminal-state.json"
+          if test -f /dev/shm/frse537/proof.json; then cp /dev/shm/frse537/proof.json "$RUNNER_TEMP/frse-evidence/receipts.json"; fi
+          if test -f /dev/shm/frse537/facts.json; then cp /dev/shm/frse537/facts.json "$RUNNER_TEMP/frse-evidence/facts.json"; fi
+          if test -f /dev/shm/frse537/capture.cms; then cp /dev/shm/frse537/capture.cms "$RUNNER_TEMP/frse-evidence/capture.cms"; fi
+          test -s "$RUNNER_TEMP/frse-evidence/capture.cms"
+          test -s "$RUNNER_TEMP/frse-evidence/receipts.json"
+          sha256sum "$RUNNER_TEMP/frse-evidence/terminal-state.json"
+      - uses: actions/upload-artifact@v4
+        if: always() && github.ref == 'refs/heads/qa/537-research-live'
+        with:
+          name: frse-537-targeted-state-1
+          path: ${{ runner.temp }}/frse-evidence/
+          if-no-files-found: error
+          retention-days: 3
