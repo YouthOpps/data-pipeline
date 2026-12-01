@@ -1650,7 +1650,89 @@ def verified_award_overview(rules, pages, candidates, catalogues, parents):
                                                   "detail main"), other))
 
 
-def read_pages():
+# Authenticated published catalogue immediately before the observed rotation.
+# Only candidate URLs/categories are reused; all opportunity facts are fetched anew.
+_NEWS_RECOVERY_REVISION = "46da41def9a9e0f91337f8f391a4a91722260e35"
+
+
+def read_public_source_snapshot(revision=None):
+    """Read a pinned source pair with read-only credentials, never publication."""
+    headers = {"Accept": "application/vnd.github+json"}
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = "Bearer " + token
+
+    def get(path):
+        status, _, body = request_bytes(_GITHUB + path, headers=headers)
+        if status != 200:
+            raise AdapterError("Published news inventory is unavailable", "fetch")
+        return json.loads(body)
+
+    if revision is None:
+        revision = get("/git/ref/heads/main")["object"]["sha"]
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise AdapterError("Invalid news inventory revision", "validate")
+    values = []
+    for name in ("data.json", "metadata.json"):
+        item = get(f"/contents/datas/{SOURCE_ID}/{name}?ref={revision}")
+        if (item.get("encoding") != "base64" or
+                item.get("path") != f"datas/{SOURCE_ID}/{name}"):
+            raise AdapterError("Invalid published news inventory", "validate")
+        payload = base64.b64decode(item["content"], validate=False)
+        if hashlib.sha1(b"blob " + str(len(payload)).encode() + b"\0" +
+                        payload).hexdigest() != item.get("sha"):
+            raise AdapterError("Published news inventory hash mismatch", "validate")
+        values.append(json.loads(payload))
+    records, previous = values
+    validate_records(records, allow_empty=True)
+    validate_prior_metadata(previous, records)
+    return records, previous
+
+
+def known_news_candidates(records=None, previous=None):
+    """Recover known calls once, then revalidate the current published frontier."""
+    if records is None:
+        records, previous = read_public_source_snapshot()
+    validate_records(records, allow_empty=True)
+    previous = previous or {}
+    snapshots = [records]
+    if previous.get("news_revalidation_version") != 1:
+        recovery, _ = read_public_source_snapshot(_NEWS_RECOVERY_REVISION)
+        snapshots.append(recovery)
+    candidates = {}
+    for snapshot in snapshots:
+        current = remove_expired_records(snapshot, utc_now()) if snapshot else []
+        for record in current:
+            parsed = urllib.parse.urlsplit(record["url"])
+            if (parsed.scheme != "https" or parsed.netloc != "www.frse.org.pl"
+                    or not parsed.path.startswith("/aktualnosci/")
+                    or parsed.query or parsed.fragment
+                    or record.get("application_closed") is True):
+                continue
+            candidates.setdefault(record["url"], record["categories"][0])
+    return candidates
+
+
+def results_only_news(url, title, content):
+    """Separate explicit completed results from a current public invitation."""
+    if not urllib.parse.urlsplit(url).path.startswith("/aktualnosci/"):
+        return False
+    if not re.search(r"za nami|poznaj laureat|poznaj zwycięzc|wyniki konkursu|"
+                     r"konkurs.*rozstrzygnię", title, re.I):
+        return False
+    text = content.text()
+    # A mixed results/new-call article remains eligible for normal extraction.
+    if re.search(r"trwa nab[oó]r|przyjmujemy zgłoszenia|zapraszamy do udziału|"
+                 r"nab[oó]r rozpocznie się|na zgłoszenia czekamy|zgłoszenia[^.!?]*do|"
+                 r"zgłoś|weź udział", text, re.I):
+        dates = closing_dates(content_blocks(content))
+        today = datetime.now(timezone(timedelta(hours=-12))).date().isoformat()
+        if not dates or any(item["date"] >= today for item in dates):
+            return False
+    return True
+
+
+def read_pages(known_news=None):
     """Exhaust advertised catalogue pages and discovered current call details."""
     pages, candidates, catalogues, supporting = {}, {}, [], {}
 
@@ -1738,6 +1820,11 @@ def read_pages():
         if href.startswith("/aktualnosci/") and _CALL_WORDS.search(node.text()):
             discovered(absolute_link(SOURCE_URL, href), "competitions",
                        SOURCE_URL)
+
+    if known_news is None:
+        known_news = known_news_candidates()
+    for url, category in known_news.items():
+        candidates.setdefault(url, category)
 
     pending = list(candidates)
     visited = set()
@@ -2129,6 +2216,9 @@ def parse_inventory(pages):
         ):
             excluded.append((url, "celebration, ceremony or charity activity"))
             continue
+        if results_only_news(url, title, content):
+            excluded.append((url, "completed results article without a current call"))
+            continue
         offers = anchored_offers(content)
         if offers:
             for anchor, offer_title, offer in offers:
@@ -2222,15 +2312,15 @@ def parse_inventory(pages):
     return result
 
 
-def collect():
+def collect(known_news=None):
     if _PHASE_END is not None:
         check_deadline()
-        return parse_inventory(read_pages())
+        return parse_inventory(read_pages(known_news))
     with execution():
         with phase("prepublication", COLLECTION_TIMEOUT):
             attempt = utc_now()
             prepare_collection()
-            records = parse_inventory(read_pages())
+            records = parse_inventory(read_pages(known_news))
             fresh_records(records, [], attempt, utc_now())
             return records
 
@@ -2260,6 +2350,8 @@ def metadata(attempt, previous, records, error=None, checked_at=None):
     }
     if error:
         outcome["failure_stage"] = getattr(error, "stage", "parse")
+    if error is None or previous.get("news_revalidation_version") == 1:
+        outcome["news_revalidation_version"] = 1
     return outcome
 
 
@@ -2416,7 +2508,9 @@ def run_body(publishing):
                                             candidate_records)
                     old, previous = candidate_records, candidate_metadata
                 snapshot = candidate
-            records = collect()
+            known_news = (known_news_candidates(old, previous) if publishing
+                          else known_news_candidates())
+            records = collect(known_news)
             checked = utc_now()
             records = remove_expired_records(records, checked)
             fresh_records(records, old, attempt, checked)
@@ -4844,6 +4938,85 @@ _EDU_QA_STATE = {
 _EDU_QA_SHA256 = "f6f2113f1598775f626385ed5b591f34c621b02b9df37ab7101e9b250290cfde"
 
 
+# Reviewed issue #537 research run 46597216854, artifact 15462536865.
+# All four physical responses completed; this preserves its terminal MAX state.
+_NEWS_QA_STATE = {'schema': 3,
+ 'family': 'youthopps-frse-publisher-v1',
+ 'legacy_hold_history': 'unlogged_fields_unknown',
+ 'legacy_access_history_unknown': True,
+ 'legacy_rate_history_unknown': True,
+ 'legacy_access_observations': [],
+ 'research_provenance': {'assessed_http500': {'body_sha256': '598f6e8a8b393bc86654cbbda78ac42c88bd8fc2bfd86dadc95863722c1f7116',
+                                              'capture': 8843,
+                                              'closed_response': True,
+                                              'historical_one_use_guard_pending_preserved': True},
+                         'captures': [{'controller_sha256': 'ba0a3ed96fa19bc1857bfd55ffc5ccf9c787796aacde75606d88f712699262a1',
+                                       'guard_pending_retained': False,
+                                       'outcome': 'success',
+                                       'physical_requests': 4,
+                                       'port': 8840,
+                                       'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e'},
+                                      {'controller_sha256': '988d2452c01ddc80e10906743f1f1761096155751e5bafccad6b2b118f82bc90',
+                                       'guard_pending_retained': False,
+                                       'outcome': 'success',
+                                       'physical_requests': 2,
+                                       'port': 8841,
+                                       'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e'},
+                                      {'controller_sha256': '0be4b5c2b45f26adfed06ab044e6d92aaf9eecde64c3353b7015a768a94ab7f6',
+                                       'guard_pending_retained': False,
+                                       'outcome': 'success',
+                                       'physical_requests': 2,
+                                       'port': 8842,
+                                       'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e'},
+                                      {'controller_sha256': 'd242515056aa0c9a1e40f214c31684076c9a74898cfff6b8f1fa0ecf7b2faddb',
+                                       'guard_pending_retained': True,
+                                       'outcome': 'AdapterError',
+                                       'physical_requests': 2,
+                                       'port': 8843,
+                                       'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e'},
+                                      {'controller_sha256': '63aa134abc9d0c72a9d1c5214661184d59dac2fe6b83ff811e1df992739d6c23',
+                                       'guard_pending_retained': False,
+                                       'outcome': 'success',
+                                       'physical_requests': 3,
+                                       'port': 8844,
+                                       'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e'},
+                                      {'controller_sha256': '1a0602a6db9aeab3626b834553d6b1b624f3b4966596fe08aaa535072a988145',
+                                       'guard_pending_retained': False,
+                                       'outcome': 'success',
+                                       'physical_requests': 4,
+                                       'port': 8845,
+                                       'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e'},
+                                      {'controller_sha256': '4008a71f4bcd1bbd7a6a47cfb2cc00adf33c8166a2969f850f291a7c202ee4cc',
+                                       'guard_pending_retained': False,
+                                       'outcome': 'success',
+                                       'physical_requests': 5,
+                                       'port': 8846,
+                                       'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e'}],
+                         'issue': 'https://github.com/YouthOpps/data-pipeline/issues/384',
+                         'legacy_local_sha256': '65b884a839e7682b478ea5f6cd5f7dc62eb8ebd57746922e489fb68cb8ac56b6',
+                         'original_source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e',
+                         'owned_artifact_id': 14252313258,
+                         'owned_run_attempt': 1,
+                         'owned_run_id': 43918525358,
+                         'owned_zip_sha256': '6ec4a6eab273ecfc173b2d442521a169ee8d8a272f4cb8b3fb9b3c0e13f92469'},
+ 'starts': [1796109614.92918,
+            1796109627.9745042,
+            1796109641.8213713,
+            1796109655.5017767],
+ 'interval': 12.2,
+ 'until': 1796109614.9289856,
+ 'page_gap': 30,
+ 'completed': 1796109656.851444,
+ 'inventory_completed': 1796109629.6212182,
+ 'blocked': False,
+ 'in_flight': False,
+ 'legacy_429_history': 'unknown',
+ 'observed_429_since_transition': 0,
+ 'rate_limit_until': 1794903520.815605,
+ 'observed_at': 1796109656.851444}
+_NEWS_QA_SHA256 = 'f73928cfe47d56b3ce66ab60768640b110d5593946a62b8bb6c6669c4e8d5ca3'
+
+
 def production_maintenance_state(incoming):
     """Retain reviewed native MAX only after the real newest owned decoder."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
@@ -4869,7 +5042,13 @@ def production_maintenance_state(incoming):
                              allow_nan=False).encode()
         if hashlib.sha256(payload).hexdigest() != _EDU_QA_SHA256:
             raise ValueError("Reviewed EDU award QA handback changed")
-        return merge_budget(merge_budget(incoming, state), current)
+        news = validate_budget(copy.deepcopy(_NEWS_QA_STATE))
+        encoded = json.dumps(news, sort_keys=True, separators=(",", ":"),
+                             allow_nan=False).encode()
+        if hashlib.sha256(encoded).hexdigest() != _NEWS_QA_SHA256:
+            raise ValueError("Reviewed news QA handback changed")
+        return merge_budget(merge_budget(merge_budget(incoming, state), current),
+                            news)
     except (ValueError, TypeError, KeyError, AdapterError) as error:
         raise AdapterError("Invalid committed native MAX handoff",
                            "access") from error

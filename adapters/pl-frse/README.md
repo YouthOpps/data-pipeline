@@ -4,7 +4,11 @@ Standalone `pl-frse` adapter for [Fundacja Rozwoju Systemu Edukacji](https://www
 
 ## Discovery and coverage
 
-Each collection exhausts the advertised pages of the public [funding](https://www.frse.org.pl/finansowanie-projektow) and [competitions](https://www.frse.org.pl/konkursy) catalogues using their public history queries. The [events](https://www.frse.org.pl/wydarzenia-i-szkolenia) catalogue uses one consistent all-filter public calendar frontier, described below. Repeated, empty or excessive pagination fails collection. Funding and event details, current homepage call announcements, related call announcements and linked HTML rules are read dynamically. The general news archive and external aggregators are not enumerated.
+Each collection exhausts the advertised pages of the public [funding](https://www.frse.org.pl/finansowanie-projektow) and [competitions](https://www.frse.org.pl/konkursy) catalogues using their public history queries. The [events](https://www.frse.org.pl/wydarzenia-i-szkolenia) catalogue uses one consistent all-filter public calendar frontier, described below. Repeated, empty or excessive pagination fails collection. Funding and event details, current homepage call announcements, related call announcements and linked HTML rules are read dynamically. The general news archive and external aggregators are not enumerated. The official news archive advertised 206 pages during the 2026-12-01 investigation; this adapter does not claim exhaustive news-archive coverage.
+
+Previously published news calls with unknown or not-yet-expired deadlines are also fetched and parsed again on every collection, independently of rotating homepage recommendations. Explicitly closed prior calls are not seeded. Only candidate URLs and categories are carried forward; previous titles, deadlines and other opportunity facts are never copied into a successful replacement. A failed required revalidation preserves the last-good pair, including on HTTP 404.
+
+The first successful revision of this discovery path reads the authenticated immutable source pair at `46da41def9a9e0f91337f8f391a4a91722260e35` to recover all previously published, still-relevant news candidates lost during recommendation rotation. Every candidate still requires current publisher retrieval and parsing. Success atomically records `news_revalidation_version: 1` in source metadata; later runs use the current published frontier without repeating the historical recovery. The nonpublishing test reads the same pinned source inventory with read-only credentials. Explicit results-only retrospective news is excluded; an article with a current public call is retained even when it mentions previous winners.
 
 Jobs are separated by actual FRSE recruitment reference. Named competition anchors become separate opportunities, including the four [Erasmus+ anniversary calls](https://erasmusplus.org.pl/konkursy-40-lat-erasmus), with their independently applicable conditions and dates. Supporting catalogues and regulations are attached to actual calls rather than published as duplicate opportunities. Nomination-only awards, winner pages, charity activities and generic celebrations are excluded with diagnostics. The two available WorldSkills HTML overviews are retained with explicit external-condition limits; no WorldSkills origin is accessed.
 
@@ -72,7 +76,9 @@ not an inferred publisher timezone. Explicit publisher offsets take precedence.
 Missing deadlines, ambiguous deadlines represented as null, status labels,
 record age and absence from a response are never expiry evidence. The existing
 publication contract replaces the complete source inventory; old records are
-not merged back into the replacement. Consequently expired old records cannot
+not merged back into the replacement. Known news candidates are re-fetched as
+described above; discovery continuity never substitutes old content for fresh
+retrieval. Consequently expired old records cannot
 survive a successful replacement, including when rediscovered with a verified
 past deadline. Current records with missing deadlines remain eligible.
 
