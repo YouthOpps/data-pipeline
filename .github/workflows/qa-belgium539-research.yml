@@ -1,0 +1,33 @@
+name: Belgium 539 bounded official cycle research
+on:
+  push:
+    branches: [qa/539-belgium-research-preflight, qa/539-belgium-research-live]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: youthopps-be-fulbright-belgium-luxembourg-publisher-v1
+  cancel-in-progress: false
+jobs:
+  research:
+    if: github.repository == 'YouthOpps/data-pipeline'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate or execute reviewed bounded research
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B .github/qa/belgium539-research.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: belgium539-research-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/belgium539-evidence/
+          if-no-files-found: error
+          retention-days: 7
