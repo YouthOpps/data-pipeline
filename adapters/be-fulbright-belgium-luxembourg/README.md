@@ -5,7 +5,8 @@ Exchange between the United States, Belgium, and Luxembourg on
 <https://www.fulbright.be/>. The stable entry is the
 [Belgian/Luxembourgish awards directory](https://www.fulbright.be/grants-for-belgian-and-luxembourgish-citizens/).
 The issue's original [2027–28 announcement](https://www.fulbright.be/news/2027-28-competition-open/)
-confirms that this is a current competition, not a generic directory integration.
+established the initial competition. Its application period has since closed;
+current availability is re-read from the commission, not inferred from that news.
 
 ## Access, attribution and scope
 
@@ -35,7 +36,8 @@ User-Agent: YouthOppsBot/1.0 (+https://youthopps.org/bot/)
 The [bot page](https://youthopps.org/bot/) describes the crawler and human-reviewed
 contact/removal process. This identity never clears a prior refusal or backoff.
 
-The complete own-site inventory currently yields **42 records**:
+The initial complete own-site inventory yielded **42 raw records** before
+expiry cleanup:
 
 - Four outgoing tracks: graduate study, doctoral research, postdoctoral
   research/lecturing, and SUSI secondary-educator institutes.
@@ -78,12 +80,25 @@ Postdoctoral and institutional routes are identified accurately rather than
 advertised as unrestricted student applications. Programme overviews retain
 unknown availability when no current dated application channel is established.
 
-The current outgoing directory explicitly names the 2027–28 cycle and
-1 December 2026. Each of the three degree/research pages independently states
+The outgoing directory identifies the cohort and whether its call is open or
+closed. An open banner supplies its explicit closing date and must agree with
+each current application label. On 2 December 2026 the banner read
+“2027-28 Application Call Closed”; all three degree/research pages and Harvard
+Boas also explicitly said “CALL CLOSED”. Their dated examples associate that
+exact cohort (2027–2028) with 1 December 2026, so the closed-call date is read
+from matching current detail statements, never from the collection year.
+Contradictory cohorts, open/closed labels, missing dates or differing award
+dates fail the replacement. Each of the three degree/research pages independently states
 noon CET: **2026-12-01T11:00:00.000Z**. Harvard's current 2027–28 application
 channel states the same calendar date, but no explicit timezone; its deadline
-is therefore **2026-12-01**, without an inferred clock or offset. The year comes from the dated
-banner and matching current application label, never collection time alone.
+is therefore **2026-12-01**, without an inferred clock or offset. The year comes from the dated open banner or matching-cohort closed-call
+statement, never collection time alone. The final directory recheck must retain
+the same cohort, phase and advertised outgoing inventory.
+Explicitly closed calls carry `application_closed: true` and a clear closure
+sentence in their summary. A call whose conservative date-only expiry has not
+yet passed uses `status: unknown`, not `open`; already expired records retain
+`expired`. SUSI remains an undated programme overview, with its own
+“Competition Closed” fact when present. No closure date is invented.
 SUSI, incoming annual periods and undated partner offers do not inherit this
 closing. In particular, “April till mid-October” without a year is not a precise
 current deadline. Rolling institutional routes have no fabricated closing date.
@@ -103,7 +118,7 @@ retained. The repository/main guard and serialized source queue remain active.
 
 A shared, locked `fulbright.be` publisher-family budget spans www/non-www names,
 requests, explicit redirects, retries and local overlapping runs. Request starts
-are at least 12.1 seconds apart, with at most 5 in a rolling minute; the lock
+follow the preceding response completion by at least 12.2 seconds, with at most 5 in a rolling minute; the lock
 remains held through response completion and the following gap. Stronger robots
 limits and Retry-After are honored. Required-page 401/403 refusals persist.
 A 429 stops the current job and retains the maximum of a valid Retry-After
@@ -300,3 +315,39 @@ the original ZIP decoder without contacting publishers, reading an actual owned
 artifact, resetting a real namespace or invoking Actions. Existing documented
 native evidence qualifies unchanged collection behavior only; these controls
 are not a new native collection, publisher access grant or production result.
+
+## Closed-cycle recovery (#539)
+
+[Bounded research](https://github.com/YouthOpps/data-pipeline/actions/runs/46838526135)
+read eight known official pages and robots under the exact latest owned state.
+All nine responses and 18 matching state writes were captured for independent
+review. The source-specific maintenance handback MAX-merges the authenticated
+terminal pacing state after the ordinary newest-owned-artifact decoder. It
+preserves inherited history, refusals and stronger constraints; it does not
+claim to migrate this legacy source to a different transport protocol.
+
+The December 1 noon CET calls expire independently of Harvard's date-only
+December 1 deadline. The latter remains through the existing UTC-12 boundary,
+which ends at December 2 12:00 UTC. Explicit closure does not change that
+conservative cleanup rule, and complete fresh retrieval remains mandatory.
+
+The first complete native attempt
+[46842072585](https://github.com/YouthOpps/data-pipeline/actions/runs/46842072585)
+failed because the QA URL allowlist contained the published canonical `/eta/`
+while the official inventory advertises `/eta`. The observer rejected that
+request before the opener. Ten actual responses and all 22 persisted writes
+were retained; this failed attempt is not a passing collection. The corrected
+observer admits both exact official paths, preserves the ordinary redirect
+checks, and validates every captured advertised URL before another full test.
+Its continuation starts from the failed attempt's exact retained terminal MAX.
+
+The corrected [complete native test](https://github.com/YouthOpps/data-pipeline/actions/runs/46844008743)
+passed with all 18 physical responses and 36 exact state writes. It produced
+42 raw records and 39 after the three expired CET-dated calls were removed.
+The current website consumer accepted all raw records, all current records and
+the derived valid-empty envelope with exact ID equality. Boas records remain
+until the existing date-only boundary; their explicit closed status and SUSI's
+undated closure are represented without inventing a timezone or deadline.
+The final source handback retains this accepted native terminal state and all
+previous diagnostic constraints. The first observer failure remains separate
+from this passing collection; no state was reset between attempts.
