@@ -2460,8 +2460,9 @@ def publisher_state_path():
     return os.path.join(directory, hashlib.sha256(b"fulbright.be").hexdigest())
 
 
-# Issue #539 research run 46838526135, artifact 15582683907.
-# Exact independently reviewed terminal state; no historical field is cleared.
+# Issue #539 native run 46842072585, artifact 15585915528.
+# The observer stopped an unlisted ETA alias before its opener; retain all
+# completed responses, the denied reservation and terminal MAX unchanged.
 _REVIEWED_MAINTENANCE_STATE = {'bootstrap_pending': False,
  'interval': 12.2,
  'page_gap': 30,
@@ -2471,14 +2472,14 @@ _REVIEWED_MAINTENANCE_STATE = {'bootstrap_pending': False,
                                                     'certificate failure'],
                       'starts': [1792066306.0812669, 1792066314.0928824],
                       'until': 1792066322.4191391},
- 'starts': [1796198992.8815823,
-            1796199006.077526,
-            1796199019.168339,
-            1796199033.0023634,
-            1796199046.2230716],
- 'until': 1796199059.1779773}
+ 'starts': [1796200436.7392256,
+            1796200450.2609422,
+            1796200463.7756324,
+            1796200477.2531502,
+            1796200490.7679944],
+ 'until': 1796200502.9692247}
 _REVIEWED_MAINTENANCE_SHA256 = (
-    "2090f96738b7939697d82d86ebf7efe1e33dfc48156af71eb58b912eb15c8444"
+    "c8d4908078614b0d9f88853f97737508b07e26903c101ee92d087851e4dda118"
 )
 
 
