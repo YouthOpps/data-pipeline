@@ -340,3 +340,14 @@ were retained; this failed attempt is not a passing collection. The corrected
 observer admits both exact official paths, preserves the ordinary redirect
 checks, and validates every captured advertised URL before another full test.
 Its continuation starts from the failed attempt's exact retained terminal MAX.
+
+The corrected [complete native test](https://github.com/YouthOpps/data-pipeline/actions/runs/46844008743)
+passed with all 18 physical responses and 36 exact state writes. It produced
+42 raw records and 39 after the three expired CET-dated calls were removed.
+The current website consumer accepted all raw records, all current records and
+the derived valid-empty envelope with exact ID equality. Boas records remain
+until the existing date-only boundary; their explicit closed status and SUSI's
+undated closure are represented without inventing a timezone or deadline.
+The final source handback retains this accepted native terminal state and all
+previous diagnostic constraints. The first observer failure remains separate
+from this passing collection; no state was reset between attempts.
