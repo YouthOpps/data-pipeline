@@ -191,7 +191,7 @@ def pace(url, interval=6, *, start_padding=0):
         )
         source = publisher == "fulbright.be"
         budget["interval"] = max(
-            budget["interval"], interval, 12.1 if source else 6.1
+            budget["interval"], interval, 12.2 if source else 6.1
         )
         if source:
             if budget.get("bootstrap_pending"):
@@ -322,7 +322,7 @@ def request_bytes(
                 budget["rate_limit_count"] = count
                 multiplier = 2**count
                 budget["interval"] = max(
-                    budget["interval"] * 2, 12.1 * multiplier
+                    budget["interval"] * 2, 12.2 * multiplier
                 )
                 budget["page_gap"] = max(
                     budget.get("page_gap", 30) * 2, 30 * multiplier
@@ -501,7 +501,7 @@ def check_robots(url):
             )
     parser = _ROBOTS[origin]
     if parser is None:
-        return 12.1
+        return 12.2
     policies = [parser]
     for entry in parser.entries:
         if entry.applies_to(_USER_AGENT):
@@ -511,7 +511,7 @@ def check_robots(url):
             policies.append(isolated)
     if not all(p.can_fetch(_USER_AGENT, url) for p in policies):
         raise AdapterError("Robots disallows a required award page", "access")
-    intervals = [12.1]
+    intervals = [12.2]
     for policy in policies:
         delay = policy.crawl_delay(_USER_AGENT)
         if delay is not None:
@@ -582,6 +582,9 @@ def validate_records(records, *, allow_empty=False):
         )
     ids = set()
     for record in records:
+        if (isinstance(record, dict) and "application_closed" in record
+                and type(record["application_closed"]) is not bool):
+            raise AdapterError("Invalid explicit application closure", "validate")
         if (
             not isinstance(record, dict)
             or record.get("source") != SOURCE_ID
@@ -999,27 +1002,69 @@ def literal_links(page):
 
 
 def current_cycle(page):
-    """Use the current commission banner's explicit cohort and closing year."""
-    match = re.search(
-        r"(20\d{2})[-–](\d{2}) Application Call open until "
-        r"(\d{1,2}) ([A-Za-z]+) (20\d{2})\b",
-        page["text"],
-        re.I,
+    """Read the commission's explicit cohort and open/closed call banner."""
+    pattern = (
+        r"(20\d{2})[-–](\d{2}) Application Call "
+        r"(open until (\d{1,2}) ([A-Za-z]+) (20\d{2})\b|closed\b)"
     )
-    if not match or int(match[2]) != (int(match[1]) + 1) % 100:
+    matches = list(re.finditer(pattern, page["text"], re.I))
+    values = set()
+    for match in matches:
+        if int(match[2]) != (int(match[1]) + 1) % 100:
+            raise AdapterError("Current commission cohort is inconsistent")
+        closed = match[3].lower() == "closed"
+        closing = None if closed else datetime.datetime.strptime(
+            " ".join(match.group(i) for i in (4, 5, 6)), "%d %B %Y"
+        ).date()
+        values.add((f"{match[1]}-{match[2]}", closing, closed))
+    if len(values) != 1:
         raise AdapterError("Current commission application cycle is unclear")
-    date = datetime.datetime.strptime(
-        " ".join(match.group(i) for i in [3, 4, 5]), "%d %B %Y"
-    ).date()
-    return f"{match[1]}-{match[2]}", date
+    return values.pop()
 
 
-def commission_deadline(page, cycle, closing):
-    """Combine the dated current banner with the track's explicit CET clock."""
+def closed_cycle_date(page, cycle):
+    """Use the current cohort's explicitly dated example, never today's year."""
+    year = int(cycle[:4])
+    pattern = (
+        r"academic year of " + str(year) + r"[-–]" + str(year + 1)
+        + r", you will need to apply for a grant between September 15 and "
+        r"December 1, (20\d{2})\b"
+    )
+    years = set(re.findall(pattern, page["text"], re.I))
+    if len(years) != 1:
+        raise AdapterError("Closed call lacks a dated matching-cohort statement")
+    return datetime.date(int(years.pop()), 12, 1)
+
+
+def check_application_label(page, cycle, closed):
+    """Reject a mismatched or conflicting current application channel."""
     text = page["text"]
-    if f"Start Application ({cycle})" not in text or not re.search(
-        r"December 1.*?noon.*?CET", text, re.I
-    ):
+    active = set(re.findall(r"Start Application \((20\d{2}[-–]\d{2})\)", text))
+    closed_label = bool(re.search(r"\bCALL CLOSED\b", text, re.I))
+    if ((closed and (not closed_label or active))
+            or (not closed and (closed_label or active != {cycle}))):
+        raise AdapterError("Current award application state conflicts with banner")
+
+
+def application_state(record, closed):
+    """Keep an explicit closure separate from conservative deadline expiry."""
+    if closed:
+        record["application_closed"] = True
+        record["summary"] = (
+            "The commission currently marks this competition closed. "
+            + record["summary"]
+        )
+        if record["status"] == "open":
+            record["status"] = "unknown"
+    return record
+
+
+def commission_deadline(page, cycle, closing, closed=False):
+    """Combine the current cohort's explicit date with the track's CET clock."""
+    check_application_label(page, cycle, closed)
+    if closed:
+        closing = closed_cycle_date(page, cycle)
+    if not re.search(r"December 1.*?noon.*?CET", page["text"], re.I):
         raise AdapterError("Current award deadline or CET clock changed")
     if (closing.month, closing.day) != (12, 1):
         raise AdapterError("Current banner and award closing day conflict")
@@ -1086,7 +1131,7 @@ def require_terms(page, patterns):
             raise AdapterError("Required award facts changed: " + page["url"])
 
 
-def outgoing_record(page, cycle, closing):
+def outgoing_record(page, cycle, closing, closed=False):
     slug = (
         urllib.parse.urlsplit(page["url"]).path.rstrip("/").rsplit("/", 1)[-1]
     )
@@ -1143,7 +1188,7 @@ def outgoing_record(page, cycle, closing):
                 r"Not a U.S. citizen or permanent resident",
             ],
         )
-        return funded_record(
+        record = funded_record(
             page,
             page["native"],
             page["title"],
@@ -1156,10 +1201,13 @@ def outgoing_record(page, cycle, closing):
             ["US"],
             ["BE"],
         )
+        return application_state(
+            record, bool(re.search(r"\bCompetition Closed\b", page["text"], re.I))
+        )
     else:
         raise AdapterError("New outgoing award needs classification: " + slug)
     require_terms(page, [r"Belgian or Luxembourgish citizenship"])
-    return funded_record(
+    record = funded_record(
         page,
         page["native"],
         page["title"] + " " + cycle,
@@ -1167,9 +1215,10 @@ def outgoing_record(page, cycle, closing):
         summary,
         ["US"],
         ["BE", "LU"],
-        commission_deadline(page, cycle, closing),
+        commission_deadline(page, cycle, closing, closed),
         kind="opportunity",
     )
+    return application_state(record, closed)
 
 
 def incoming_record(page):
@@ -1373,7 +1422,7 @@ def partner_records(page):
     return records
 
 
-def boas_records(page, cycle, deadline):
+def boas_records(page, cycle, deadline, closed=False):
     require_terms(
         page,
         [
@@ -1383,16 +1432,18 @@ def boas_records(page, cycle, deadline):
             r"partial scholarship based on financial need",
             r"bachelor",
             r"Belgian or Luxembourgish citizenship",
-            r"Start Application \(" + re.escape(cycle),
         ],
     )
+    check_application_label(page, cycle, closed)
+    if closed and closed_cycle_date(page, cycle).isoformat() != deadline:
+        raise AdapterError("Harvard and commission closing dates conflict")
     common = (
         " Belgian or Luxembourgish citizens with at least a bachelor's degree "
         "may apply. Separate Harvard admission and commission selection "
         "conditions apply; consult the official page for current eligibility, "
         "funding and application requirements."
     )
-    return [
+    records = [
         funded_record(
             page,
             page["native"] + "-graduate-study",
@@ -1417,6 +1468,8 @@ def boas_records(page, cycle, deadline):
             "opportunity",
         ),
     ]
+
+    return [application_state(record, closed) for record in records]
 
 
 def grant_links(page, prefix):
@@ -1454,7 +1507,7 @@ def collect_inventory():
     outgoing = fetch_inventory_page(source_page, SOURCE_URL)
     incoming = fetch_inventory_page(source_page, INCOMING)
     partners = fetch_inventory_page(source_page, PARTNERS)
-    cycle, closing = current_cycle(outgoing)
+    cycle, closing, closed = current_cycle(outgoing)
     pages = {}
     for url in grant_links(
         outgoing, "/grants-for-belgian-and-luxembourgish-citizens/"
@@ -1463,11 +1516,13 @@ def collect_inventory():
         pages[page["url"]] = page
     if not pages:
         raise AdapterError("No outgoing award details")
-    records = [outgoing_record(page, cycle, closing) for page in pages.values()]
+    records = [
+        outgoing_record(page, cycle, closing, closed) for page in pages.values()
+    ]
     dated = {r["deadline"] for r in records if r["deadline"]}
     if len(dated) != 1:
         raise AdapterError("Commission award clocks conflict")
-    deadline = closing.isoformat()
+    deadline = (next(iter(dated))[:10] if closed else closing.isoformat())
     for url in grant_links(incoming, "/grants-for-american-citizens/"):
         page = source_page(url)
         records.append(incoming_record(page))
@@ -1479,14 +1534,16 @@ def collect_inventory():
     )
     if len(highlighted) != 1:
         raise AdapterError("Partner highlighted inventory changed")
-    records.extend(boas_records(source_page(highlighted[0]), cycle, deadline))
+    records.extend(
+        boas_records(source_page(highlighted[0]), cycle, deadline, closed)
+    )
     for url in [
         WEBSITE_URL + "privacy-policy/",
         WEBSITE_URL + "cookie-policy/",
     ]:
         check_policy(source_page(url))
     refreshed = fetch_inventory_page(source_page, SOURCE_URL)
-    if current_cycle(refreshed) != (cycle, closing) or set(
+    if current_cycle(refreshed) != (cycle, closing, closed) or set(
         grant_links(
             refreshed, "/grants-for-belgian-and-luxembourgish-citizens/"
         )
@@ -1500,6 +1557,7 @@ def collect_inventory():
             {
                 "own_awards": len(records),
                 "cycle": cycle,
+                "application_closed": closed,
                 "delegated_catalogue": "fulbrightschuman.eu excluded",
                 "mode": "complete own-site refresh",
             }
@@ -2402,6 +2460,52 @@ def publisher_state_path():
     return os.path.join(directory, hashlib.sha256(b"fulbright.be").hexdigest())
 
 
+# Issue #539 research run 46838526135, artifact 15582683907.
+# Exact independently reviewed terminal state; no historical field is cleared.
+_REVIEWED_MAINTENANCE_STATE = {'bootstrap_pending': False,
+ 'interval': 12.2,
+ 'page_gap': 30,
+ 'research_history': {'historical_holds_retained': ['#19 upstream '
+                                                    'certificate failure',
+                                                    '#21 upstream '
+                                                    'certificate failure'],
+                      'starts': [1792066306.0812669, 1792066314.0928824],
+                      'until': 1792066322.4191391},
+ 'starts': [1796198992.8815823,
+            1796199006.077526,
+            1796199019.168339,
+            1796199033.0023634,
+            1796199046.2230716],
+ 'until': 1796199059.1779773}
+_REVIEWED_MAINTENANCE_SHA256 = (
+    "2090f96738b7939697d82d86ebf7efe1e33dfc48156af71eb58b912eb15c8444"
+)
+
+
+def merge_reviewed_maintenance_state(incoming):
+    """Retain actual research/native MAX after the newest owned decoder."""
+    handoff = validate_publisher_budget(copy.deepcopy(_REVIEWED_MAINTENANCE_STATE))
+    raw = json.dumps(handoff, sort_keys=True, separators=(",", ":"),
+                     allow_nan=False).encode()
+    if hashlib.sha256(raw).hexdigest() != _REVIEWED_MAINTENANCE_SHA256:
+        raise AdapterError("Reviewed maintenance state digest mismatch", "access")
+    if incoming.get("research_history") != handoff.get("research_history"):
+        raise AdapterError("Maintenance history differs from reviewed lineage", "access")
+    combined = {**handoff, **incoming}
+    combined["starts"] = sorted(set(handoff["starts"] + incoming["starts"]))
+    for key in ("interval", "until", "page_gap", "rate_limit_until",
+                "rate_limit_count"):
+        if key in incoming or key in handoff:
+            combined[key] = max(incoming.get(key, 0), handoff.get(key, 0))
+    if handoff.get("blocked"):
+        if incoming.get("blocked") and incoming["blocked"] != handoff["blocked"]:
+            raise AdapterError("Conflicting retained maintenance refusal", "access")
+        combined["blocked"] = handoff["blocked"]
+    if handoff.get("bootstrap_pending"):
+        combined["bootstrap_pending"] = True
+    return validate_publisher_budget(combined)
+
+
 def restore_publisher_state():
     """Restore exact latest attempt, or authenticate genuinely new source."""
     global _STATE_TRUSTED, _PAGE_GAP
@@ -2454,7 +2558,9 @@ def restore_publisher_state():
             raise AdapterError(
                 "Latest publisher state missing or invalid", "access"
             )
-        incoming = download_publisher_artifact(latest, exact[0])
+        incoming = merge_reviewed_maintenance_state(
+            download_publisher_artifact(latest, exact[0])
+        )
     path = publisher_state_path()
     with journal_acquire(path, initializing=not os.path.lexists(path)) as state:
         raw = state.read()
