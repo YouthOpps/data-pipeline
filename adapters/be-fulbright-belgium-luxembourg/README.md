@@ -330,3 +330,13 @@ The December 1 noon CET calls expire independently of Harvard's date-only
 December 1 deadline. The latter remains through the existing UTC-12 boundary,
 which ends at December 2 12:00 UTC. Explicit closure does not change that
 conservative cleanup rule, and complete fresh retrieval remains mandatory.
+
+The first complete native attempt
+[46842072585](https://github.com/YouthOpps/data-pipeline/actions/runs/46842072585)
+failed because the QA URL allowlist contained the published canonical `/eta/`
+while the official inventory advertises `/eta`. The observer rejected that
+request before the opener. Ten actual responses and all 22 persisted writes
+were retained; this failed attempt is not a passing collection. The corrected
+observer admits both exact official paths, preserves the ordinary redirect
+checks, and validates every captured advertised URL before another full test.
+Its continuation starts from the failed attempt's exact retained terminal MAX.
