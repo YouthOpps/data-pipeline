@@ -19,7 +19,7 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parents[2]
 SOURCE = ROOT / 'adapters/be-fulbright-belgium-luxembourg/adapter.py'
-SOURCE_SHA = '7cf02a8348d62a7136e3bba3292a7a749501880b7f10fc2e667437747f881501'
+SOURCE_SHA = 'fa66a0c16e2ccc467b5c1b673d4707377d72cca2d6c4e5ba9458f7761c2a7136'
 assert hashlib.sha256(SOURCE.read_bytes()).hexdigest() == SOURCE_SHA
 spec = importlib.util.spec_from_file_location('adapter', SOURCE)
 a = importlib.util.module_from_spec(spec)
@@ -32,7 +32,7 @@ OWNER = 46822535639
 HEAD = '345d1569b0963a906aaf9a671cecd62c3a4acd04'
 ARTIFACT = 15576471833
 ZIP_SHA = 'a659c83a6e3dd0f7511a16686abe01bdc6cb7a69966386a03c487c29a25cfe62'
-LIVE = os.environ.get('GITHUB_REF') == 'refs/heads/qa/539-belgium-native-live'
+LIVE = os.environ.get('GITHUB_REF') == 'refs/heads/qa/539-belgium-native-r2-live'
 assert os.environ.get('GITHUB_REPOSITORY') == REPO
 assert not os.environ.get('DATA_SOURCE_TOKEN')
 if LIVE:
@@ -96,9 +96,17 @@ initial_stat = os.lstat(path)
 initial_identity = (initial_stat.st_dev, initial_stat.st_ino)
 
 urls = ['https://www.fulbright.be/cookie-policy/', 'https://www.fulbright.be/grants-for-american-citizens/', 'https://www.fulbright.be/grants-for-american-citizens/eta/', 'https://www.fulbright.be/grants-for-american-citizens/inter-country/', 'https://www.fulbright.be/grants-for-american-citizens/scholars/', 'https://www.fulbright.be/grants-for-american-citizens/specialist-program/', 'https://www.fulbright.be/grants-for-american-citizens/students/', 'https://www.fulbright.be/grants-for-belgian-and-luxembourgish-citizens/', 'https://www.fulbright.be/grants-for-belgian-and-luxembourgish-citizens/doctoral-research/', 'https://www.fulbright.be/grants-for-belgian-and-luxembourgish-citizens/fulbright-partner-awards/', 'https://www.fulbright.be/grants-for-belgian-and-luxembourgish-citizens/fulbright-partner-awards/harvard-boas-awards/', 'https://www.fulbright.be/grants-for-belgian-and-luxembourgish-citizens/graduate-studies-pre-doctoral-research/', 'https://www.fulbright.be/grants-for-belgian-and-luxembourgish-citizens/post-doctoral-research/', 'https://www.fulbright.be/grants-for-belgian-and-luxembourgish-citizens/teachers/', 'https://www.fulbright.be/privacy-policy/']
+# Exact grant links extracted from the authenticated failed-native inventories.
+# Keep the published canonical paths and the advertised ETA redirect entry.
+discovered_frontier = ['https://www.fulbright.be/grants-for-american-citizens/eta', 'https://www.fulbright.be/grants-for-american-citizens/inter-country/', 'https://www.fulbright.be/grants-for-american-citizens/scholars/', 'https://www.fulbright.be/grants-for-american-citizens/specialist-program/', 'https://www.fulbright.be/grants-for-american-citizens/students/', 'https://www.fulbright.be/grants-for-belgian-and-luxembourgish-citizens/doctoral-research/', 'https://www.fulbright.be/grants-for-belgian-and-luxembourgish-citizens/fulbright-partner-awards/harvard-boas-awards/', 'https://www.fulbright.be/grants-for-belgian-and-luxembourgish-citizens/graduate-studies-pre-doctoral-research/', 'https://www.fulbright.be/grants-for-belgian-and-luxembourgish-citizens/post-doctoral-research/', 'https://www.fulbright.be/grants-for-belgian-and-luxembourgish-citizens/teachers/']
+urls.append(a.INCOMING + 'eta')
 allowed = set(urls + [a.WEBSITE_URL + 'robots.txt'])
+assert set(discovered_frontier) <= allowed
+assert a.INCOMING + 'eta' in allowed and a.INCOMING + 'eta/' in allowed
+assert a._REVIEWED_MAINTENANCE_SHA256 == 'c8d4908078614b0d9f88853f97737508b07e26903c101ee92d087851e4dda118'
 capture = {'source_sha256': SOURCE_SHA, 'owner': OWNER, 'artifact': ARTIFACT,
-           'input_state': incoming, 'requests': [], 'writes': [], 'pages': {}}
+           'input_state': incoming, 'restored_state': budget, 'requests': [], 'writes': [],
+           'denied_before_opener': [], 'pages': {}}
 original_open = a._OPENER.open
 original_save = a.save_budget
 
@@ -142,7 +150,9 @@ def observed_open(request, *args, **kwargs):
     url = request.full_url
     if urllib.parse.urlsplit(url).hostname not in {'www.fulbright.be', 'fulbright.be'}:
         return original_open(request, *args, **kwargs)
-    assert LIVE and url in allowed
+    if not LIVE or url not in allowed:
+        capture['denied_before_opener'].append({'url': url, 'at': time.time()})
+        raise AssertionError('Publisher URL is outside the reviewed native scope: ' + url)
     assert request.get_header('User-agent') == a._USER_AGENT
     if not capture['requests']:
         coordination(True)
@@ -192,6 +202,7 @@ try:
                     runpy.run_path(str(TEST), run_name='__main__')
                 except SystemExit as exit_status:
                     if exit_status.code not in (None, 0):
+                        capture['original_test_outcome'] = 'failure'
                         raise RuntimeError('Original live test failed: ' + str(exit_status.code))
             capture['original_test_outcome'] = 'success'
         finally:

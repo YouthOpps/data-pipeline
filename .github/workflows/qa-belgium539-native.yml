@@ -1,7 +1,7 @@
 name: Belgium 539 complete nonpublishing native acceptance
 on:
   push:
-    branches: [qa/539-belgium-native-preflight, qa/539-belgium-native-live]
+    branches: [qa/539-belgium-native-r2-preflight, qa/539-belgium-native-r2-live]
 permissions:
   contents: read
   actions: read
