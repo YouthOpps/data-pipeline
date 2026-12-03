@@ -438,6 +438,41 @@ the access fence. A changed attempt, head, job inventory or artifact inventory
 fails closed. The newest eligible predecessor must still provide its own valid
 artifact, preserving all retained restrictions and history.
 
-A temporarily absent current attempt now uses the existing three-scan inventory
-retry. Every scan discards its partial candidates. Invalid identities and
-persistent absence still prevent publisher access.
+A temporarily absent current attempt uses twelve bounded scans with 15-second
+spacing inside the existing collection deadline. Every scan discards partial
+candidates. A structurally valid, complete page shorter than 100 rows can report
+current-attempt absence before fetching historical job inventories. Full and
+multiple pages still require the complete scan. Invalid identities fail without
+retry. The original response snapshot was not retained, so the precise cause of
+the December 2 recurrence is unknown; visibility retries reduce transient
+failures but do not establish that GitHub inventory will converge.
+
+Issue #542 additionally admits only run 46930189128 attempt 1 after checking its
+exact main head, actual producer digest, completed-job inventory digest and empty
+artifact inventory. Its original log stops at the initial inventory scan. The
+actual predecessor remains run 46623046365 attempt 1, artifact 15473118640; its
+existing journal, restrictions and MAX fields are restored unchanged.
+
+To prevent the same artifact gap recurring, exhausted valid inventory races can
+export an owned schema-2 receipt with null state. It is not a publisher budget.
+The receipt requires no publisher-path entry, infrastructure response-close
+failure, restored or trusted state, journal acknowledgement or budget namespace.
+The original collection lock must still be owned and empty. Modern and legacy
+budget absence is rechecked after the atomic owned export. Malformed metadata,
+persistence failures and missing artifacts do not qualify.
+
+Restoration authenticates every receipt ZIP, exact failed owner/attempt/head and
+actual producer source digest before walking to its immediate chronological
+predecessor. A missing or invalid predecessor remains fatal. Receipt completion
+plus 120 seconds contributes to MAX on the real predecessor state; no state,
+allowance, history, pending or hold is invented or reset. Existing artifact
+upload and readiness handling retain these receipts even when collection fails.
+
+December 3 offline validation exercised the actual retained predecessor ZIP
+through the source's owner/source-blob/state decoder, exact field equality,
+owned receipt export and strict ZIP decoding, invalid owners and old producers,
+missing ancestry/artifacts, MAX preservation, positive publisher/close/state
+latches, namespace symlinks, bounded retry, full-page and multiple-page absence,
+and wrong current identity. These checks made no publisher requests. Fresh
+hosted native collection, consumer validation and production/live verification
+remain required before delivery is marked complete.

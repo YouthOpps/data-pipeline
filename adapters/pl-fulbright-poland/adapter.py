@@ -1822,6 +1822,10 @@ _INFRASTRUCTURE_UNTIL = {}
 _LOCAL_FIRST_ACCESS_CHECKED = False
 _COLLECTION_PREPARED = False
 _RESTORED_LATEST = _RESTORED_HISTORY = None
+_PREWIRE_ERROR = None
+_SOURCE_PATH_ENTERED = _INFRA_CLOSE_FAILED = False
+_SCANNED_CANDIDATES = []
+_SCANNED_CONCLUSIONS = {}
 _PUBLISHER_HOSTS = {"fulbright.edu.pl", "www.fulbright.edu.pl"}
 _LEGACY_NO_JOB = {}
 _LOCAL_RESEARCH_MIGRATION = {'schema': 1,
@@ -3752,6 +3756,7 @@ def completed_identity(run, expected=None, revision=None):
         if not 0 <= began <= finished <= time.time() + 1:
             raise ValueError("Invalid attempt chronology")
         _ATTEMPT_HEADS[(identity, attempt)] = run["head_sha"]
+        _SCANNED_CONCLUSIONS[(identity, attempt)] = run.get("conclusion")
         return finished, began, identity, attempt, source
     except Exception:
         raise AdapterError(
@@ -3761,24 +3766,49 @@ def completed_identity(run, expected=None, revision=None):
 
 
 def latest_family_run():
-    """Retry bounded inventory races without retaining partial candidates."""
-    for attempt in range(3):
+    """Allow bounded API visibility convergence without partial history reuse."""
+    for attempt in range(12):
         try:
             return scan_family_history()
-        except InventoryRace:
-            if attempt == 2:
-                raise AdapterError(
+        except InventoryRace as error:
+            print(json.dumps({"event": "workflow_inventory_race",
+                              "attempt": attempt + 1,
+                              "reason": str(error)}), file=sys.stderr, flush=True)
+            if attempt == 11:
+                raise InventoryUnavailable(
                     "Workflow inventory remained unstable", "access"
                 ) from None
-
+            request_timeout()
+            time.sleep(15)
 
 
 class InventoryRace(AdapterError):
     """The complete workflow inventory changed or omitted this attempt."""
 
 
+class InventoryUnavailable(AdapterError):
+    """Only exhausted, structurally valid inventory races qualify for a receipt."""
 
-def source_revision_digest(head, source):
+
+@contextlib.contextmanager
+def infrastructure_response(response):
+    """Latch response entry/exit failures independently of transport classification."""
+    global _INFRA_CLOSE_FAILED
+    body_error = None
+    try:
+        with response:
+            try:
+                yield
+            except BaseException as error:
+                body_error = error
+                raise
+    except BaseException as error:
+        if error is not body_error:
+            _INFRA_CLOSE_FAILED = True
+        raise
+
+
+def source_revision_digest(head, source, receipt=False):
     """Bind an artifact code digest to its authenticated source revision."""
     if not re.fullmatch(r"[0-9a-f]{40}", head or ""):
         raise ValueError("Invalid source revision")
@@ -3794,6 +3824,8 @@ def source_revision_digest(head, source):
     blob = b"blob " + str(len(content)).encode() + b"\0" + content
     if hashlib.sha1(blob).hexdigest() != result.get("sha"):
         raise ValueError("Source revision blob mismatch")
+    if receipt and b"class InventoryUnavailable(AdapterError):" not in content:
+        raise ValueError("Producer does not implement inventory receipts")
     return hashlib.sha256(content).hexdigest()
 
 
@@ -3823,7 +3855,7 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             response = _OPENER.open(request, timeout=request_timeout())
         except urllib.error.HTTPError as error:
             response = error
-        with response:
+        with infrastructure_response(response):
             retain_infrastructure_retry(
                 url, response.headers.get("Retry-After")
             )
@@ -3889,7 +3921,7 @@ def download_inert_artifact(identity, artifact_id, digest=None):
         run_id, attempt, source = identity
         if (
             type(envelope["schema"]) is not int
-            or envelope["schema"] != 1
+            or envelope["schema"] not in (1, 2)
             or envelope["repository"] != "YouthOpps/data-pipeline"
             or type(envelope["run_id"]) is not int
             or type(envelope["run_attempt"]) is not int
@@ -3898,7 +3930,8 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             or envelope["source"] != source
             or envelope["head_sha"] != _ATTEMPT_HEADS.get((run_id, attempt))
             or envelope["adapter_sha256"]
-            != source_revision_digest(envelope["head_sha"], source)
+            != source_revision_digest(envelope["head_sha"], source,
+                                      envelope["schema"] == 2)
             or envelope["state_sha256"]
             != hashlib.sha256(
                 json.dumps(
@@ -3907,6 +3940,11 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             ).hexdigest()
         ):
             raise ValueError("Artifact ownership mismatch")
+        if envelope["schema"] == 2:
+            if (envelope["state"] is not None
+                    or _SCANNED_CONCLUSIONS.get((run_id, attempt)) != "failure"):
+                raise ValueError("Pre-access receipt cannot contain state")
+            return None
         return validate_budget(envelope["state"])
     except Exception:
         raise AdapterError(
@@ -4289,13 +4327,45 @@ def write_owned_artifact(root, directory, name, envelope):
                     raise
 
 
+def prewire_namespace_absent():
+    """Prove no local modern or legacy budget exists under the actual temp root."""
+    if (not isinstance(_PREWIRE_ERROR, InventoryUnavailable)
+            or _SOURCE_PATH_ENTERED or _INFRA_CLOSE_FAILED
+            or _RESTORED or _STATE_TRUSTED or _PUBLISHER_GATE_FAILED
+            or _LAST_KNOWN_STATE is not None or _JOURNAL_ACK is not None
+            or _JOURNAL_WRITE_ACK is not None or _JOURNAL_LOCKS
+            or _JOURNAL_GUARDS or _STATE_PATH is not None
+            or _STATE_PARENT_FD is not None):
+        raise AdapterError("Pre-access receipt is not admissible", "access")
+    collection_lock_authority()
+    if os.fstat(_COLLECTION_LOCK_FD).st_size != 0:
+        raise AdapterError("Collection lock contains unknown state", "access")
+    root = tempfile.gettempdir()
+    descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        before = os.fstat(descriptor)
+        current = os.stat(root, follow_symlinks=False)
+        if (before.st_dev, before.st_ino) != (current.st_dev, current.st_ino):
+            raise AdapterError("Temporary parent changed", "access")
+        for name in (FAMILY + "-" + str(os.getuid()),
+                     SOURCE_ID + "-pacing-" + str(os.getuid())):
+            try:
+                os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            raise AdapterError("Existing publisher budget forbids receipt", "access")
+    finally:
+        os.close(descriptor)
+
+
 def export_family_artifact():
     """Atomically export trusted state; invalidate owned output on failure."""
     global _STATE_TRUSTED, _PUBLISHER_GATE_FAILED
     path = os.environ.get("PL_FULBRIGHT_PACING_ARTIFACT_PATH")
     if not path:
         return
-    if not _STATE_TRUSTED or _PUBLISHER_GATE_FAILED:
+    receipt = isinstance(_PREWIRE_ERROR, InventoryUnavailable)
+    if (not _STATE_TRUSTED and not receipt) or _PUBLISHER_GATE_FAILED:
         invalidate_family_artifact()
         return
     with owned_artifact_directory(path) as (root, directory):
@@ -4305,14 +4375,18 @@ def export_family_artifact():
         output_fd = None
         try:
             run_id, attempt = current_run_identity()
-            with locked_budget():
-                state = load_budget()
-            if state["in_flight"]:
+            if receipt:
+                prewire_namespace_absent()
+                state = None
+            else:
+                with locked_budget():
+                    state = load_budget()
+            if state is not None and state["in_flight"]:
                 raise AdapterError(
                     "Unsettled state cannot be exported", "access"
                 )
             envelope = {
-                "schema": 1,
+                "schema": 2 if receipt else 1,
                 "repository": "YouthOpps/data-pipeline",
                 "run_id": run_id,
                 "run_attempt": attempt,
@@ -4348,6 +4422,8 @@ def export_family_artifact():
             )
             output_fd = None
             verify_current_journal()
+            if receipt:
+                prewire_namespace_absent()
             workflow_output_signal("true")
         except BaseException:
             _STATE_TRUSTED = False
@@ -4472,6 +4548,9 @@ def physical_request_bytes(
         )
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
     publisher = host in _PUBLISHER_HOSTS
+    global _SOURCE_PATH_ENTERED
+    if publisher:
+        _SOURCE_PATH_ENTERED = True
     if not publisher and not infrastructure:
         raise AdapterError(
             "Explicit infrastructure transport required", "access"
@@ -4561,7 +4640,7 @@ def physical_request_bytes(
         with (
             header_rate_limit_response(response)
             if publisher and response.status == 429
-            else response
+            else infrastructure_response(response) if infrastructure else response
         ):
             status = response.status
             if infrastructure:
@@ -4752,6 +4831,8 @@ def local_workflow_definition():
 def scan_family_history():
     """Read complete producer history and rank exact job completion."""
     global _SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS
+    global _SCANNED_CANDIDATES, _SCANNED_CONCLUSIONS
+    _SCANNED_CANDIDATES, _SCANNED_CONCLUSIONS = [], {}
     _SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS = {}, {}, {}
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
     current = current_run_identity() if hosted else (None, None)
@@ -4774,6 +4855,33 @@ def scan_family_history():
                 raise AdapterError("Invalid family run inventory", "access")
             if total is not None and size != total:
                 raise InventoryRace("Family inventory changed", "access")
+            if (hosted and page == 1 and size == len(runs)
+                    and len(runs) < 100
+                    and all(isinstance(row, dict) for row in runs)
+                    and not any(row.get("id") == current[0] for row in runs)):
+                identities = set()
+                for row in runs:
+                    row_id, row_attempt = row.get("id"), row.get("run_attempt")
+                    if (type(row_id) is not int or row_id <= 0
+                            or row_id in identities
+                            or type(row_attempt) is not int or row_attempt <= 0
+                            or family_source(row) != expected_source
+                            or row.get("workflow_id") != workflow
+                            or row.get("repository", {}).get("full_name")
+                            != "YouthOpps/data-pipeline"
+                            or row.get("head_repository", {}).get("full_name")
+                            != "YouthOpps/data-pipeline"
+                            or row.get("head_branch") != "main"
+                            or not re.fullmatch(r"[0-9a-f]{40}",
+                                                row.get("head_sha", ""))
+                            or row.get("status") not in (
+                                "completed", "queued", "waiting", "requested",
+                                "pending", "in_progress")):
+                        raise AdapterError("Untrusted family run identity", "access")
+                    identities.add(row_id)
+                raise InventoryRace(
+                    "Current attempt absent from complete single-page inventory",
+                    "access")
             total = size
             count += len(runs)
             for run in runs:
@@ -4857,7 +4965,7 @@ def scan_family_history():
                         "Another family publisher is active", "access"
                     )
                 completed = completed_identity(run)
-                if identity == 46102871211:
+                if identity in (46102871211, 46930189128):
                     verify_reviewed_preaccess_failure(run)
                 else:
                     candidates.append(completed)
@@ -4882,24 +4990,35 @@ def scan_family_history():
         raise AdapterError("Existing publisher history missing", "access")
     if len(ordered) > 1 and ordered[-1][0] == ordered[-2][0]:
         raise AdapterError("Ambiguous actual family completion", "access")
+    _SCANNED_CANDIDATES = ordered
     return ordered[-1][2:]
 
 
 
 
 def verify_reviewed_preaccess_failure(run):
-    """Retain the exact failed scan without inventing a publisher state."""
-    if (
-        run.get("run_attempt") != 1
-        or run.get("head_sha") != "a9451c5a168699394f80c361230e0af0dd17067d"
-        or run.get("conclusion") != "failure"
-        or _SCANNED_JOB_DIGESTS.get((46102871211, 1, 1))
-        != "d692f76059e53df2e3c4729d006d268810f383296c64517847f9fe7c695a77df"
-    ):
+    """Admit only independently inspected historical zero-publisher failures."""
+    reviewed = {
+        46102871211: (
+            "a9451c5a168699394f80c361230e0af0dd17067d",
+            "d692f76059e53df2e3c4729d006d268810f383296c64517847f9fe7c695a77df"),
+        46930189128: (
+            "903983748b6399b6eb4f72407c96489ef2a9126c",
+            "28242c4a071e8597adc6fa8b69367e20da9a28c7c03ab5ca7a21d0b7526f65d0"),
+    }
+    identity = run.get("id")
+    expected = reviewed.get(identity)
+    if (expected is None or run.get("run_attempt") != 1
+            or run.get("head_sha") != expected[0]
+            or run.get("conclusion") != "failure"
+            or _SCANNED_JOB_DIGESTS.get((identity, 1, 1)) != expected[1]):
         raise AdapterError("Reviewed pre-access failure changed", "access")
+    if (identity == 46930189128
+            and source_revision_digest(expected[0], SOURCE_ID)
+            != "90eef594c73b6492864a08094f406fa5cd422a20afe87497e158ae9194aaa0b3"):
+        raise AdapterError("Reviewed pre-access producer changed", "access")
     artifacts = workflow_api(
-        "/actions/runs/46102871211/artifacts?per_page=100"
-    )
+        f"/actions/runs/{identity}/artifacts?per_page=100")
     if artifacts.get("total_count") != 0 or artifacts.get("artifacts") != []:
         raise AdapterError("Reviewed pre-access artifacts changed", "access")
 
@@ -5491,6 +5610,42 @@ def reviewed_migration_state():
     return validate_budget(state)
 
 
+def restore_owned_artifact(identity):
+    """Authenticate exactly one chronological owner, never a missing fallback."""
+    run_id, attempt, source = identity
+    value = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    artifacts = value.get("artifacts")
+    if (
+        not isinstance(artifacts, list)
+        or value.get("total_count") != len(artifacts)
+        or len(artifacts) > 100
+    ):
+        raise AdapterError("Incomplete newest artifact inventory", "access")
+    matches = [
+        item
+        for item in artifacts
+        if item.get("name") == f"{_ARTIFACT_NAME}-{attempt}"
+    ]
+    if len(matches) != 1:
+        raise AdapterError(
+            "Newest state missing; no older fallback", "access"
+        )
+    item = matches[0]
+    if (
+        type(item.get("id")) is not int
+        or item["id"] <= 0
+        or item.get("expired") is not False
+        or item.get("workflow_run", {}).get("id") != run_id
+        or item.get("workflow_run", {}).get("head_sha")
+        != _ATTEMPT_HEADS.get((run_id, attempt))
+        or type(item.get("size_in_bytes")) is not int
+        or not 0 < item["size_in_bytes"] <= 32768
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", item.get("digest", ""))
+    ):
+        raise AdapterError("Newest artifact binding invalid", "access")
+    return download_inert_artifact(identity, item["id"], item["digest"])
+
+
 def restore_family_artifact():
     """Exact reviewed zero-artifact ancestry, then strict newest owned state."""
     global _RESTORED, _STATE_TRUSTED, _RESTORED_LATEST, _RESTORED_HISTORY
@@ -5530,37 +5685,32 @@ def restore_family_artifact():
                 )
         incoming = reviewed_migration_state()
     else:
-        value = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
-        artifacts = value.get("artifacts")
-        if (
-            not isinstance(artifacts, list)
-            or value.get("total_count") != len(artifacts)
-            or len(artifacts) > 100
-        ):
-            raise AdapterError("Incomplete newest artifact inventory", "access")
-        matches = [
-            item
-            for item in artifacts
-            if item.get("name") == f"{_ARTIFACT_NAME}-{attempt}"
-        ]
-        if len(matches) != 1:
-            raise AdapterError(
-                "Newest state missing; no older fallback", "access"
-            )
-        item = matches[0]
-        if (
-            type(item.get("id")) is not int
-            or item["id"] <= 0
-            or item.get("expired") is not False
-            or item.get("workflow_run", {}).get("id") != run_id
-            or item.get("workflow_run", {}).get("head_sha")
-            != _ATTEMPT_HEADS.get((run_id, attempt))
-            or type(item.get("size_in_bytes")) is not int
-            or not 0 < item["size_in_bytes"] <= 32768
-            or not re.fullmatch(r"sha256:[0-9a-f]{64}", item.get("digest", ""))
-        ):
-            raise AdapterError("Newest artifact binding invalid", "access")
-        incoming = download_inert_artifact(latest, item["id"], item["digest"])
+        incoming = restore_owned_artifact(latest)
+        receipt_barrier = 0
+        cursor = latest
+        visited = set()
+        while incoming is None:
+            if cursor in visited:
+                raise AdapterError("Pre-access receipt cycle", "access")
+            visited.add(cursor)
+            positions = [index for index, row in enumerate(_SCANNED_CANDIDATES)
+                         if row[2:] == cursor]
+            if len(positions) != 1 or positions[0] == 0:
+                raise AdapterError("Pre-access receipt ancestry missing", "access")
+            index = positions[0]
+            receipt_barrier = max(receipt_barrier,
+                                  _SCANNED_CANDIDATES[index][0] + 120)
+            predecessor = _SCANNED_CANDIDATES[index - 1]
+            if predecessor[0] >= _SCANNED_CANDIDATES[index][1]:
+                raise AdapterError("Pre-access receipt attempts overlap", "access")
+            cursor = predecessor[2:]
+            incoming = restore_owned_artifact(cursor)
+        if receipt_barrier:
+            incoming = copy.deepcopy(incoming)
+            incoming["until"] = max(incoming["until"], receipt_barrier)
+            incoming["observed_at"] = max(incoming["observed_at"],
+                                           receipt_barrier - 120)
+            incoming = validate_budget(incoming)
     _VERIFIED_REMOTE_CREATE = incoming
     try:
         with locked_budget():
@@ -5590,7 +5740,7 @@ class PhaseExpired(AdapterError):
 
 
 def main():
-    global _PUBLISHING
+    global _PUBLISHING, _PREWIRE_ERROR
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--publish",
@@ -5604,6 +5754,9 @@ def main():
             # Trusted continuity precedes the original data-source snapshot.
             prepare_collection()
             return run_body(args.publish)
+        except InventoryUnavailable as error:
+            _PREWIRE_ERROR = error
+            raise
         finally:
             # Export remains possible after a transient snapshot failure.
             primary = sys.exc_info()[0] is not None
