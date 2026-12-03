@@ -42,10 +42,12 @@ _COUNTRIES = dict(
         "Israel|Fidschi|Dominikanische Republik|Malawi|Tschechien|Chile|"
         "Griechenland|Niederlande|Nepal|Kenia|Philippinen|Indonesien|Litauen|"
         "Italien|Kasachstan|Albanien|Brasilien|Bolivien|Mosambik|Kosovo|"
-        "Bosnien und Herzegowina".split("|"),
+        "Bosnien und Herzegowina|Lesotho|Ungarn|Argentinien|Guatemala|Mexiko|"
+        "Schweden|Japan|Sambia|Bulgarien|Madagaskar".split("|"),
         "FR US DE KR IS AT TG EC IN UG TZ TH KH CO RS GE PE GH ZA RW GB AU IE "
         "NO BE CA ES RO CR PT EE FI NZ PL CH KG DK NA BW VN IL FJ DO MW CZ CL "
-        "GR NL NP KE PH ID LT IT KZ AL BR BO MZ XK BA".split(),
+        "GR NL NP KE PH ID LT IT KZ AL BR BO MZ XK BA LS "
+        "HU AR GT MX SE JP ZM BG MG".split(),
     )
 )
 
@@ -144,8 +146,13 @@ def card_record(card, today):
     if age is None or period is None or closing is None:
         raise AdapterError("Unsupported vacancy age or date format", "parse")
     minimum, maximum = map(int, age.groups())
+    age_note = ""
     if not 0 <= minimum <= maximum <= 120:
-        raise AdapterError("Invalid vacancy age range", "parse")
+        minimum = maximum = None
+        age_note = (
+            "Publisher lists an inconsistent age range ("
+            + paragraphs[1] + "); confirm eligibility with the provider. "
+        )
     start, end = map(calendar_date, period.groups())
     deadline = calendar_date(closing[1])
     if start > end or deadline > end:
@@ -160,10 +167,13 @@ def card_record(card, today):
     elif programme in (
         "Jugendbegegnung",
         "Langfristiger individueller Schüleraustausch",
+        "Berufsbildung",
     ):
         categories = ["training"]
     elif programme == "Praktikum für Studierende":
         categories = ["internships"]
+    elif programme == "zis-Reisestipendium":
+        categories = ["scholarships"]
     else:
         raise AdapterError(
             "Unsupported vacancy programme: " + programme, "parse"
@@ -211,6 +221,7 @@ def card_record(card, today):
         summary=(
             f"{programme}; {paragraphs[1]}; {paragraphs[2]}. "
             f"Projekt: {paragraphs[3]}. {paragraphs[4]}. "
+            f"{age_note}"
             "Nationalitätsvoraussetzungen, Kosten und Leistungen sind "
             "in der Angebotskarte nicht angegeben. Quelle: rausvonzuhaus.de."
         ),
@@ -813,7 +824,7 @@ def validate_records(records, *, allow_empty=False):
         if dates[0] > dates[1] or dates[2] > dates[1]:
             raise AdapterError("Inconsistent vacancy dates", "validate")
         minimum, maximum = record.get("age_min"), record.get("age_max")
-        if (
+        if not (minimum is None and maximum is None) and (
             type(minimum) is not int
             or type(maximum) is not int
             or not 0 <= minimum <= maximum <= 120
@@ -2010,7 +2021,10 @@ def execution():
         finally:
             manager, _ARTIFACT_CONTEXT = _ARTIFACT_CONTEXT, None
             if manager is not None:
-                error = primary or cleanup
+                # A parsing/publication error does not invalidate a successfully
+                # exported, settled journal. Only custody/cleanup failure can
+                # revoke that export; the original error remains primary below.
+                error = cleanup
                 if error is None and _PUBLISHER_GATE_FAILED:
                     error = AdapterError(
                         "Publisher export became untrusted", "access"
@@ -2800,7 +2814,10 @@ def workflow_api(path):
 def current_run_identity():
     if (
         os.environ.get("GITHUB_REPOSITORY") != "YouthOpps/data-pipeline"
-        or os.environ.get("GITHUB_REF") != "refs/heads/main"
+        or os.environ.get("GITHUB_REF") != (
+            "refs/heads/" + _NATIVE_549["branch"]
+            if native_mode_549() else "refs/heads/main"
+        )
     ):
         raise AdapterError("Unexpected workflow repository", "access")
     values = [
@@ -3115,6 +3132,8 @@ def artifact_output(path, cleanup_only=False):
 
 def workflow_mode_guard():
     """Check workflow state before history, journal creation or access."""
+    if native_mode_549():
+        return native_qa_admission_549()
     result = workflow_api("/actions/workflows/fetch-de-rausvonzuhaus.yml")
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
     if (
@@ -3144,6 +3163,8 @@ def workflow_mode_guard():
 
 def production_maintenance_state(incoming):
     """Preserve full native MAX on the first production family transition."""
+    if native_mode_549():
+        return incoming
     raw = os.environ.get("RAUS_PACING_MAINTENANCE", "")
     if not raw:
         if os.environ.get("GITHUB_ACTIONS") == "true":
@@ -3237,9 +3258,24 @@ def pacing_not_ready():
         workflow_output_signal(False)
 
 
-def current_job_context():
+def current_job_context(native_context=None):
     """Bind the executing source job and retain its actual30-minute deadline."""
     global _RUN_END
+    if native_mode_549():
+        _, job = native_context or native_qa_admission_549()
+        try:
+            started = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
+            elapsed = time.time() - started.timestamp()
+            if (
+                started.utcoffset() != timedelta(0)
+                or not -1 <= elapsed < 1800 - EXPORT_TIMEOUT
+            ):
+                raise ValueError()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            raise AdapterError("Native job deadline is untrusted", "access") from None
+        _RUN_END = min(_RUN_END, time.monotonic() + 1800 - max(elapsed, 0) - 2)
+        check_deadline()
+        return
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return
     run_id, attempt = current_run_identity()
@@ -3314,6 +3350,7 @@ def current_job_context():
         ) from None
     _RUN_END = min(_RUN_END, time.monotonic() + 1800 - max(elapsed, 0) - 2)
     check_deadline()
+    return started.timestamp()
 
 
 class PolicyStop(AdapterError):
@@ -4295,6 +4332,19 @@ def completed_identity(run, expected=None):
         raise AdapterError(
             "Untrusted completed family jobs", "access"
         ) from None
+    if run_id in {row[0] for row in _GAP_549}:
+        if (
+            len(jobs) != 1
+            or jobs[0].get("name") != "collect"
+            or jobs[0].get("workflow_name") != "fetch-de-rausvonzuhaus"
+            or jobs[0].get("conclusion") != exact.get("conclusion")
+        ):
+            raise AdapterError("Reviewed recovery job shape changed", "access")
+        job = jobs[0]
+        _ATTEMPTS_549[(run_id, attempt)] = (
+            run_id, attempt, head, job["id"], job["started_at"],
+            job["completed_at"], exact.get("conclusion"),
+        )
     return max(finished), min(began), *identity
 
 
@@ -4308,7 +4358,7 @@ def attempt_key(run_id, attempt):
 def scan_family_history():
     global _HISTORY_COMPLETED, _HISTORY_JOBLESS
     _HISTORY_JOBLESS = []
-    hosted = os.environ.get("GITHUB_ACTIONS") == "true"
+    hosted = os.environ.get("GITHUB_ACTIONS") == "true" and not native_mode_549()
     current = current_run_identity() if hosted else None
     seen, candidates = set(), []
     expected_total = None
@@ -4397,7 +4447,7 @@ def current_wrapper_projection():
     """Fresh full wrapper fence; immutable exact jobs were proved at restore."""
     seen, projection = set(), []
     expected_total = None
-    hosted = os.environ.get("GITHUB_ACTIONS") == "true"
+    hosted = os.environ.get("GITHUB_ACTIONS") == "true" and not native_mode_549()
     current = current_run_identity() if hosted else None
     for page_number in range(1, 101):
         result = workflow_api(
@@ -4793,12 +4843,957 @@ def legacy_artifact_state(latest, artifact):
     return validate_legacy_budget(envelope["state"])
 
 
+
+# Exact immutable provenance for issue #549; no generic missing-state fallback.
+_GAP_549 = (
+    (
+        39476278250,
+        1,
+        "46fe9e001ccd2f684b6d4941dbb69bcbc63f598b",
+        118812949966,
+        "2026-10-20T18:36:53Z",
+        "2026-10-20T18:38:50Z",
+        "failure",
+    ),
+    (
+        39656146386,
+        1,
+        "46fe9e001ccd2f684b6d4941dbb69bcbc63f598b",
+        119416817923,
+        "2026-10-21T18:49:18Z",
+        "2026-10-21T18:52:10Z",
+        "failure",
+    ),
+    (
+        39833823388,
+        1,
+        "46fe9e001ccd2f684b6d4941dbb69bcbc63f598b",
+        120016758513,
+        "2026-10-22T18:43:16Z",
+        "2026-10-22T18:43:51Z",
+        "failure",
+    ),
+    (
+        40004746580,
+        1,
+        "46fe9e001ccd2f684b6d4941dbb69bcbc63f598b",
+        120589679203,
+        "2026-10-23T18:37:01Z",
+        "2026-10-23T18:37:31Z",
+        "failure",
+    ),
+    (
+        40116508128,
+        1,
+        "46fe9e001ccd2f684b6d4941dbb69bcbc63f598b",
+        120938781635,
+        "2026-10-24T17:31:27Z",
+        "2026-10-24T17:31:51Z",
+        "failure",
+    ),
+    (
+        40217990182,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        121243197458,
+        "2026-10-25T17:45:26Z",
+        "2026-10-25T17:46:03Z",
+        "failure",
+    ),
+    (
+        40392242869,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        121815948166,
+        "2026-10-26T20:03:33Z",
+        "2026-10-26T20:03:58Z",
+        "failure",
+    ),
+    (
+        40570139595,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        122421842055,
+        "2026-10-27T19:33:12Z",
+        "2026-10-27T19:33:43Z",
+        "failure",
+    ),
+    (
+        40757157639,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        123059032984,
+        "2026-10-28T19:45:37Z",
+        "2026-10-28T19:46:16Z",
+        "failure",
+    ),
+    (
+        40943068079,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        123691185615,
+        "2026-10-29T19:46:23Z",
+        "2026-10-29T19:46:59Z",
+        "failure",
+    ),
+    (
+        41116575363,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        124272232171,
+        "2026-10-30T19:36:08Z",
+        "2026-10-30T19:36:51Z",
+        "failure",
+    ),
+    (
+        41230622513,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        124623897057,
+        "2026-10-31T18:41:20Z",
+        "2026-10-31T18:42:07Z",
+        "failure",
+    ),
+    (
+        41339790827,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        124947167140,
+        "2026-11-01T19:03:54Z",
+        "2026-11-01T19:04:25Z",
+        "failure",
+    ),
+    (
+        41540645038,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        125603612740,
+        "2026-11-02T22:50:48Z",
+        "2026-11-02T22:53:28Z",
+        "failure",
+    ),
+    (
+        41713731215,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        126188169539,
+        "2026-11-03T20:33:56Z",
+        "2026-11-03T20:34:48Z",
+        "failure",
+    ),
+    (
+        41910855520,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        126857702038,
+        "2026-11-04T20:53:25Z",
+        "2026-11-04T20:54:10Z",
+        "failure",
+    ),
+    (
+        42110126814,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        127535174500,
+        "2026-11-05T21:10:06Z",
+        "2026-11-05T21:10:59Z",
+        "failure",
+    ),
+    (
+        42288849533,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        128136694178,
+        "2026-11-06T20:30:01Z",
+        "2026-11-06T20:30:53Z",
+        "failure",
+    ),
+    (
+        42403923533,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        128497454634,
+        "2026-11-07T18:58:44Z",
+        "2026-11-07T18:59:14Z",
+        "failure",
+    ),
+    (
+        42512563534,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        128828590739,
+        "2026-11-08T18:57:35Z",
+        "2026-11-08T18:58:18Z",
+        "failure",
+    ),
+    (
+        42720933501,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        129514424360,
+        "2026-11-09T23:30:06Z",
+        "2026-11-09T23:30:53Z",
+        "failure",
+    ),
+    (
+        42900213495,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        130123873730,
+        "2026-11-10T20:57:01Z",
+        "2026-11-10T20:57:51Z",
+        "failure",
+    ),
+    (
+        43103487565,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        130800693450,
+        "2026-11-11T21:29:30Z",
+        "2026-11-11T21:30:24Z",
+        "failure",
+    ),
+    (
+        43311160247,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        131507294511,
+        "2026-11-12T21:32:00Z",
+        "2026-11-12T21:33:09Z",
+        "failure",
+    ),
+    (
+        43506206548,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        132164422847,
+        "2026-11-13T20:56:58Z",
+        "2026-11-13T20:57:46Z",
+        "failure",
+    ),
+    (
+        43631834287,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        132559931432,
+        "2026-11-14T19:23:29Z",
+        "2026-11-14T19:24:21Z",
+        "failure",
+    ),
+    (
+        43754977249,
+        1,
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        132936971683,
+        "2026-11-15T19:54:00Z",
+        "2026-11-15T19:55:04Z",
+        "failure",
+    ),
+    (
+        43979473977,
+        1,
+        "9e8e59d64d479829912bc343fc23b526f6519aea",
+        133691895601,
+        "2026-11-16T23:27:46Z",
+        "2026-11-16T23:28:44Z",
+        "failure",
+    ),
+    (
+        44191197275,
+        1,
+        "3201d36c0d98e80a38620f3a8b8d71b95772c42d",
+        134420750497,
+        "2026-11-17T22:33:29Z",
+        "2026-11-17T22:34:34Z",
+        "failure",
+    ),
+    (
+        44409456812,
+        1,
+        "1dcca6beb3023cf918f50cb87f68f3522b9978b2",
+        135173374794,
+        "2026-11-18T22:13:27Z",
+        "2026-11-18T22:14:19Z",
+        "failure",
+    ),
+    (
+        44627936850,
+        1,
+        "11fa75c3e745c5e0d8c12ee8a5c9f8371417d764",
+        135926614185,
+        "2026-11-19T22:22:04Z",
+        "2026-11-19T22:23:06Z",
+        "failure",
+    ),
+    (
+        44824443226,
+        1,
+        "11fa75c3e745c5e0d8c12ee8a5c9f8371417d764",
+        136593321549,
+        "2026-11-20T21:54:43Z",
+        "2026-11-20T21:55:32Z",
+        "failure",
+    ),
+    (
+        44947290693,
+        1,
+        "286f436823a6e4d262469a533e2e22b6b429c1db",
+        136977284931,
+        "2026-11-21T20:37:52Z",
+        "2026-11-21T20:38:40Z",
+        "failure",
+    ),
+    (
+        45068400535,
+        1,
+        "5f4d0f7c6b485a88e9f2901d6fe515ca5c1094db",
+        137349629620,
+        "2026-11-22T20:47:19Z",
+        "2026-11-22T20:48:07Z",
+        "failure",
+    ),
+    (
+        45307597931,
+        1,
+        "5f4d0f7c6b485a88e9f2901d6fe515ca5c1094db",
+        138155125674,
+        "2026-11-24T01:47:11Z",
+        "2026-11-24T01:48:20Z",
+        "failure",
+    ),
+    (
+        45511229098,
+        1,
+        "5f4d0f7c6b485a88e9f2901d6fe515ca5c1094db",
+        138859152792,
+        "2026-11-24T23:35:19Z",
+        "2026-11-24T23:36:26Z",
+        "failure",
+    ),
+    (
+        45719509537,
+        1,
+        "5f4d0f7c6b485a88e9f2901d6fe515ca5c1094db",
+        139573982130,
+        "2026-11-25T23:12:21Z",
+        "2026-11-25T23:13:44Z",
+        "failure",
+    ),
+    (
+        45909439012,
+        1,
+        "d0c2731027b50c6e85928883133c38cfe8153053",
+        140213956391,
+        "2026-11-26T23:11:33Z",
+        "2026-11-26T23:12:37Z",
+        "failure",
+    ),
+    (
+        46079120454,
+        1,
+        "a9451c5a168699394f80c361230e0af0dd17067d",
+        140773709120,
+        "2026-11-27T22:51:26Z",
+        "2026-11-27T22:52:30Z",
+        "failure",
+    ),
+    (
+        46193555825,
+        1,
+        "44262b9f104c53c3dfb63d0b7849d213fdb6a5d5",
+        141129572596,
+        "2026-11-28T21:49:50Z",
+        "2026-11-28T21:50:56Z",
+        "failure",
+    ),
+    (
+        46314626956,
+        1,
+        "44262b9f104c53c3dfb63d0b7849d213fdb6a5d5",
+        141508585007,
+        "2026-11-29T21:53:12Z",
+        "2026-11-29T21:54:17Z",
+        "failure",
+    ),
+    (
+        46578821236,
+        1,
+        "109145d7a5e39a416d925ceeeff36b102ef2fd80",
+        142407936124,
+        "2026-12-01T04:52:05Z",
+        "2026-12-01T04:53:05Z",
+        "failure",
+    ),
+    (
+        46882577421,
+        1,
+        "903983748b6399b6eb4f72407c96489ef2a9126c",
+        143465219960,
+        "2026-12-02T12:35:14Z",
+        "2026-12-02T12:36:32Z",
+        "failure",
+    ),
+    (
+        47154497453,
+        1,
+        "feaf7ed9e5294bf838f3d1604b53c5b101d2cbaa",
+        144424673758,
+        "2026-12-03T16:46:06Z",
+        "2026-12-03T16:47:14Z",
+        "failure",
+    ),
+)
+_GAP_SOURCES_549 = (
+    (
+        "109145d7a5e39a416d925ceeeff36b102ef2fd80",
+        "7b72750d9506f5a34bde75bc2b919a1c47019fae8066142266a07edc5f114664",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+    (
+        "11fa75c3e745c5e0d8c12ee8a5c9f8371417d764",
+        "7b72750d9506f5a34bde75bc2b919a1c47019fae8066142266a07edc5f114664",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+    (
+        "1dcca6beb3023cf918f50cb87f68f3522b9978b2",
+        "7b72750d9506f5a34bde75bc2b919a1c47019fae8066142266a07edc5f114664",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+    (
+        "286f436823a6e4d262469a533e2e22b6b429c1db",
+        "7b72750d9506f5a34bde75bc2b919a1c47019fae8066142266a07edc5f114664",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+    (
+        "3201d36c0d98e80a38620f3a8b8d71b95772c42d",
+        "7b72750d9506f5a34bde75bc2b919a1c47019fae8066142266a07edc5f114664",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+    (
+        "44262b9f104c53c3dfb63d0b7849d213fdb6a5d5",
+        "7b72750d9506f5a34bde75bc2b919a1c47019fae8066142266a07edc5f114664",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+    (
+        "46fe9e001ccd2f684b6d4941dbb69bcbc63f598b",
+        "6a9726aa46b6586f498ae942fa9b71f41f8626e44da4374f684ab7cceaffe492",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+    (
+        "5f4d0f7c6b485a88e9f2901d6fe515ca5c1094db",
+        "7b72750d9506f5a34bde75bc2b919a1c47019fae8066142266a07edc5f114664",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+    (
+        "5fd9fa82d5d2d5f0871aba653376765a6e00c897",
+        "7b72750d9506f5a34bde75bc2b919a1c47019fae8066142266a07edc5f114664",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+    (
+        "903983748b6399b6eb4f72407c96489ef2a9126c",
+        "7b72750d9506f5a34bde75bc2b919a1c47019fae8066142266a07edc5f114664",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+    (
+        "9e8e59d64d479829912bc343fc23b526f6519aea",
+        "7b72750d9506f5a34bde75bc2b919a1c47019fae8066142266a07edc5f114664",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+    (
+        "a9451c5a168699394f80c361230e0af0dd17067d",
+        "7b72750d9506f5a34bde75bc2b919a1c47019fae8066142266a07edc5f114664",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+    (
+        "d0c2731027b50c6e85928883133c38cfe8153053",
+        "7b72750d9506f5a34bde75bc2b919a1c47019fae8066142266a07edc5f114664",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+    (
+        "feaf7ed9e5294bf838f3d1604b53c5b101d2cbaa",
+        "7b72750d9506f5a34bde75bc2b919a1c47019fae8066142266a07edc5f114664",
+        "df5f7d438b705fcd56ee5cda92d9359b09f6e39a82c13369a10f54c144f2a1bb",
+    ),
+)
+_GAP_PREDECESSOR_SHA_549 = '8656357bffd32fc74b678aafd47fb50bcdaba89b888b45ad3358c814afee0085'
+_GAP_BOUND_549 = 1792608730.0
+_ATTEMPTS_549 = {}
+_RESTORED_GAP_549 = False
+
+# The private native authority is OFF in the delivered producer. A reviewed
+# unique branch may bind the original test, observer and immutable workflow.
+_NATIVE_549 = None
+
+
+def native_mode_549():
+    return (
+        isinstance(_NATIVE_549, dict)
+        and os.environ.get("GITHUB_ACTIONS") == "true"
+        and os.environ.get("GITHUB_REF")
+        == "refs/heads/" + _NATIVE_549.get("branch", "")
+    )
+
+
+def native_source_digest_549(raw):
+    pattern = rb"(?m)^_NATIVE_549 = [^\n]+\n"
+    if len(re.findall(pattern, raw)) != 1:
+        raise AdapterError("Native authority source boundary changed", "access")
+    return hashlib.sha256(
+        re.sub(pattern, b"_NATIVE_549 = None\n", raw)
+    ).hexdigest()
+
+
+def source_file_549(path, head):
+    value = workflow_api("/contents/" + path + "?ref=" + head)
+    try:
+        raw = base64.b64decode(
+            re.sub(r"[ \t\r\n]+", "", value["content"]), validate=True
+        )
+        if (
+            value["path"] != path
+            or value["encoding"] != "base64"
+            or value["size"] != len(raw)
+            or value["sha"] != hashlib.sha1(
+                b"blob " + str(len(raw)).encode() + b"\0" + raw
+            ).hexdigest()
+        ):
+            raise ValueError()
+    except (KeyError, ValueError, TypeError):
+        raise AdapterError("Immutable source file changed", "access") from None
+    return raw, value["sha"]
+
+
+def native_qa_admission_549():
+    """Authenticate the actual nonpublishing run without spoofing Actions."""
+    if not native_mode_549():
+        raise AdapterError("Rausvonzuhaus native authority is OFF", "access")
+    authority = _NATIVE_549
+    if (
+        set(authority) != {
+            "branch", "workflow_path", "workflow_blob", "observer_path",
+            "observer_sha256", "test_sha256", "source_sha256", "not_after",
+        }
+        or not numeric(authority["not_after"])
+        or time.time() >= authority["not_after"]
+        or os.environ.get("GITHUB_REPOSITORY") != "YouthOpps/data-pipeline"
+        or not os.environ.get("GITHUB_TOKEN")
+        or any(
+            name in os.environ
+            for name in (
+                "DATA_SOURCE_TOKEN", "WEBSITE_APP_ID",
+                "WEBSITE_APP_PRIVATE_KEY", "WEBSITE_APP_INSTALLATION_ID",
+            )
+        )
+        or _PUBLISHING
+        or os.environ.get("GITHUB_RUN_ATTEMPT") != "1"
+        or os.environ.get("GITHUB_JOB") != "collect"
+    ):
+        raise AdapterError("Invalid native-only admission", "access")
+    head = os.environ.get("GITHUB_SHA", "")
+    identity = os.environ.get("GITHUB_RUN_ID", "")
+    if (
+        not re.fullmatch(r"[0-9a-f]{40}", head)
+        or not re.fullmatch(r"[1-9][0-9]*", identity)
+        or os.environ.get("GITHUB_WORKFLOW_SHA") != head
+        or os.environ.get("GITHUB_WORKFLOW_REF")
+        != "YouthOpps/data-pipeline/" + authority["workflow_path"]
+        + "@refs/heads/" + authority["branch"]
+    ):
+        raise AdapterError("Native executing revision changed", "access")
+    normal = workflow_api("/actions/workflows/" + str(_WORKFLOW_ID))
+    if (
+        normal.get("id") != _WORKFLOW_ID
+        or normal.get("path") != ".github/workflows/fetch-de-rausvonzuhaus.yml"
+        or normal.get("state") != "disabled_manually"
+    ):
+        raise AdapterError("Native source pause is not retained", "access")
+    run = workflow_api("/actions/runs/" + identity + "/attempts/1")
+    if (
+        run.get("id") != int(identity)
+        or run.get("run_attempt") != 1
+        or run.get("head_sha") != head
+        or run.get("head_branch") != authority["branch"]
+        or run.get("path") != authority["workflow_path"]
+        or run.get("status") != "in_progress"
+        or run.get("event") != "push"
+        or run.get("repository", {}).get("full_name") != "YouthOpps/data-pipeline"
+        or run.get("head_repository", {}).get("full_name") != "YouthOpps/data-pipeline"
+        or type(run.get("workflow_id")) is not int
+    ):
+        raise AdapterError("Native actual run identity changed", "access")
+    workflow = workflow_api("/actions/workflows/" + str(run["workflow_id"]))
+    if (
+        workflow.get("id") != run["workflow_id"]
+        or workflow.get("path") != authority["workflow_path"]
+        or workflow.get("state") != "active"
+        or workflow.get("name")
+        != "Rausvonzuhaus 549 complete nonpublishing native acceptance"
+    ):
+        raise AdapterError("Native workflow identity changed", "access")
+    runs = workflow_api(
+        "/actions/workflows/" + str(run["workflow_id"])
+        + "/runs?per_page=100&branch="
+        + urllib.parse.quote(authority["branch"], safe="")
+    )
+    if (
+        runs.get("total_count") != 1
+        or len(runs.get("workflow_runs", [])) != 1
+        or runs["workflow_runs"][0].get("id") != int(identity)
+    ):
+        raise AdapterError("Native branch is not a unique first attempt", "access")
+    jobs = workflow_api("/actions/runs/" + identity + "/attempts/1/jobs?per_page=100")
+    if jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1:
+        raise AdapterError("Native job inventory changed", "access")
+    job = jobs["jobs"][0]
+    if (
+        job.get("run_id") != int(identity)
+        or job.get("run_attempt") != 1
+        or job.get("head_sha") != head
+        or job.get("head_branch") != authority["branch"]
+        or job.get("name") != "collect"
+        or job.get("workflow_name")
+        != "Rausvonzuhaus 549 complete nonpublishing native acceptance"
+        or job.get("status") != "in_progress"
+        or job.get("conclusion") is not None
+        or type(job.get("id")) is not int
+        or type(job.get("runner_id")) is not int
+        or job["runner_id"] <= 0
+    ):
+        raise AdapterError("Native exact job owner changed", "access")
+    source, _ = source_file_549("adapters/de-rausvonzuhaus/adapter.py", head)
+    test, _ = source_file_549("adapters/de-rausvonzuhaus/test_adapter.py", head)
+    observer, _ = source_file_549(authority["observer_path"], head)
+    _, workflow_blob = source_file_549(authority["workflow_path"], head)
+    if (
+        source != open(__file__, "rb").read()
+        or native_source_digest_549(source) != authority["source_sha256"]
+        or hashlib.sha256(test).hexdigest() != authority["test_sha256"]
+        or hashlib.sha256(observer).hexdigest() != authority["observer_sha256"]
+        or workflow_blob != authority["workflow_blob"]
+    ):
+        raise AdapterError("Native reviewed component bytes changed", "access")
+    return run, job
+
+
+_FAILED_NATIVE_PREDECESSOR_549 = "3d40a6742267e45969a2a2d9eb4cbfbff56296c1e29de1b05f635fda7909ff82"
+_FAILED_NATIVE_TERMINAL_549 = (
+    "eyJibG9ja2VkIjpmYWxzZSwiY29tcGxldGVkIjoxNzk2MzI2MDc0LjI5MTkwOSwiY29tcGxl"
+    "dGVkX2ZsaWdodF9pZCI6IjM4Y2M0YzkwNjZiN2YzNTc1ZTFlYmM0NzJmZDE4MTk2IiwiY29t"
+    "cGxldGVkX3JlcXVlc3RfaWQiOiIwODgyY2JlYzgxZWQ3ZTIyZDgzMzNiN2QyZmQyZGZkNCIs"
+    "ImZhbWlseSI6InlvdXRob3Bwcy1kZS1yYXVzdm9uenVoYXVzLXB1Ymxpc2hlci12MSIsImZs"
+    "aWdodF9pZCI6IjM4Y2M0YzkwNjZiN2YzNTc1ZTFlYmM0NzJmZDE4MTk2IiwiZmxpZ2h0X2tp"
+    "bmQiOiJwb2xpY3kiLCJmbGlnaHRfc3RhcnRlZCI6MTc5NjMyNjA3NC4wODE5NSwiaW5fZmxp"
+    "Z2h0IjpmYWxzZSwiaW50ZXJ2YWwiOjE4MC4wLCJsYXN0X2ludmVudG9yeV9jb21wbGV0ZWQi"
+    "OjE3OTYzMjYwNzQuMDc3MzAxLCJsZWdhY3lfcmF0ZV9oaXN0b3J5X3Vua25vd24iOnRydWUs"
+    "Im5vdF9iZWZvcmUiOjE3OTYzMjYyNTQuMjkxOTA5LCJvYnNlcnZlZF9hdCI6MTc5NjMyNjA3"
+    "NC4yOTE5MDksInBhZ2VfaW50ZXJ2YWwiOjMwLCJyYXRlX2xpbWl0X3N0cmlrZXMiOjAsInJh"
+    "dGVfbGltaXRfdW50aWwiOjAsInJlcXVlc3RfaWQiOiIwODgyY2JlYzgxZWQ3ZTIyZDgzMzNi"
+    "N2QyZmQyZGZkNCIsInJlcXVlc3RfaW52ZW50b3J5Ijp0cnVlLCJyZXF1ZXN0X291dGNvbWUi"
+    "OiJyZXNwb25zZV9hc3Nlc3NlZCIsInJlcXVlc3Rfc3RhcnRlZCI6MTc5NjMyNjA2Ni44NjE4"
+    "Mzg4LCJzY2hlbWEiOjMsInN0YXJ0cyI6WzE3OTYzMjYwNjYuODYxODM4OF19"
+)
+
+def verify_failed_native_549():
+    """Verify the retired exact failed capture and return its genuine terminal."""
+    run_id = 47183819821
+    head = "83c01aaec2c1deec020a6af165ffb285a9f879d9"
+    path = ".github/workflows/qa-raus549-native.yml"
+    workflow_id = 440036874
+    workflow = workflow_api(f"/actions/workflows/{workflow_id}")
+    if (workflow.get("id") != workflow_id or workflow.get("path") != path
+            or workflow.get("state") != "disabled_manually"):
+        raise AdapterError("Prior native workflow is not retired", "access")
+    wrappers = workflow_api(f"/actions/workflows/{workflow_id}/runs?per_page=100")
+    rows = wrappers.get("workflow_runs", [])
+    if (wrappers.get("total_count") != 1 or len(rows) != 1
+            or rows[0].get("id") != run_id or rows[0].get("run_attempt") != 1
+            or rows[0].get("status") != "completed"):
+        raise AdapterError("Prior native attempt frontier changed", "access")
+    run = workflow_api(f"/actions/runs/{run_id}/attempts/1")
+    if (run.get("id") != run_id or run.get("run_attempt") != 1
+            or run.get("head_sha") != head
+            or run.get("head_branch") != "qa/raus549-native"
+            or run.get("path") != path or run.get("workflow_id") != workflow_id
+            or run.get("event") != "push" or run.get("status") != "completed"
+            or run.get("conclusion") != "failure"
+            or run.get("repository", {}).get("full_name") != "YouthOpps/data-pipeline"
+            or run.get("head_repository", {}).get("full_name") != "YouthOpps/data-pipeline"):
+        raise AdapterError("Prior native exact owner changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    if jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1:
+        raise AdapterError("Prior native job inventory changed", "access")
+    job = jobs["jobs"][0]
+    expected_job = {
+        "id": 144530113157, "run_id": run_id, "run_attempt": 1,
+        "head_sha": head, "name": "collect", "status": "completed",
+        "conclusion": "failure", "started_at": "2026-12-03T19:20:05Z",
+        "completed_at": "2026-12-03T19:28:00Z",
+    }
+    if any(job.get(key) != value for key, value in expected_job.items()):
+        raise AdapterError("Prior native exact job changed", "access")
+    inventory = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    artifacts = inventory.get("artifacts", [])
+    if inventory.get("total_count") != 1 or len(artifacts) != 1:
+        raise AdapterError("Prior native capture inventory changed", "access")
+    artifact = artifacts[0]
+    expected_artifact = {
+        "id": 15763393946, "name": "raus549-native-47183819821-1",
+        "digest": "sha256:0200882be5413d0da226c3a4677d598d5f41d3c3b8a0fb80c30eab9806c2535b",
+        "size_in_bytes": 5128483, "expired": False,
+    }
+    if (any(artifact.get(key) != value for key, value in expected_artifact.items())
+            or artifact.get("workflow_run", {}).get("id") != run_id
+            or artifact.get("workflow_run", {}).get("head_sha") != head):
+        raise AdapterError("Prior native encrypted capture changed", "access")
+    for source_path, expected_digest in (
+        ("adapters/de-rausvonzuhaus/adapter.py", "55ffda8276ee488d49ea0aaa60c6515c0f5d5755b8b80ff87f408e5ea1f50d1f"),
+        (".github/qa/raus549-native.py", "f27df981c4325c00afa562539d49e7fd72ce76082c50aad887327c2b978746eb"),
+        (path, "c53176902d879ab51b2d7dfc8e97f38ea1943fba1cc1a5167c228b80f6bf3de3"),
+    ):
+        raw, _ = source_file_549(source_path, head)
+        if hashlib.sha256(raw).hexdigest() != expected_digest:
+            raise AdapterError("Prior native capture producer changed", "access")
+    # This receipt is the complete final successful owned journal write retained
+    # by the reviewed encrypted observer, not a reconstructed settled request.
+    raw = base64.b64decode(_FAILED_NATIVE_TERMINAL_549, validate=True)
+    if hashlib.sha256(raw).hexdigest() != "b6b394e5409b3d55f42761561a98d665c516e9d6a498d54013855fc69411b00e":
+        raise AdapterError("Reviewed failed native terminal changed", "access")
+    state = validate_budget(json.loads(raw))
+    return state
+
+
+def failed_native_state_549(incoming):
+    """Carry only the exact historical recovery into the reviewed new QA."""
+    if not native_mode_549():
+        raise AdapterError("Failed native custody requires reviewed native admission", "access")
+    native_qa_admission_549()
+    state = verify_failed_native_549()
+    if (canonical_digest(incoming) != _FAILED_NATIVE_PREDECESSOR_549
+            or state["in_flight"] or state["blocked"] or incoming["in_flight"]
+            or incoming["blocked"] or not state["legacy_rate_history_unknown"]
+            or any(state[key] < incoming[key] for key in (
+                "interval", "page_interval", "not_before", "rate_limit_until",
+                "rate_limit_strikes", "completed", "observed_at",
+                "last_inventory_completed",
+            ))):
+        raise AdapterError("Failed native terminal weakens retained authority", "access")
+    return state
+
+
+def failed_native_fence_549():
+    """Recheck only mutable prior-QA custody after startup quiet."""
+    run_id = 47183819821
+    head = "83c01aaec2c1deec020a6af165ffb285a9f879d9"
+    path = ".github/workflows/qa-raus549-native.yml"
+    workflow_id = 440036874
+    workflow = workflow_api(f"/actions/workflows/{workflow_id}")
+    if (workflow.get("id") != workflow_id or workflow.get("path") != path
+            or workflow.get("state") != "disabled_manually"):
+        raise AdapterError("Prior native workflow is not retired", "access")
+    wrappers = workflow_api(f"/actions/workflows/{workflow_id}/runs?per_page=100")
+    rows = wrappers.get("workflow_runs", [])
+    if (wrappers.get("total_count") != 1 or len(rows) != 1
+            or rows[0].get("id") != run_id or rows[0].get("run_attempt") != 1
+            or rows[0].get("status") != "completed"
+            or rows[0].get("head_sha") != head
+            or rows[0].get("conclusion") != "failure"):
+        raise AdapterError("Prior native attempt frontier changed", "access")
+    inventory = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    artifacts = inventory.get("artifacts", [])
+    if inventory.get("total_count") != 1 or len(artifacts) != 1:
+        raise AdapterError("Prior native capture inventory changed", "access")
+    artifact = artifacts[0]
+    expected_artifact = {
+        "id": 15763393946, "name": "raus549-native-47183819821-1",
+        "digest": "sha256:0200882be5413d0da226c3a4677d598d5f41d3c3b8a0fb80c30eab9806c2535b",
+        "size_in_bytes": 5128483, "expired": False,
+    }
+    if (any(artifact.get(key) != value for key, value in expected_artifact.items())
+            or artifact.get("workflow_run", {}).get("id") != run_id
+            or artifact.get("workflow_run", {}).get("head_sha") != head):
+        raise AdapterError("Prior native encrypted capture changed", "access")
+
+
+def retired_native_frontiers_549():
+    """Keep both retired QA attempts exclusive after artifact retention ends."""
+    for workflow_id, run_id, head, path, branch, conclusion in (
+        (440036874, 47183819821, "83c01aaec2c1deec020a6af165ffb285a9f879d9",
+         ".github/workflows/qa-raus549-native.yml", "qa/raus549-native", "failure"),
+        (440061253, 47188688713, "d93099bfbf3ae6db59ba0836d227a3a8e4aed5b8",
+         ".github/workflows/qa-raus549-native-r2.yml", "qa/raus549-native-r2", "success"),
+    ):
+        workflow = workflow_api(f"/actions/workflows/{workflow_id}")
+        if (workflow.get("id") != workflow_id or workflow.get("path") != path
+                or workflow.get("state") != "disabled_manually"):
+            raise AdapterError("Reviewed native workflow is not retired", "access")
+        inventory = workflow_api(f"/actions/workflows/{workflow_id}/runs?per_page=100")
+        rows = inventory.get("workflow_runs", [])
+        if inventory.get("total_count") != 1 or len(rows) != 1:
+            raise AdapterError("Reviewed native attempt frontier changed", "access")
+        expected = {
+            "id": run_id, "run_attempt": 1, "head_sha": head, "path": path,
+            "head_branch": branch, "workflow_id": workflow_id,
+            "status": "completed", "conclusion": conclusion, "event": "push",
+        }
+        row = rows[0]
+        if (any(row.get(key) != value for key, value in expected.items())
+                or row.get("repository", {}).get("full_name") != "YouthOpps/data-pipeline"
+                or row.get("head_repository", {}).get("full_name") != "YouthOpps/data-pipeline"):
+            raise AdapterError("Reviewed native wrapper identity changed", "access")
+
+
+def native_handoff_state_549(incoming):
+    """Use the genuine successful native owned ZIP for first normal custody."""
+    if (native_mode_549() or canonical_digest(incoming) != _FAILED_NATIVE_PREDECESSOR_549):
+        raise AdapterError("Native handoff requires exact original recovery", "access")
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        raise AdapterError("Native handoff requires the real normal job", "access")
+    normal_started = current_job_context()
+    native_completed = datetime.fromisoformat("2026-12-03T19:55:02+00:00").timestamp()
+    if normal_started < native_completed:
+        raise AdapterError("Normal job predates successful native custody", "access")
+    retired_native_frontiers_549()
+    prior = verify_failed_native_549()
+    run_id = 47188688713
+    head = "d93099bfbf3ae6db59ba0836d227a3a8e4aed5b8"
+    run = workflow_api(f"/actions/runs/{run_id}/attempts/1")
+    expected_run = {
+        "id": run_id, "run_attempt": 1, "head_sha": head,
+        "head_branch": "qa/raus549-native-r2", "workflow_id": 440061253,
+        "path": ".github/workflows/qa-raus549-native-r2.yml", "event": "push",
+        "status": "completed", "conclusion": "success",
+    }
+    if (any(run.get(key) != value for key, value in expected_run.items())
+            or run.get("repository", {}).get("full_name") != "YouthOpps/data-pipeline"
+            or run.get("head_repository", {}).get("full_name") != "YouthOpps/data-pipeline"):
+        raise AdapterError("Successful native exact owner changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    if jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1:
+        raise AdapterError("Successful native job inventory changed", "access")
+    expected_job = {
+        "id": 144547775983, "run_id": run_id, "run_attempt": 1, "head_sha": head,
+        "name": "collect", "status": "completed", "conclusion": "success",
+        "started_at": "2026-12-03T19:46:32Z", "completed_at": "2026-12-03T19:55:02Z",
+    }
+    if any(jobs["jobs"][0].get(key) != value for key, value in expected_job.items()):
+        raise AdapterError("Successful native exact job changed", "access")
+    inventory = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    artifacts = inventory.get("artifacts", [])
+    if inventory.get("total_count") != 2 or len(artifacts) != 2:
+        raise AdapterError("Successful native evidence inventory changed", "access")
+    pins = {
+        15768465749: ("raus549-native-47188688713-1", 6007237,
+            "sha256:f8735a301730a9793d154d5c2094385b0cd74612eefc758df46fef7e2ab1dbd3"),
+        15766757735: ("rausvonzuhaus-pacing-state-1", 608,
+            "sha256:23395921ed68c21ea69691f4a505f80cba54236392e081ba519722466fcc4b5a"),
+    }
+    if {row.get("id") for row in artifacts} != set(pins):
+        raise AdapterError("Successful native artifacts changed", "access")
+    for artifact in artifacts:
+        name, size, digest = pins[artifact["id"]]
+        if (artifact.get("name") != name or artifact.get("size_in_bytes") != size
+                or artifact.get("digest") != digest or artifact.get("expired") is not False
+                or artifact.get("workflow_run", {}).get("id") != run_id
+                or artifact.get("workflow_run", {}).get("head_sha") != head):
+            raise AdapterError("Successful native artifact ownership changed", "access")
+    for path, digest in (
+        ("adapters/de-rausvonzuhaus/adapter.py", "e7a71af3e242d9466c28ef0726fd85e3f0265d824600877a6981b353135ec5ba"),
+        (".github/qa/raus549-native.py", "95a2900bb142b7d4023dba1f7dd568fdac33dc08c34bfd7d516f630e2cbc4267"),
+        (".github/workflows/qa-raus549-native-r2.yml", "c3a7704db86464d3999a2a38f3c92127455c4d5c0c83bd1f56481fe060edbadd"),
+    ):
+        raw, _ = source_file_549(path, head)
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise AdapterError("Successful native reviewed producer changed", "access")
+    state = download_inert_artifact(
+        (run_id, 1, SOURCE_ID, head), 15766757735, pins[15766757735][2]
+    )
+    if (canonical_digest(state) != "2503fd3cf5fcb74fbfc7ccb4e9a1aa9ee15703d333025d866641eb086a5aa0df"
+            or state["blocked"] or state["in_flight"]
+            or not state["legacy_rate_history_unknown"]
+            or any(state[key] < prior[key] for key in (
+                "interval", "page_interval", "not_before", "rate_limit_until",
+                "rate_limit_strikes", "completed", "observed_at", "last_inventory_completed",
+            ))):
+        raise AdapterError("Successful native terminal weakens prior custody", "access")
+    return state
+
+
+def reviewed_gap_owner_549(latest):
+    """Admit only the reviewed no-response loss and exact pre-access suffix."""
+    global _RESTORED_GAP_549
+    if (latest[0], latest[1]) != tuple(_GAP_549[-1][:2]):
+        return latest
+    expected = {(row[0], row[1]): row for row in _GAP_549}
+    predecessor_end = datetime.fromisoformat(
+        _GAP_549[0][5].replace("Z", "+00:00")
+    ).timestamp()
+    observed = [row for row in _HISTORY_COMPLETED if row[0] >= predecessor_end]
+    if (
+        len(observed) != len(expected)
+        or any((row[2], row[3]) not in expected for row in observed)
+        or any(row[0] >= _GAP_549[0][0] for row in _HISTORY_JOBLESS)
+    ):
+        raise AdapterError("Reviewed no-response attempt suffix changed", "access")
+    for row in observed:
+        pin = expected[(row[2], row[3])]
+        if (
+            row[5] != pin[2]
+            or row[1] != datetime.fromisoformat(pin[4].replace("Z", "+00:00")).timestamp()
+            or row[0] != datetime.fromisoformat(pin[5].replace("Z", "+00:00")).timestamp()
+            or _ATTEMPTS_549.get((row[2], row[3])) != tuple(pin)
+        ):
+            raise AdapterError("Reviewed exact job or producer changed", "access")
+        inventory = workflow_api(
+            f"/actions/runs/{row[2]}/artifacts?per_page=100"
+        )
+        artifacts = inventory.get("artifacts")
+        if not isinstance(artifacts, list) or inventory.get("total_count") != len(artifacts):
+            raise AdapterError("Recovery artifact inventory is incomplete", "access")
+        if row[2] != _GAP_549[0][0] and artifacts:
+            raise AdapterError("Unexpected artifact in reviewed lost suffix", "access")
+    for head, source_sha, workflow_sha in _GAP_SOURCES_549:
+        source, _ = source_file_549("adapters/de-rausvonzuhaus/adapter.py", head)
+        workflow, _ = source_file_549(".github/workflows/fetch-de-rausvonzuhaus.yml", head)
+        if (
+            hashlib.sha256(source).hexdigest() != source_sha
+            or hashlib.sha256(workflow).hexdigest() != workflow_sha
+        ):
+            raise AdapterError("Reviewed pre-access code changed", "access")
+    _RESTORED_GAP_549 = True
+    first = _GAP_549[0]
+    return first[0], first[1], SOURCE_ID, first[2]
+
+
+def conservative_gap_state_549(incoming, artifact):
+    """Preserve actual old identities; record bounds without inventing receipts."""
+    if (
+        artifact.get("id") != 12288474010
+        or artifact.get("digest")
+        != "sha256:7327322d72f2dafa9dae5930f4e799730c649dfa8b3020689de5d8f1f23ca309"
+        or canonical_digest(incoming) != _GAP_PREDECESSOR_SHA_549
+        or incoming["in_flight"]
+        or incoming["blocked"]
+    ):
+        raise AdapterError("Actual no-response predecessor changed", "access")
+    state = copy.deepcopy(incoming)
+    # The first failed job lasted 172 seconds. Every earlier retained response
+    # constraint had passed the final qualified opener's pacing gate. The final
+    # failure received no response and durably recorded physical completion.
+    # Keep the actual last-observed IDs, starts and timestamps unchanged. The
+    # lost intervening identities remain unknown, not synthetic completions.
+    state["interval"] = max(state["interval"], 180.0)
+    state["not_before"] = max(state["not_before"], _GAP_BOUND_549 + 180.0)
+    state["legacy_rate_history_unknown"] = True
+    return validate_budget(state)
+
+
 def restored_state():
     global _RESTORED_OWNER, _RESTORED_ARTIFACT, _RESTORED_WRAPPER_FENCE
     global _EXCLUSIVE_INITIALIZATION
     latest = latest_family_run()
     if latest is None:
         raise AdapterError("Complete source history is required", "access")
+    latest = reviewed_gap_owner_549(latest)
     artifact = newest_artifact(latest)
     _RESTORED_OWNER, _RESTORED_ARTIFACT = latest, artifact
     _RESTORED_WRAPPER_FENCE = current_wrapper_projection()
@@ -4844,6 +5839,12 @@ def restored_state():
     incoming = download_inert_artifact(
         latest, artifact["id"], artifact["digest"]
     )
+    if _RESTORED_GAP_549:
+        incoming = conservative_gap_state_549(incoming, artifact)
+        incoming = (
+            failed_native_state_549(incoming)
+            if native_mode_549() else native_handoff_state_549(incoming)
+        )
     if hosted:
         _NEW_NAMESPACE_GRANTED = True
     return production_maintenance_state(incoming)
@@ -5309,7 +6310,11 @@ def prepare_collection():
         _COLLECTION_LOCK_FD = descriptor
     with locked_budget():
         now = time.time()
-        local = load_budget()
+        local = (
+            copy.deepcopy(incoming)
+            if _STATE_INITIALIZING and _JOURNAL_CREATED
+            else load_budget()
+        )
         if local["in_flight"]:
             raise AdapterError(
                 "Local Rausvonzuhaus flight is unsettled", "access"
@@ -5347,13 +6352,17 @@ def prewire_coordination():
     prior = (_PHASE_NAME, _PHASE_END)
     try:
         set_prewire_deadline(_PREWIRE_PROOF_END)
-        workflow_mode_guard()
+        native_context = workflow_mode_guard()
+        if native_mode_549():
+            failed_native_fence_549()
+        else:
+            retired_native_frontiers_549()
         if current_wrapper_projection() != _RESTORED_WRAPPER_FENCE:
             raise AdapterError(
                 "Full wrapper history changed during quiet", "access"
             )
         if os.environ.get("GITHUB_ACTIONS") == "true":
-            current_job_context()
+            current_job_context(native_context)
         if newest_artifact(_RESTORED_OWNER) != _RESTORED_ARTIFACT:
             raise AdapterError(
                 "Newest owned artifact changed during quiet", "access"
