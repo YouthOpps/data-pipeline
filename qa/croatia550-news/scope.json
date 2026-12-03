@@ -1,0 +1,50 @@
+{
+  "enabled": true,
+  "issue": 550,
+  "origin": "YouthOpps/data-pipeline",
+  "branch": "qa/croatia550-news-research",
+  "workflow": ".github/workflows/qa-croatia550-news-research.yml",
+  "maintainer_account": 12278069,
+  "publisher_workflow": 378390772,
+  "latest_owner": [
+    47174319568,
+    1,
+    "hr-study-in-croatia"
+  ],
+  "latest_job": 144495911480,
+  "latest_head": "feaf7ed9e5294bf838f3d1604b53c5b101d2cbaa",
+  "latest_artifact": 15760717223,
+  "latest_artifact_digest": "sha256:883fe3d68394f98f7bb355df57ab95d6187a0072c52709dd480c0dace9ec62d0",
+  "latest_artifact_bytes": 412,
+  "latest_state_sha256": "e526b75e36067daaf68a793d84b107ee4f5e40a14cb6cbd227683f709eab6025",
+  "latest_state": {
+    "schema": 1,
+    "family": "youthopps-studyincroatia-publisher-v1",
+    "observed_at": 1796322972.676503,
+    "not_before": 1796322984.876503,
+    "starts": [
+      1796322941.37153,
+      1796322972.0453134
+    ],
+    "blocked": false,
+    "interval": 12.2,
+    "page_interval": 30,
+    "legacy_rate_history_unknown": true,
+    "rate_failures": 0
+  },
+  "original_adapter_sha256": "1894fad51e3b033792ea5e5c75cf4debe497915147f9614b32d6af9291a3a9f3",
+  "production_inventory_count": 58,
+  "production_inventory_sha256": "be125d792dca70c0bf25453cb85efa9fdaabf48e30862226bead80bbf5abf95f",
+  "production_job_chronology_sha256": "cd8bf602d4ca18acc6aa520040282cd0c8967086580534ca7ee9c32edbbc3b72",
+  "owned_transfer_host": "productionresultssa4.blob.core.windows.net",
+  "routes": [
+    "https://www.studyincroatia.hr/robots.txt",
+    "https://www.studyincroatia.hr/news/",
+    "https://www.studyincroatia.hr/news/study-in-croatia-initiative-holds-its-first-national-meeting/"
+  ],
+  "inventory_routes": [
+    "https://www.studyincroatia.hr/news/"
+  ],
+  "reviewer_sha256": "0306464a9b2d0e04723aeb92928fb29bef2423a3e1871e77890942038147e811",
+  "expires_at": 1796329800
+}
