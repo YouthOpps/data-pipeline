@@ -1,0 +1,54 @@
+name: Pladis 540 complete nonpublishing native acceptance
+on:
+  push:
+    branches: [qa/pladis540-native-capacity]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: research-yildiz-pladis
+  queue: max
+  cancel-in-progress: false
+jobs:
+  collect:
+    if: github.repository == 'YouthOpps/data-pipeline'
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: YouthOpps/youthopps.github.io
+          ref: e399305b8e1db93891a0ecb76cc11bd8d3d7a6e9
+          path: qa/pladis540/website
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Private actual consumer readiness without publisher access
+        run: python -B qa/pladis540/readiness.py adapters/yildiz-pladis-careers/adapter.py
+      - name: Original complete nonpublishing test with encrypted capture
+        id: native
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PLADIS_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
+        run: python -B qa/pladis540/observer.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pladis540-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pladis540-native-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.native.outputs.pacing_ready == 'true'
+        with:
+          name: yildiz-pladis-careers-pacing-state-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pacing-state.json
+          if-no-files-found: error
+          retention-days: 90

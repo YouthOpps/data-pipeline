@@ -2063,7 +2063,7 @@ def hosted_pages(http, path, key):
         page += 1
 
 
-NATIVE_AUTHORITY = None
+NATIVE_AUTHORITY = {'branch': 'qa/pladis540-native-capacity', 'workflow': '.github/workflows/qa-pladis540-native-capacity.yml', 'workflow_sha256': 'df35b2fdbebb6a924820781f6f865ff0fa30c3db57e8e2d0a0beb4b4eb699cf1', 'test_sha256': 'c4c405c84305d80179f6537a643f316ebcd1a3f773aebbf084fd08bfab58870b', 'observer': 'qa/pladis540/observer.py', 'observer_sha256': 'cb10883ab99a5b8fd8d92d4a4d41ac241cdddfa2156fed276e6438029c9d6237', 'expires': 1796353200.0, 'prior_run': 47061636343, 'prior_attempt': 1, 'prior_artifact': 15697642124, 'prior_artifact_sha256': '9a93e06c490f68f26e5a9311fb689c374381365f98fe8247855ae204c06a4cb5'}
 
 
 def native_authority():
