@@ -1,0 +1,54 @@
+name: Campus France 543 complete nonpublishing native acceptance
+on:
+  push:
+    branches: [qa/campus543-native]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  queue: max
+  group: youthopps-campus-france-publisher-v1
+  cancel-in-progress: false
+jobs:
+  native:
+    if: github.repository == 'YouthOpps/data-pipeline'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: YouthOpps/youthopps.github.io
+          ref: d98d52a8cb6c7fdec402a3a042b2d28c585a7f29
+          path: .github/qa/website
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Private actual consumer readiness without publisher access
+        run: python -B .github/qa/campus543-readiness.py adapters/fr-campus-france/adapter.py
+      - name: Original complete nonpublishing test with private capture
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CAMPUS_FRANCE_QA_OBSERVER_PATH: .github/qa/campus543-native.py
+          CAMPUS_FRANCE_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
+        run: python -B .github/qa/campus543-native.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: campus543-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/campus543-native-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: campus-france-pacing-state-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pacing-state.json
+          if-no-files-found: error
+          retention-days: 90
