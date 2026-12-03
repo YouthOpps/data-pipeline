@@ -5321,7 +5321,7 @@ _RESTORED_GAP_549 = False
 
 # The private native authority is OFF in the delivered producer. A reviewed
 # unique branch may bind the original test, observer and immutable workflow.
-_NATIVE_549 = {'branch': 'qa/raus549-native-r2', 'workflow_path': '.github/workflows/qa-raus549-native-r2.yml', 'workflow_blob': 'baabaddc6b303c8ee2c5f6434957043d25c475c4', 'observer_path': '.github/qa/raus549-native.py', 'observer_sha256': '83233c2fab80d9bca18f09e0a222095eee5be21ea025965e8dc7c3896eecb329', 'test_sha256': 'd0c1723a84e39113f8c2f2bfbb5d2c6cdf9a5833bf0fe3da61c4184e3a9f974e', 'source_sha256': 'd36ebfba9ca7e354d7e62ac301a580247fa1d2ea406a320195de55830fcfe7bb', 'not_after': 1796329800.0}
+_NATIVE_549 = {'branch': 'qa/raus549-native-r2', 'workflow_path': '.github/workflows/qa-raus549-native-r2.yml', 'workflow_blob': 'baabaddc6b303c8ee2c5f6434957043d25c475c4', 'observer_path': '.github/qa/raus549-native.py', 'observer_sha256': '95a2900bb142b7d4023dba1f7dd568fdac33dc08c34bfd7d516f630e2cbc4267', 'test_sha256': 'd0c1723a84e39113f8c2f2bfbb5d2c6cdf9a5833bf0fe3da61c4184e3a9f974e', 'source_sha256': 'd36ebfba9ca7e354d7e62ac301a580247fa1d2ea406a320195de55830fcfe7bb', 'not_after': 1796329800.0}
 
 
 def native_mode_549():

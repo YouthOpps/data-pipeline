@@ -65,7 +65,7 @@ def verify_context():
     owner = api('/actions/runs/' + os.environ['GITHUB_RUN_ID'])
     assert owner['head_sha'] == os.environ['GITHUB_SHA']
     assert owner['run_attempt'] == 1 and owner['event'] == 'push'
-    assert owner['path'] == '.github/workflows/qa-raus549-native.yml'
+    assert owner['path'] == '.github/workflows/qa-raus549-native-r2.yml'
     for path in ('adapters/de-rausvonzuhaus/adapter.py',
                  'adapters/de-rausvonzuhaus/test_adapter.py',
                  '.github/qa/raus549-native.py'):
