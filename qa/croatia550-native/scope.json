@@ -1,5 +1,5 @@
 {
-  "enabled": false,
+  "enabled": true,
   "issue": 550,
   "origin": "YouthOpps/data-pipeline",
   "branch": "qa/croatia550-native-recovery",
