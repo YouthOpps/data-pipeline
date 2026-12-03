@@ -476,3 +476,17 @@ latches, namespace symlinks, bounded retry, full-page and multiple-page absence,
 and wrong current identity. These checks made no publisher requests. Fresh
 hosted native collection, consumer validation and production/live verification
 remain required before delivery is marked complete.
+
+
+### Scoped hosted native acceptance
+
+Issue #542's reviewed `qa/poland542-native` observer has a finite, one-use source
+admission. It uses the actual isolated workflow/run/job identity, original native
+test and immutable source/observer/workflow bytes, with publication credentials
+forbidden. Production must be manually paused and its complete history terminal.
+The exact predecessor remains mandatory; a 120-second startup quiet barrier and
+pre-request history recheck precede any publisher request. Native cleanup exports
+its own authenticated terminal state before closing collection authority. The
+coordinator must independently assess that state and hand back its full MAX
+before resuming production; older pre-QA state is never a substitute. Readiness
+approval does not claim the hosted native test has passed.

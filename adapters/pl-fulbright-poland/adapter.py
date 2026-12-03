@@ -3571,7 +3571,14 @@ def request_timeout(publisher=False):
 
 def verify_local_publisher_start():
     """Recheck remote continuity after the local startup quiet guard."""
-    global _LOCAL_FIRST_ACCESS_CHECKED
+    global _LOCAL_FIRST_ACCESS_CHECKED, _QA_FIRST_WIRE_CHECKED
+    if native_qa_context() and not _QA_FIRST_WIRE_CHECKED:
+        native_qa_admission()
+        latest = latest_family_run()
+        current = (_SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS)
+        if latest != _QA_PREDECESSOR or current != _RESTORED_HISTORY:
+            raise AdapterError("Native history changed before publisher access", "access")
+        _QA_FIRST_WIRE_CHECKED = True
     if (
         os.environ.get("GITHUB_ACTIONS") == "true"
         or _LOCAL_FIRST_ACCESS_CHECKED
@@ -3618,7 +3625,169 @@ def workflow_api(path):
 
 
 
+def verified_code(head, path):
+    if not re.fullmatch("[0-9a-f]{40}", head):
+        raise AdapterError("Invalid immutable Poland head", "access")
+    v = workflow_api("/contents/" + path + "?ref=" + head)
+    if (
+        v.get("type") != "file"
+        or v.get("encoding") != "base64"
+        or type(v.get("size")) is not int
+        or not 0 < v["size"] <= 1000000
+    ):
+        raise AdapterError("Invalid immutable Poland code", "access")
+    raw = base64.b64decode("".join(v["content"].split()), validate=True)
+    blob = hashlib.sha1(
+        b"blob " + str(len(raw)).encode() + b"\0" + raw
+    ).hexdigest()
+    if len(raw) != v["size"] or blob != v.get("sha"):
+        raise AdapterError("Immutable Poland bytes differ", "access")
+    return raw, blob
+
+
+def native_workflow_paused():
+    value = workflow_api("/actions/workflows/" + str(_WORKFLOW_IDS[SOURCE_ID]))
+    if (value.get("id") != _WORKFLOW_IDS[SOURCE_ID]
+            or value.get("path") != ".github/workflows/fetch-" + SOURCE_ID + ".yml"
+            or value.get("state") != "disabled_manually"):
+        raise AdapterError("Native production workflow is not paused", "access")
+
+
+_QA_REF = "refs/heads/qa/poland542-native"
+_QA_WORKFLOW = ".github/workflows/qa-poland542-native.yml"
+_QA_OBSERVER = ".github/qa/poland542-native.py"
+_QA_AUTHORITY = {
+    "evidence": "https://github.com/YouthOpps/data-pipeline/issues/542#issuecomment-7371603649",
+    "observer_sha256": "324301d98d52bb6a8a57b9a4e5021de6e9b88d1bf56e6611fa994a9f91c22539",
+    "workflow_blob": "21d13ec1d30b22fb08a5715b37c7cdc9722db890",
+    "expires_at": 1796299200,
+}
+_QA_ADMITTED = None
+_QA_FIRST_WIRE_CHECKED = False
+_QA_PREDECESSOR = (46623046365, 1, SOURCE_ID)
+
+
+def native_qa_context():
+    return os.environ.get("GITHUB_REF") == _QA_REF
+
+
+def native_qa_admission():
+    """Admit only the reviewed nonpublishing hosted observer and real job."""
+    global _QA_ADMITTED
+    authority = _QA_AUTHORITY
+    if (
+        not native_qa_context()
+        or os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("GITHUB_REPOSITORY") != "YouthOpps/data-pipeline"
+        or os.environ.get("DATA_SOURCE_TOKEN")
+        or _PUBLISHING
+        or "--publish" in sys.argv
+        or os.environ.get("GITHUB_JOB") != "native"
+        or os.environ.get("GITHUB_EVENT_NAME") != "push"
+        or os.environ.get("POLAND_QA_OBSERVER_PATH") != _QA_OBSERVER
+        or type(authority) is not dict
+        or set(authority) != {
+            "evidence", "observer_sha256", "workflow_blob", "expires_at"
+        }
+        or type(authority.get("expires_at")) is not int
+        or time.time() >= authority["expires_at"]
+        or not re.fullmatch(
+            r"https://github\.com/YouthOpps/data-pipeline/issues/542#issuecomment-[1-9][0-9]*",
+            authority.get("evidence", ""),
+        )
+    ):
+        raise AdapterError("Reviewed hosted native authority is OFF", "access")
+    head = os.environ.get("GITHUB_SHA", "")
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    if (
+        not re.fullmatch("[0-9a-f]{40}", head)
+        or not re.fullmatch("[1-9][0-9]*", run)
+        or os.environ.get("GITHUB_RUN_ATTEMPT") != "1"
+        or os.environ.get("GITHUB_WORKFLOW_SHA") != head
+        or os.environ.get("GITHUB_WORKFLOW_REF")
+        != "YouthOpps/data-pipeline/" + _QA_WORKFLOW + "@" + _QA_REF
+    ):
+        raise AdapterError("Native workflow identity changed", "access")
+    run = int(run)
+    source = "adapters/" + SOURCE_ID + "/adapter.py"
+    test = "adapters/" + SOURCE_ID + "/test_adapter.py"
+    root = os.environ.get("GITHUB_WORKSPACE", "")
+    if not root or os.path.realpath(__file__) != os.path.join(root, source):
+        raise AdapterError("Native checkout location changed", "access")
+    for path in (source, test, _QA_OBSERVER):
+        raw, _ = verified_code(head, path)
+        with open(os.path.join(root, path), "rb") as stream:
+            local = stream.read(1000001)
+        if raw != local:
+            raise AdapterError("Native executing bytes changed", "access")
+        if path == test and hashlib.sha256(raw).hexdigest() != (
+            "78fcfd737d0d6687f2985aff3792475b4a2dbd7e89ad91d3be25d38456678e45"
+        ):
+            raise AdapterError("Original native test changed", "access")
+        if path == _QA_OBSERVER and hashlib.sha256(raw).hexdigest() != authority[
+            "observer_sha256"
+        ]:
+            raise AdapterError("Native observer changed", "access")
+    if verified_code(head, _QA_WORKFLOW)[1] != authority["workflow_blob"]:
+        raise AdapterError("Native workflow bytes changed", "access")
+    exact = workflow_api(f"/actions/runs/{run}/attempts/1")
+    if (
+        exact.get("id") != run
+        or exact.get("run_attempt") != 1
+        or exact.get("head_sha") != head
+        or exact.get("head_branch") != _QA_REF.removeprefix("refs/heads/")
+        or exact.get("path") != _QA_WORKFLOW
+        or exact.get("status") != "in_progress"
+        or exact.get("repository", {}).get("full_name")
+        != "YouthOpps/data-pipeline"
+        or exact.get("head_repository", {}).get("full_name")
+        != "YouthOpps/data-pipeline"
+    ):
+        raise AdapterError("Native actual attempt changed", "access")
+    inventory = workflow_api(
+        f"/actions/workflows/{exact['workflow_id']}/runs"
+        "?branch=qa/poland542-native&per_page=100"
+    )
+    attempts = inventory.get("workflow_runs")
+    if (
+        inventory.get("total_count") != 1
+        or not isinstance(attempts, list)
+        or len(attempts) != 1
+        or attempts[0].get("id") != run
+        or attempts[0].get("run_attempt") != 1
+        or attempts[0].get("head_sha") != head
+    ):
+        raise AdapterError("Native one-use workflow inventory changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run}/attempts/1/jobs?per_page=100")
+    rows = jobs.get("jobs")
+    if (
+        jobs.get("total_count") != 1
+        or not isinstance(rows, list)
+        or len(rows) != 1
+        or any(
+            rows[0].get(key) != value
+            for key, value in {
+                "run_id": run, "run_attempt": 1, "head_sha": head,
+                "name": "native", "status": "in_progress",
+            }.items()
+        )
+    ):
+        raise AdapterError("Native actual job changed", "access")
+    native_workflow_paused()
+    _QA_ADMITTED = (run, 1, head)
+    return run, 1
+
+
 def current_run_identity():
+    if native_qa_context():
+        if _QA_ADMITTED is None:
+            return native_qa_admission()
+        expected = tuple(os.environ.get(k) for k in (
+            "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA"
+        ))
+        if expected != tuple(map(str, _QA_ADMITTED)):
+            raise AdapterError("Native export identity changed", "access")
+        return _QA_ADMITTED[:2]
     if (
         os.environ.get("GITHUB_REPOSITORY") != "YouthOpps/data-pipeline"
         or os.environ.get("GITHUB_REF") != "refs/heads/main"
@@ -3631,7 +3800,6 @@ def current_run_identity():
     if any(not re.fullmatch(r"[1-9][0-9]*", value) for value in values):
         raise AdapterError("Invalid workflow run identity", "access")
     return tuple(map(int, values))
-
 
 
 def family_source(run):
@@ -4835,7 +5003,10 @@ def scan_family_history():
     _SCANNED_CANDIDATES, _SCANNED_CONCLUSIONS = [], {}
     _SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS = {}, {}, {}
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
-    current = current_run_identity() if hosted else (None, None)
+    native_qa = native_qa_context()
+    if native_qa:
+        native_qa_admission()
+    current = current_run_identity() if hosted and not native_qa else (None, None)
     if not hosted:
         local_workflow_definition()
     seen, candidates, current_seen = set(), [], False
@@ -4855,7 +5026,7 @@ def scan_family_history():
                 raise AdapterError("Invalid family run inventory", "access")
             if total is not None and size != total:
                 raise InventoryRace("Family inventory changed", "access")
-            if (hosted and page == 1 and size == len(runs)
+            if (hosted and not native_qa and page == 1 and size == len(runs)
                     and len(runs) < 100
                     and all(isinstance(row, dict) for row in runs)
                     and not any(row.get("id") == current[0] for row in runs)):
@@ -4938,7 +5109,7 @@ def scan_family_history():
                     run.get("head_sha"),
                     workflow,
                 )
-                if not hosted and run.get("status") != "completed":
+                if (not hosted or native_qa) and run.get("status") != "completed":
                     raise AdapterError(
                         "Local family history is not terminal", "access"
                     )
@@ -4981,7 +5152,7 @@ def scan_family_history():
             raise AdapterError(
                 "Family inventory exceeds bounded metadata scan", "access"
             )
-    if hosted and not current_seen:
+    if hosted and not native_qa and not current_seen:
         raise InventoryRace(
             "Current attempt missing from complete family history", "access"
         )
@@ -5373,9 +5544,14 @@ def execution():
     finally:
         try:
             try:
-                close_collection_lock()
+                if native_qa_context():
+                    enter_phase("export", EXPORT_TIMEOUT)
+                    export_family_artifact()
             finally:
-                close_retained_export()
+                try:
+                    close_collection_lock()
+                finally:
+                    close_retained_export()
         finally:
             _RUN_END = _SOURCE_END = _PHASE_END = _PHASE_NAME = None
 
@@ -5652,6 +5828,8 @@ def restore_family_artifact():
     global _VERIFIED_REMOTE_CREATE
     _STATE_TRUSTED = False
     latest = latest_family_run()
+    if native_qa_context() and latest != _QA_PREDECESSOR:
+        raise AdapterError("Native predecessor changed", "access")
     run_id, attempt, source = latest
     if run_id in _LEGACY_ATTEMPTS:
         expected = {
@@ -5716,7 +5894,8 @@ def restore_family_artifact():
         with locked_budget():
             local = load_budget()
             combined = merge_budget(local, incoming)
-            combined["until"] = max(combined["until"], time.time() + 60)
+            combined["until"] = max(
+                combined["until"], time.time() + (120 if native_qa_context() else 60))
             write_budget(combined)
             if combined["in_flight"]:
                 raise AdapterError("Unsettled newest publisher state", "access")
