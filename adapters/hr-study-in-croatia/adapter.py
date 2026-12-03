@@ -2385,7 +2385,7 @@ def public_url(value):
     clean = urllib.parse.urlunsplit(parsed._replace(fragment=""))
     allowed = {info["url"] for info in INPUTS.values()} | {
         "https://www.studyincroatia.hr/robots.txt"
-    }
+    } | _NEWS_EDITORIAL_URLS
     if (
         clean not in allowed
         or parsed.scheme != "https"
@@ -2619,14 +2619,59 @@ def news_inventory(body, key):
             date = datetime.strptime(displayed_date, "%d %B %Y").date().isoformat()
         except ValueError:
             raise AdapterError("Invalid news publication date", "parse") from None
-        if route not in known and (
-            not NEWS_EDITORIAL.search(headline) or NEWS_CALL_SIGNAL.search(f"{headline} {synopsis}")
-        ):
-            raise AdapterError("Unreviewed news article: " + route, "parse")
+        if route not in known:
+            if NEWS_CALL_SIGNAL.search(f"{headline} {synopsis}"):
+                raise AdapterError("Unreviewed news article: " + route, "parse")
+            if not NEWS_EDITORIAL.search(headline):
+                if not NEWS_INSTITUTIONAL_MEETING.fullmatch(headline):
+                    raise AdapterError("Unreviewed news article: " + route, "parse")
+                verify_institutional_meeting(route, headline)
         rows.append((route, date))
     if not rows:
         raise AdapterError("Empty news archive page", "parse")
     return tuple(rows)
+
+
+def verify_institutional_meeting(route, headline):
+    """Exclude a meeting recap only after checking its complete material body."""
+    if (NEWS_ARTICLE_PATH.fullmatch(route) is None
+            or not NEWS_INSTITUTIONAL_MEETING.fullmatch(headline)):
+        raise AdapterError("Unreviewed institutional news route", "parse")
+    url = SOURCE_URL.rstrip("/") + route
+    if url in _NEWS_EDITORIAL_URLS:
+        raise AdapterError("Institutional news retrieval reentered", "access")
+    _NEWS_EDITORIAL_URLS.add(url)
+    try:
+        _, _, body = fetch_public(url)
+    finally:
+        _NEWS_EDITORIAL_URLS.discard(url)
+    root = news_document(body)
+    main = one(nodes(root, "main"), "institutional news main")
+    article = one(nodes(main, "div", "NewsOsobnaSadrzaj"), "institutional article")
+    title = one(nodes(article, "h2"), "institutional article title")
+    date = one(nodes(article, "div", "NewsOsobnaDatum"), "institutional article date")
+    content = one(nodes(article, "div", "CmsTekst"), "institutional article content")
+    try:
+        datetime.strptime(date.text(), "%d %B %Y")
+    except ValueError:
+        raise AdapterError("Invalid institutional article date", "parse") from None
+    material = content.text()
+    if (
+        article.attrs.get("id") != "main"
+        or title.text() != headline
+        or date.attrs != {"class": "NewsOsobnaDatum"}
+        or len(date.children) != 1 or not isinstance(date.children[0], str)
+        or not re.search(r"\bnational meeting\b.*?\bwas held on\b", material, re.I)
+        or not re.search(r"\brepresentatives of [1-9][0-9]* higher education institutions\b",
+                         material, re.I)
+        or NEWS_MEETING_CALL_SIGNAL.search(material)
+        or any(nodes(content, tag) for tag in
+               ("a", "form", "input", "button", "iframe", "object", "embed", "video"))
+        or any(NEWS_MEETING_CALL_SIGNAL.search(image.attrs.get("alt", ""))
+               for image in nodes(content, "img"))
+    ):
+        raise AdapterError("Institutional news is not a complete reviewed recap: " + route,
+                           "parse")
 
 
 def validate_news_inventory(pages):
@@ -3129,6 +3174,19 @@ NEWS_POLICY_LINKS = frozenset({
     "/about-us/content-disclaimer/", "/about-us/privacy-policy-statement/",
     "/about-us/cookie-statement/", "/about-us/accessibility-statement/",
 })
+
+# Only an archive-proven meeting candidate may temporarily enter this set.
+_NEWS_EDITORIAL_URLS = set()
+NEWS_INSTITUTIONAL_MEETING = re.compile(
+    r"Study in Croatia Initiative (?:holds|held) (?:its )?"
+    r"(?:[a-z0-9-]+ )?national meeting", re.I,
+)
+NEWS_MEETING_CALL_SIGNAL = re.compile(
+    r"\b(?:applications?|apply|register|registrations?|deadline|"
+    r"(?:call|invitation) for|scholarships?|grants?|funding|fellowships?|"
+    r"internships?|admissions?|enrolments?|enrollments?|submit|awards?|stipends?|"
+    r"recruitment|summer schools?|courses?|participation fee|entry fee|open to)\b", re.I,
+)
 
 NEWS_INVENTORY = ("news", "news-page1", "news-page2", "news-page3", "news-page4")
 # Recognize the archive's reviewed editorial formats without pinning its headlines.

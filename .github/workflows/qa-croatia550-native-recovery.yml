@@ -1,0 +1,40 @@
+name: Croatia 550 native recovery
+on:
+  push:
+    branches: [qa/croatia550-native-recovery]
+permissions:
+  contents: read
+  actions: read
+  issues: read
+concurrency:
+  group: youthopps-studyincroatia-publisher-v1
+  cancel-in-progress: false
+jobs:
+  native:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: YouthOpps/youthopps.github.io
+          ref: 605d4a56b83bc83631d8416ffd3f11d405d236c7
+          path: website
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Capture reviewed public news inputs without publication
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B qa/croatia550-native/runner.py
+      - name: Retain timing state and encrypted research evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: croatia550-native-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/croatia550-native/
+          if-no-files-found: error
+          retention-days: 7

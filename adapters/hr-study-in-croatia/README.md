@@ -4,7 +4,7 @@ Collects the official Agency for Mobility and EU Programmes portal's bounded pub
 
 ## Reviewed inventory
 
-Twenty public HTML inputs cover the funding/exchange/learning pages, five terminal news pages with thirty distinct cards, six material news leaves, source identity and legal/FAQ pages. Twelve distinct identities comprise five calls and seven programme overviews:
+Twenty fixed public HTML inputs, plus complete bodies of newly discovered institutional meeting recaps, cover the funding/exchange/learning pages, five terminal news pages with their complete distinct card inventory, six material news leaves, source identity and legal/FAQ pages. Twelve distinct identities comprise five calls and seven programme overviews:
 
 - Incoming Erasmus+, CEEPUS and bilateral scholarship frameworks, with their stated institutional/country conditions and unknown current closing/amounts.
 - Croatian-heritage diaspora scholarship overview for 2025/26: EUR175 monthly for ten months, full-time public higher-education students studying in Croatia, Bosnia and Herzegovina, Montenegro, Kosovo, North Macedonia or Serbia. The 2,000 places are capacity. Heritage/living abroad does not establish a Croatian-passport whitelist. Electronic and paper documentation are both required; further selection/closing needs the official call.
@@ -70,7 +70,7 @@ python -B adapters/hr-study-in-croatia/adapter.py --publish
 
 The sole live test performs one real nonpublishing collection, validates all twelve records and prints complete JSON to stdout. Hold stdout in memory; do not save normalized records or provide publication credentials to tests. The matching workflow's sole application command publishes this source's own pair atomically.
 
-Twenty HTML inputs plus one nominal robots request preserve the complete
+Twenty fixed HTML inputs, discovered institutional meeting articles and one nominal robots request preserve the complete
 reviewed frontier. The homepage verifies the portal identity, the labelled
 navigation and catalogue links, the policy links in the footer and standalone
 notice text. Responsive menu duplication, CSS build changes and ordinary copy
@@ -79,14 +79,30 @@ restrictions, eligibility or application language in those areas require review.
 The five news pages validate their active page, page links and ordered,
 non-overlapping card inventory. The archive accepts ordinary movement among
 reviewed editorial formats. A new possible application call or unreviewed
-format stops collection for a source review. Each existing programme,
+format stops collection for a source review. A narrowly identified Study in
+Croatia national-meeting headline is only a candidate: its validated archive
+route is temporarily admitted through the original public transport and REP
+checks, and the complete article must confirm a past institutional meeting.
+The title must match the archive; application, scholarship, admission, funding,
+registration and other call signals or interactive/application links stop the
+run. The CMS display date remains a structurally validated nonmaterial field,
+consistent with its known daily rotation on existing articles; archive dates
+remain authoritative for inventory chronology. No URL-specific bypass, article
+copy or additional record is introduced. The route allowance is removed even
+when retrieval fails. Genuine article research
+[47184635576](https://github.com/YouthOpps/data-pipeline/actions/runs/47184635576)
+confirmed the December institutional recap; this diagnostic is not a complete
+native collection or production proof. Each existing programme,
 funding and policy page still validates its reviewed material directly. The
 November 18 [homepage](https://github.com/YouthOpps/data-pipeline/actions/runs/44244161633)
 and [archive diagnostics](https://github.com/YouthOpps/data-pipeline/actions/runs/44248415943)
 established these structures.
 
-A 375.2-second nominal pacing estimate includes startup quiet
-and inventory spacing before response/history overhead; the previous actual
+A 375.2-second baseline nominal pacing estimate includes startup quiet
+and inventory spacing before response/history overhead. Each discovered meeting
+article adds at least one physical completion gap (currently 12.2 seconds),
+plus response and classification overhead, under the same finite phase cap.
+The previous actual
 collection step was 255 seconds. These are planning evidence, not current
 source or runtime acceptance. Redirects, retries or stronger retained limits
 can exceed the unchanged cap and then fail closed; no input is truncated.
@@ -167,8 +183,9 @@ disabled until their access hold is separately resolved.
 Each physical news inventory hop waits at least 30 seconds after the previous
 inventory attempt finishes, including redirects and the bounded existing 503
 retry. Detail and policy pages remain separate under the physical floor.
-Inventory scope, all twenty fingerprints, twelve record identities, parsing,
-validation, expiry and atomic publication are unchanged.
+The twenty fixed inputs and their factual guards, twelve record identities,
+validation, expiry and atomic publication remain; institutional meeting
+candidates add their complete article retrieval before exclusion.
 
 ## Workflow concurrency
 
