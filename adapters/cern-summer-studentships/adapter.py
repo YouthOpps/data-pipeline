@@ -4,6 +4,7 @@ import contextlib
 import copy
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
+from email.message import Message
 import fcntl
 import hashlib
 from html.parser import HTMLParser
@@ -32,8 +33,8 @@ FAMILY = 'youthopps-cern-careers-publisher-v1'
 USER_AGENT = 'YouthOppsBot/1.0 (+https://youthopps.org/bot/)'
 ROBOTS = 'https://careers.cern/robots.txt'
 ENTRY = 'https://careers.cern/programmes/summer-studentship/'
-DETAILS = ('https://careers.cern/jobs/cern-summer-student-programme-2026-member-and-non-member-state/', 'https://careers.cern/jobs/cern-openlab-summer-student-programme-2026/')
-URLS = (ROBOTS, ENTRY, *DETAILS)
+DETAILS = ()
+URLS = (ROBOTS, ENTRY)
 
 
 
@@ -50,25 +51,25 @@ _GITHUB = 'https://api.github.com/repos/YouthOpps/data-source'
 _PIPELINE = 'https://api.github.com/repos/YouthOpps/data-pipeline'
 _WORKFLOW_PATH = '.github/workflows/fetch-cern-summer-studentships.yml'
 _ARTIFACT = 'cern-summer-studentships-pacing-state'
-_HOSTED_DECISION = 'https://github.com/YouthOpps/data-pipeline/issues/459#issuecomment-7006688911'
+_HOSTED_DECISION = 'https://github.com/YouthOpps/data-pipeline/issues/552#issuecomment-7390187540'
 _HOSTED_SEED = {'blocked': False,
- 'completed': 1795084433.8716445,
- 'completed_logical_id': '6417157fa8174e0d89c3ec832caf8619',
- 'completed_physical_id': 'd1ade734930d4256957509401a9c128d',
+ 'completed': 1796327403.1287932,
+ 'completed_logical_id': '67c8854c71474272a6744fa98206f013',
+ 'completed_physical_id': '3d6c5ed45afa45d08d1f5eb89090dd24',
  'family': 'youthopps-cern-careers-publisher-v1',
  'in_flight': False,
  'interval': 12.2,
- 'inventory_completed': 1795084368.850461,
+ 'inventory_completed': 1796327323.8683574,
  'legacy_policy_history_unknown': True,
  'legacy_rate_history_unknown': True,
- 'logical_id': '6417157fa8174e0d89c3ec832caf8619',
- 'not_before': 1795084446.0716445,
- 'observed_at': 1795084433.8716445,
+ 'logical_id': '67c8854c71474272a6744fa98206f013',
+ 'not_before': 1796327415.3287933,
+ 'observed_at': 1796327403.1287932,
  'outcome': 'response_assessed',
  'page_interval': 30,
- 'physical_id': 'd1ade734930d4256957509401a9c128d',
+ 'physical_id': '3d6c5ed45afa45d08d1f5eb89090dd24',
  'physical_pending': False,
- 'physical_started': 1795084433.0221925,
+ 'physical_started': 1796327402.4065022,
  'policy': {'body_sha256': '7168a82a1778b64d277695b5dec8dfb2fbc13e659dd1d942cd735918dd44d7ad',
             'legacy_allowed': True,
             'new_allowed': True,
@@ -100,8 +101,188 @@ _HOSTED_SEED = {'blocked': False,
             1795084415.0368688,
             1795084433.0221925,
             1795084433.0247345,
-            1795084433.024764],
- 'target': 'https://careers.cern/jobs/cern-openlab-summer-student-programme-2026/'}
+            1795084433.024764,
+            1795084933.31806,
+            1795084933.3207965,
+            1795084933.3208418,
+            1795084948.472825,
+            1795084948.4754822,
+            1795084948.4755185,
+            1795084995.6878695,
+            1795084995.6907477,
+            1795084995.6907809,
+            1795085010.712022,
+            1795085010.714879,
+            1795085010.7149117,
+            1795194978.093832,
+            1795194978.0952487,
+            1795194978.0952902,
+            1795194993.5382814,
+            1795194993.539932,
+            1795194993.539969,
+            1795195040.9520404,
+            1795195040.9534502,
+            1795195040.9534814,
+            1795195056.540024,
+            1795195056.541485,
+            1795195056.5415175,
+            1795278230.8959112,
+            1795278230.8979602,
+            1795278230.8980186,
+            1795278249.941349,
+            1795278249.94347,
+            1795278249.9435043,
+            1795278296.7219377,
+            1795278296.7239642,
+            1795278296.724014,
+            1795278315.7118707,
+            1795278315.713804,
+            1795278315.713831,
+            1795365502.2763972,
+            1795365502.2785974,
+            1795365502.2786467,
+            1795365518.977113,
+            1795365518.9794958,
+            1795365518.9795349,
+            1795365566.1821556,
+            1795365566.1845212,
+            1795365566.1845553,
+            1795365583.0142474,
+            1795365583.0165093,
+            1795365583.0165427,
+            1795465976.3406522,
+            1795465976.3426802,
+            1795465976.342735,
+            1795465996.7343218,
+            1795465996.7363641,
+            1795465996.7363994,
+            1795466043.745044,
+            1795466043.7469823,
+            1795466043.7470117,
+            1795466063.741948,
+            1795466063.7440407,
+            1795466063.7440681,
+            1795549347.4352608,
+            1795549347.4375339,
+            1795549347.4376023,
+            1795549367.5404866,
+            1795549367.5511174,
+            1795549367.5511556,
+            1795549414.5353727,
+            1795549414.5374527,
+            1795549414.537484,
+            1795549434.3926146,
+            1795549434.3946183,
+            1795549434.3946462,
+            1795632683.2729528,
+            1795632683.2748818,
+            1795632683.2749233,
+            1795632703.3557944,
+            1795632703.3573494,
+            1795632703.3573818,
+            1795632750.4572968,
+            1795632750.4589946,
+            1795632750.4590237,
+            1795632770.4258988,
+            1795632770.427455,
+            1795632770.4274824,
+            1795718331.126359,
+            1795718331.1294334,
+            1795718331.1294835,
+            1795718351.2030945,
+            1795718351.2061765,
+            1795718351.2062128,
+            1795718397.8426993,
+            1795718397.8455303,
+            1795718397.8455586,
+            1795718418.1466472,
+            1795718418.1497436,
+            1795718418.1497724,
+            1795804068.8322675,
+            1795804068.8353317,
+            1795804068.835376,
+            1795804089.441575,
+            1795804089.4444442,
+            1795804089.4444888,
+            1795804136.4645803,
+            1795804136.46765,
+            1795804136.4676805,
+            1795804157.0027726,
+            1795804157.0057514,
+            1795804157.0057805,
+            1795885929.4914804,
+            1795885929.4945283,
+            1795885929.494571,
+            1795885950.8065205,
+            1795885950.8097506,
+            1795885950.8097832,
+            1795885998.07482,
+            1795885998.0776334,
+            1795885998.0776637,
+            1795886019.473253,
+            1795886019.4760478,
+            1795886019.476078,
+            1795972243.9719725,
+            1795972243.97435,
+            1795972243.974391,
+            1795972264.2768555,
+            1795972264.279082,
+            1795972264.2791147,
+            1795972311.2567866,
+            1795972311.2589474,
+            1795972311.258975,
+            1795972331.5351596,
+            1795972331.5373223,
+            1795972331.5373502,
+            1796074866.663808,
+            1796074866.6668053,
+            1796074866.6668575,
+            1796074892.3262904,
+            1796074892.329102,
+            1796074892.3291402,
+            1796074939.321388,
+            1796074939.3240857,
+            1796074939.3241198,
+            1796074964.766827,
+            1796074964.769504,
+            1796074964.7695374,
+            1796191768.6869552,
+            1796191768.6894224,
+            1796191768.6894636,
+            1796191796.0885975,
+            1796191796.0909343,
+            1796191796.090965,
+            1796191843.171849,
+            1796191843.1740823,
+            1796191843.1741107,
+            1796191870.2523367,
+            1796191870.254677,
+            1796191870.2547052,
+            1796294347.8378923,
+            1796294347.840443,
+            1796294347.8404872,
+            1796294372.165313,
+            1796294372.1676364,
+            1796294372.1676695,
+            1796325990.734545,
+            1796325990.7361457,
+            1796325990.7361882,
+            1796326016.536751,
+            1796326016.538394,
+            1796326016.5384288,
+            1796327287.6329343,
+            1796327287.7048638,
+            1796327287.7049105,
+            1796327322.996318,
+            1796327322.9985945,
+            1796327322.998628,
+            1796327368.7975152,
+            1796327368.799771,
+            1796327368.7997992,
+            1796327402.4065022,
+            1796327402.408789,
+            1796327402.4088159],
+ 'target': 'https://careers.cern/jobs/cern-openlab-summer-student-programme-2027/'}
 _HOSTED_LINEAGE = {'additional_start_observations': [1795077957.7913802,
                                    1795077958.6784432,
                                    1795077974.3256795,
@@ -123,34 +304,214 @@ _HOSTED_LINEAGE = {'additional_start_observations': [1795077957.7913802,
                                    1795084415.0368688,
                                    1795084433.0221925,
                                    1795084433.0247345,
-                                   1795084433.024764],
- 'artifact_id': 14520490077,
- 'artifact_sha256': 'sha256:e1e6d518ccbbfad64c281415d5ecc210b062dca32d07a7597f6a7fe48ec2394c',
- 'head_sha': '3f830aa4577897d602b06c178cccbc2f888401d5',
- 'id': 44506400577,
- 'state_sha256': '847fb064f79259be4f9bf81c7b107e1937dcd0078f192ac5064a4f4940499865',
- 'transfer_sha256': '847fb064f79259be4f9bf81c7b107e1937dcd0078f192ac5064a4f4940499865',
- 'workflow_id': 423694485}
-_QA_BRANCH = 'qa/cern459-native'
-_QA_PATH = '.github/workflows/verify-cern-summer-studentships-459.yml'
+                                   1795084433.024764,
+                                   1795084933.31806,
+                                   1795084933.3207965,
+                                   1795084933.3208418,
+                                   1795084948.472825,
+                                   1795084948.4754822,
+                                   1795084948.4755185,
+                                   1795084995.6878695,
+                                   1795084995.6907477,
+                                   1795084995.6907809,
+                                   1795085010.712022,
+                                   1795085010.714879,
+                                   1795085010.7149117,
+                                   1795194978.093832,
+                                   1795194978.0952487,
+                                   1795194978.0952902,
+                                   1795194993.5382814,
+                                   1795194993.539932,
+                                   1795194993.539969,
+                                   1795195040.9520404,
+                                   1795195040.9534502,
+                                   1795195040.9534814,
+                                   1795195056.540024,
+                                   1795195056.541485,
+                                   1795195056.5415175,
+                                   1795278230.8959112,
+                                   1795278230.8979602,
+                                   1795278230.8980186,
+                                   1795278249.941349,
+                                   1795278249.94347,
+                                   1795278249.9435043,
+                                   1795278296.7219377,
+                                   1795278296.7239642,
+                                   1795278296.724014,
+                                   1795278315.7118707,
+                                   1795278315.713804,
+                                   1795278315.713831,
+                                   1795365502.2763972,
+                                   1795365502.2785974,
+                                   1795365502.2786467,
+                                   1795365518.977113,
+                                   1795365518.9794958,
+                                   1795365518.9795349,
+                                   1795365566.1821556,
+                                   1795365566.1845212,
+                                   1795365566.1845553,
+                                   1795365583.0142474,
+                                   1795365583.0165093,
+                                   1795365583.0165427,
+                                   1795465976.3406522,
+                                   1795465976.3426802,
+                                   1795465976.342735,
+                                   1795465996.7343218,
+                                   1795465996.7363641,
+                                   1795465996.7363994,
+                                   1795466043.745044,
+                                   1795466043.7469823,
+                                   1795466043.7470117,
+                                   1795466063.741948,
+                                   1795466063.7440407,
+                                   1795466063.7440681,
+                                   1795549347.4352608,
+                                   1795549347.4375339,
+                                   1795549347.4376023,
+                                   1795549367.5404866,
+                                   1795549367.5511174,
+                                   1795549367.5511556,
+                                   1795549414.5353727,
+                                   1795549414.5374527,
+                                   1795549414.537484,
+                                   1795549434.3926146,
+                                   1795549434.3946183,
+                                   1795549434.3946462,
+                                   1795632683.2729528,
+                                   1795632683.2748818,
+                                   1795632683.2749233,
+                                   1795632703.3557944,
+                                   1795632703.3573494,
+                                   1795632703.3573818,
+                                   1795632750.4572968,
+                                   1795632750.4589946,
+                                   1795632750.4590237,
+                                   1795632770.4258988,
+                                   1795632770.427455,
+                                   1795632770.4274824,
+                                   1795718331.126359,
+                                   1795718331.1294334,
+                                   1795718331.1294835,
+                                   1795718351.2030945,
+                                   1795718351.2061765,
+                                   1795718351.2062128,
+                                   1795718397.8426993,
+                                   1795718397.8455303,
+                                   1795718397.8455586,
+                                   1795718418.1466472,
+                                   1795718418.1497436,
+                                   1795718418.1497724,
+                                   1795804068.8322675,
+                                   1795804068.8353317,
+                                   1795804068.835376,
+                                   1795804089.441575,
+                                   1795804089.4444442,
+                                   1795804089.4444888,
+                                   1795804136.4645803,
+                                   1795804136.46765,
+                                   1795804136.4676805,
+                                   1795804157.0027726,
+                                   1795804157.0057514,
+                                   1795804157.0057805,
+                                   1795885929.4914804,
+                                   1795885929.4945283,
+                                   1795885929.494571,
+                                   1795885950.8065205,
+                                   1795885950.8097506,
+                                   1795885950.8097832,
+                                   1795885998.07482,
+                                   1795885998.0776334,
+                                   1795885998.0776637,
+                                   1795886019.473253,
+                                   1795886019.4760478,
+                                   1795886019.476078,
+                                   1795972243.9719725,
+                                   1795972243.97435,
+                                   1795972243.974391,
+                                   1795972264.2768555,
+                                   1795972264.279082,
+                                   1795972264.2791147,
+                                   1795972311.2567866,
+                                   1795972311.2589474,
+                                   1795972311.258975,
+                                   1795972331.5351596,
+                                   1795972331.5373223,
+                                   1795972331.5373502,
+                                   1796074866.663808,
+                                   1796074866.6668053,
+                                   1796074866.6668575,
+                                   1796074892.3262904,
+                                   1796074892.329102,
+                                   1796074892.3291402,
+                                   1796074939.321388,
+                                   1796074939.3240857,
+                                   1796074939.3241198,
+                                   1796074964.766827,
+                                   1796074964.769504,
+                                   1796074964.7695374,
+                                   1796191768.6869552,
+                                   1796191768.6894224,
+                                   1796191768.6894636,
+                                   1796191796.0885975,
+                                   1796191796.0909343,
+                                   1796191796.090965,
+                                   1796191843.171849,
+                                   1796191843.1740823,
+                                   1796191843.1741107,
+                                   1796191870.2523367,
+                                   1796191870.254677,
+                                   1796191870.2547052,
+                                   1796294347.8378923,
+                                   1796294347.840443,
+                                   1796294347.8404872,
+                                   1796294372.165313,
+                                   1796294372.1676364,
+                                   1796294372.1676695,
+                                   1796325990.734545,
+                                   1796325990.7361457,
+                                   1796325990.7361882,
+                                   1796326016.536751,
+                                   1796326016.538394,
+                                   1796326016.5384288,
+                                   1796327287.6329343,
+                                   1796327287.7048638,
+                                   1796327287.7049105,
+                                   1796327322.996318,
+                                   1796327322.9985945,
+                                   1796327322.998628,
+                                   1796327368.7975152,
+                                   1796327368.799771,
+                                   1796327368.7997992,
+                                   1796327402.4065022,
+                                   1796327402.408789,
+                                   1796327402.4088159],
+ 'artifact_id': 15767631305,
+ 'artifact_sha256': 'sha256:ff86e230445ef9115934113a952a943b2231096c3de1b694f434687dc7493f30',
+ 'head_sha': '233b5a25048566d50e8d80ce52c487b7f0129f68',
+ 'id': 47188589169,
+ 'state_sha256': '53456eb49612d39d79b6096e9ed248449ddd2f35f47ecd1ad0ec08fd04f1e1f9',
+ 'transfer_sha256': '53456eb49612d39d79b6096e9ed248449ddd2f35f47ecd1ad0ec08fd04f1e1f9',
+ 'workflow_id': 440060807}
+_QA_BRANCH = 'qa/cern552-native'
+_QA_PATH = '.github/workflows/verify-cern-summer-studentships-552.yml'
 _RESEARCH_SEED = {'blocked': False,
- 'completed': 1795079100.4813845,
- 'completed_logical_id': 'd81414f6bd324339854c4280da2a24c0',
- 'completed_physical_id': '673353bf88214af98d19c76b4a39587b',
+ 'completed': 1796326017.5286195,
+ 'completed_logical_id': '0f0170d2e31b485eb36d63534b9201aa',
+ 'completed_physical_id': '0188e3c28f554490a139fae122a93565',
  'family': 'youthopps-cern-careers-publisher-v1',
  'in_flight': False,
  'interval': 12.2,
- 'inventory_completed': 1795077976.2277768,
+ 'inventory_completed': 1796326017.5286195,
  'legacy_policy_history_unknown': True,
  'legacy_rate_history_unknown': True,
- 'logical_id': 'd81414f6bd324339854c4280da2a24c0',
- 'not_before': 1795079112.6813846,
- 'observed_at': 1795079100.4813845,
+ 'logical_id': '0f0170d2e31b485eb36d63534b9201aa',
+ 'not_before': 1796326029.7286196,
+ 'observed_at': 1796326017.5286195,
  'outcome': 'response_assessed',
  'page_interval': 30,
- 'physical_id': '673353bf88214af98d19c76b4a39587b',
+ 'physical_id': '0188e3c28f554490a139fae122a93565',
  'physical_pending': False,
- 'physical_started': 1795079097.7524688,
+ 'physical_started': 1796326016.536751,
  'policy': {'body_sha256': '7168a82a1778b64d277695b5dec8dfb2fbc13e659dd1d942cd735918dd44d7ad',
             'legacy_allowed': True,
             'new_allowed': True,
@@ -170,10 +531,191 @@ _RESEARCH_SEED = {'blocked': False,
             1795079078.4454632,
             1795079080.6437695,
             1795079097.7524688,
-            1795079099.880264],
- 'target': 'https://careers.cern/jobs/cern-openlab-summer-student-programme-2026/'}
-_RESEARCH_STATE_SHA = '6fcbe851000723e2fec81a97d6c5aaaf6a79e681fbdf5539f49a298deb0855fc'
+            1795079099.880264,
+            1795084350.1884792,
+            1795084350.1912763,
+            1795084350.1913178,
+            1795084367.9887776,
+            1795084367.9911637,
+            1795084367.991199,
+            1795084415.0344267,
+            1795084415.0368388,
+            1795084415.0368688,
+            1795084433.0221925,
+            1795084433.0247345,
+            1795084433.024764,
+            1795084933.31806,
+            1795084933.3207965,
+            1795084933.3208418,
+            1795084948.472825,
+            1795084948.4754822,
+            1795084948.4755185,
+            1795084995.6878695,
+            1795084995.6907477,
+            1795084995.6907809,
+            1795085010.712022,
+            1795085010.714879,
+            1795085010.7149117,
+            1795194978.093832,
+            1795194978.0952487,
+            1795194978.0952902,
+            1795194993.5382814,
+            1795194993.539932,
+            1795194993.539969,
+            1795195040.9520404,
+            1795195040.9534502,
+            1795195040.9534814,
+            1795195056.540024,
+            1795195056.541485,
+            1795195056.5415175,
+            1795278230.8959112,
+            1795278230.8979602,
+            1795278230.8980186,
+            1795278249.941349,
+            1795278249.94347,
+            1795278249.9435043,
+            1795278296.7219377,
+            1795278296.7239642,
+            1795278296.724014,
+            1795278315.7118707,
+            1795278315.713804,
+            1795278315.713831,
+            1795365502.2763972,
+            1795365502.2785974,
+            1795365502.2786467,
+            1795365518.977113,
+            1795365518.9794958,
+            1795365518.9795349,
+            1795365566.1821556,
+            1795365566.1845212,
+            1795365566.1845553,
+            1795365583.0142474,
+            1795365583.0165093,
+            1795365583.0165427,
+            1795465976.3406522,
+            1795465976.3426802,
+            1795465976.342735,
+            1795465996.7343218,
+            1795465996.7363641,
+            1795465996.7363994,
+            1795466043.745044,
+            1795466043.7469823,
+            1795466043.7470117,
+            1795466063.741948,
+            1795466063.7440407,
+            1795466063.7440681,
+            1795549347.4352608,
+            1795549347.4375339,
+            1795549347.4376023,
+            1795549367.5404866,
+            1795549367.5511174,
+            1795549367.5511556,
+            1795549414.5353727,
+            1795549414.5374527,
+            1795549414.537484,
+            1795549434.3926146,
+            1795549434.3946183,
+            1795549434.3946462,
+            1795632683.2729528,
+            1795632683.2748818,
+            1795632683.2749233,
+            1795632703.3557944,
+            1795632703.3573494,
+            1795632703.3573818,
+            1795632750.4572968,
+            1795632750.4589946,
+            1795632750.4590237,
+            1795632770.4258988,
+            1795632770.427455,
+            1795632770.4274824,
+            1795718331.126359,
+            1795718331.1294334,
+            1795718331.1294835,
+            1795718351.2030945,
+            1795718351.2061765,
+            1795718351.2062128,
+            1795718397.8426993,
+            1795718397.8455303,
+            1795718397.8455586,
+            1795718418.1466472,
+            1795718418.1497436,
+            1795718418.1497724,
+            1795804068.8322675,
+            1795804068.8353317,
+            1795804068.835376,
+            1795804089.441575,
+            1795804089.4444442,
+            1795804089.4444888,
+            1795804136.4645803,
+            1795804136.46765,
+            1795804136.4676805,
+            1795804157.0027726,
+            1795804157.0057514,
+            1795804157.0057805,
+            1795885929.4914804,
+            1795885929.4945283,
+            1795885929.494571,
+            1795885950.8065205,
+            1795885950.8097506,
+            1795885950.8097832,
+            1795885998.07482,
+            1795885998.0776334,
+            1795885998.0776637,
+            1795886019.473253,
+            1795886019.4760478,
+            1795886019.476078,
+            1795972243.9719725,
+            1795972243.97435,
+            1795972243.974391,
+            1795972264.2768555,
+            1795972264.279082,
+            1795972264.2791147,
+            1795972311.2567866,
+            1795972311.2589474,
+            1795972311.258975,
+            1795972331.5351596,
+            1795972331.5373223,
+            1795972331.5373502,
+            1796074866.663808,
+            1796074866.6668053,
+            1796074866.6668575,
+            1796074892.3262904,
+            1796074892.329102,
+            1796074892.3291402,
+            1796074939.321388,
+            1796074939.3240857,
+            1796074939.3241198,
+            1796074964.766827,
+            1796074964.769504,
+            1796074964.7695374,
+            1796191768.6869552,
+            1796191768.6894224,
+            1796191768.6894636,
+            1796191796.0885975,
+            1796191796.0909343,
+            1796191796.090965,
+            1796191843.171849,
+            1796191843.1740823,
+            1796191843.1741107,
+            1796191870.2523367,
+            1796191870.254677,
+            1796191870.2547052,
+            1796294347.8378923,
+            1796294347.840443,
+            1796294347.8404872,
+            1796294372.165313,
+            1796294372.1676364,
+            1796294372.1676695,
+            1796325990.734545,
+            1796325990.7361457,
+            1796325990.7361882,
+            1796326016.536751,
+            1796326016.538394,
+            1796326016.5384288],
+ 'target': 'https://careers.cern/programmes/summer-studentship/'}
+_RESEARCH_STATE_SHA = 'e9697686e3f2e734916e4f12193e30e9dc8ecf31fe245477b39a2bfba89b9240'
 _NATIVE_MAINTAINER_ID = 12278069
+_NATIVE_EXPIRES = '2026-12-03T21:00:00Z'
 _ACTIVE_AUTHORITY = None
 
 class Stop(Exception):
@@ -327,7 +869,8 @@ def validate(value):
         if v is not None and (not isinstance(v, str)
                               or not re.fullmatch('[0-9a-f]{32}', v)):
             raise Stop('Invalid transaction owner')
-    if value['target'] is not None and value['target'] not in URLS:
+    if (value['target'] is not None and value['target'] not in (ROBOTS, ENTRY)
+            and not any(official_detail_url(value['target'], key) for key in PROGRAMMES)):
         raise Stop('Unreviewed target')
     if value['outcome'] not in ('initial_reviewed_state', 'reserved',
                                 'response_assessed'):
@@ -851,7 +1394,7 @@ def framing(headers):
     return None
 
 
-def robot_policy(journal, body, status, headers):
+def robot_policy(journal, body, status, headers, *, targets=None):
     if 400 <= status < 500 and status != 429:
         return True, True, True
     if status != 200:
@@ -935,7 +1478,7 @@ def robot_policy(journal, body, status, headers):
                     pattern += '$'
                 patterns.append((pattern, len(prefix.replace('*', '')), name == 'allow'))
         token_allowed = True
-        for detail in URLS[1:]:
+        for detail in URLS[1:] if targets is None else targets:
             target = normalize_octets(urllib.parse.urlsplit(detail).path)
             matches = [(length, allow) for pattern, length, allow in patterns if re.search(pattern, target)]
             if matches:
@@ -1810,7 +2353,7 @@ def exact_predecessor(current):
 
 def approved_decision(value):
     return (isinstance(value, str) and re.fullmatch(
-        r'https://github\.com/YouthOpps/data-pipeline/issues/459#issuecomment-[1-9][0-9]*', value))
+        r'https://github\.com/YouthOpps/data-pipeline/issues/(?:459|552)#issuecomment-[1-9][0-9]*', value))
 
 
 def transfer_qa_state():
@@ -1867,9 +2410,24 @@ def transfer_qa_state():
     return validate(state)
 
 
-def restore_hosted_state(prior):
+def restore_hosted_state(prior, current):
     if prior is None:
-        return transfer_qa_state()
+        raise AdapterError('Established CERN source has no prior owner')
+    if prior['id'] == 47087912828:
+        if (prior['run_attempt'] != 1
+                or prior['head_sha'] != 'feaf7ed9e5294bf838f3d1604b53c5b101d2cbaa'):
+            raise AdapterError('Original CERN repair predecessor differs')
+        state = transfer_qa_state()
+        _, old_job = attempt_and_job(prior, 1, 'completed')
+        _, active_job = attempt_and_job(current, current['run_attempt'], 'in_progress')
+        result = workflow_api('/actions/runs/47188589169/attempts/1/jobs?per_page=2')
+        jobs = result.get('jobs')
+        if (result.get('total_count') != 1 or type(jobs) is not list or len(jobs) != 1
+                or jobs[0].get('id') != 144547408669
+                or not job_epoch(old_job['completed_at']) < job_epoch(jobs[0]['started_at'])
+                <= job_epoch(jobs[0]['completed_at']) <= job_epoch(active_job['started_at'])):
+            raise AdapterError('Reviewed native-to-normal chronology differs')
+        return state
     return owned_pacing_state(prior, f"{_ARTIFACT}-{prior['run_attempt']}")
 
 
@@ -1938,80 +2496,87 @@ def verify_current_collection():
 
 
 def verify_research_predecessor(seed):
-    """Authenticate the exact retired public research run and captured journal."""
-    expected_seed = '6fcbe851000723e2fec81a97d6c5aaaf6a79e681fbdf5539f49a298deb0855fc'
-    if digest(canonical(seed)) != expected_seed:
-        raise AdapterError('Native QA seed differs from the original hosted terminal')
-    api = 'https://api.github.com/repos/YouthOpps/ai-workspace'
-    workflow = 423612283
-    run_id = 44492847737
-
-    def read(path):
-        status, _, body = request_bytes(api + path, maximum=49152)
-        if status != 200:
-            raise AdapterError('Published research run identity is unavailable')
-        return json.loads(body)
-
-    first = read('/actions/workflows/423596095')
-    if (first.get('id') != 423596095 or first.get('state') != 'disabled_manually'
-            or first.get('path') != '.github/workflows/qa-cern-summer-studentship-first-contact.yml'):
-        raise AdapterError('Original CERN research publisher owner is not retired')
-    definition = read(f'/actions/workflows/{workflow}')
-    path = '.github/workflows/qa-cern-summer-studentship-details.yml'
-    research = read(f'/actions/runs/{run_id}/attempts/1')
-    inventory = read(f'/actions/workflows/{workflow}/runs?per_page=2')
-    expected = {
-        'id': run_id, 'path': path, 'workflow_id': workflow, 'run_attempt': 1,
-        'head_sha': 'cafc7978f3e7cc07f39f022cc985241fdb0f1786',
-        'head_branch': 'qa/cern-summer-studentship-details',
-        'event': 'push', 'status': 'completed', 'conclusion': 'success',
-    }
-    runs = inventory.get('workflow_runs')
-    if (definition.get('id') != workflow or definition.get('path') != path
+    """Retain the exact successful inventory research state and sole ownership."""
+    if digest(canonical(seed)) != _RESEARCH_STATE_SHA:
+        raise AdapterError('Research terminal state differs')
+    definition = workflow_definition()
+    if definition['id'] != 423703603 or definition['state'] != 'disabled_manually':
+        raise AdapterError('Normal CERN workflow must remain paused')
+    normal = inventory(definition['id'])
+    if len(normal) != 14:
+        raise AdapterError('Normal CERN chronology changed after research')
+    completed = []
+    for row in normal:
+        verify_run(row, definition['id'], row['id'], row['run_attempt'])
+        if row['status'] != 'completed':
+            raise AdapterError('Another normal CERN execution exists')
+        for attempt in range(1, row['run_attempt'] + 1):
+            run, job = attempt_and_job(row, attempt, 'completed')
+            completed.append((job_epoch(job['completed_at']), run))
+    if len({end for end, _ in completed}) != len(completed):
+        raise AdapterError('Ambiguous normal chronology')
+    prior = max(completed, key=lambda pair: pair[0])[1]
+    if (prior['id'], prior['run_attempt']) != (47087912828, 1):
+        raise AdapterError('A newer normal attempt owns CERN state')
+    workflow_id, run_id = 440041463, 47184703137
+    path = '.github/workflows/qa-cern552-inventory.yml'
+    branch = 'qa/cern552-inventory-research'
+    head = '10647c650570bed6d50da29e8ab5030058e2f6f9'
+    definition = workflow_api(f'/actions/workflows/{workflow_id}')
+    expected = {'id': run_id, 'workflow_id': workflow_id, 'path': path,
+                'head_branch': branch, 'head_sha': head, 'run_attempt': 1,
+                'event': 'push', 'status': 'completed', 'conclusion': 'success'}
+    run = workflow_api(f'/actions/runs/{run_id}/attempts/1')
+    runs = workflow_api(f'/actions/workflows/{workflow_id}/runs?per_page=2')
+    rows = runs.get('workflow_runs')
+    if (definition.get('id') != workflow_id or definition.get('path') != path
             or definition.get('state') != 'disabled_manually'
-            or inventory.get('total_count') != 1 or type(runs) is not list or len(runs) != 1
-            or any(research.get(k) != v or runs[0].get(k) != v for k, v in expected.items())
-            or any(research.get(k, {}).get('full_name') != 'YouthOpps/ai-workspace'
+            or runs.get('total_count') != 1 or type(rows) is not list or len(rows) != 1
+            or any(run.get(k) != v or rows[0].get(k) != v for k, v in expected.items())
+            or any(run.get(k, {}).get('full_name') != 'YouthOpps/data-pipeline'
                    for k in ('repository', 'head_repository'))):
-        raise AdapterError('Exact retired research owner differs')
-    jobs = read(f'/actions/runs/{run_id}/attempts/1/jobs?per_page=2')
-    job_rows = jobs.get('jobs')
-    expected_job = {'id': 135452567297, 'run_id': run_id, 'head_sha': expected['head_sha'],
-                    'name': 'First contact cern459details', 'status': 'completed', 'conclusion': 'success'}
-    if (jobs.get('total_count') != 1 or type(job_rows) is not list or len(job_rows) != 1
-            or any(job_rows[0].get(key) != value for key, value in expected_job.items())):
-        raise AdapterError('Exact retired CERN detail job differs')
-    rows = read(f'/actions/runs/{run_id}/artifacts?per_page=2')
-    artifacts = rows.get('artifacts')
-    if rows.get('total_count') != 1 or type(artifacts) is not list or len(artifacts) != 1:
-        raise AdapterError('Original hosted research artifact inventory differs')
-    artifact = artifacts[0]
-    expected_artifact = {
-        'id': 14514165911, 'name': 'detail-research-cern459details-44492847737-1',
-        'digest': 'sha256:e138d1f39e109ee134710ab974b6e396dedf75826cb0c90b908473d9083af80f',
-        'size_in_bytes': 416051, 'expired': False,
-    }
+        raise AdapterError('Exact retired CERN research owner differs')
+    result = workflow_api(f'/actions/runs/{run_id}/attempts/1/jobs?per_page=2')
+    jobs = result.get('jobs')
+    job_expected = {'id': 144533325115, 'name': 'research', 'run_id': run_id,
+                    'run_attempt': 1, 'head_sha': head, 'head_branch': branch,
+                    'status': 'completed', 'conclusion': 'success'}
+    if (result.get('total_count') != 1 or type(jobs) is not list or len(jobs) != 1
+            or any(jobs[0].get(k) != v for k, v in job_expected.items())
+            or max(end for end, _ in completed) >= job_epoch(jobs[0]['started_at'])):
+        raise AdapterError('Research job or original handoff chronology differs')
+    artifact = workflow_api('/actions/artifacts/15764013090')
+    expected_artifact = {'id': 15764013090, 'name': 'cern552-research-47184703137-1',
+        'digest': 'sha256:4323685c0bdc9d797ae0768668ae60e85cf7d403f942d6b403b549cf40ff030d',
+        'size_in_bytes': 536827, 'expired': False}
     if (any(artifact.get(k) != v for k, v in expected_artifact.items())
             or artifact.get('workflow_run', {}).get('id') != run_id
-            or artifact.get('workflow_run', {}).get('head_sha') != expected['head_sha']):
-        raise AdapterError('Original reviewed encrypted evidence artifact differs')
+            or artifact.get('workflow_run', {}).get('head_sha') != head):
+        raise AdapterError('Actual reviewed research ZIP provenance differs')
 
 
 def native_scope():
-    return digest(canonical({'state_sha256': _RESEARCH_STATE_SHA, 'urls': URLS}))
+    return digest(canonical({
+        'state_sha256': _RESEARCH_STATE_SHA, 'entry': (ROBOTS, ENTRY),
+        'details': 'exact validated SUMM and SUM-OPENLAB inventory cards',
+        'expires': _NATIVE_EXPIRES,
+    }))
 
 
 def verify_native_grant(current):
     """Find the sole unchanged maintainer approval for the exact actual run."""
     expected = (f"Approved CERN native head {current['head_sha']}",
-                f"CERN native scope {native_scope()}")
+                f"CERN native scope {native_scope()}",
+                f"CERN native expires {_NATIVE_EXPIRES}")
+    if datetime.now(timezone.utc) >= datetime.fromisoformat(_NATIVE_EXPIRES.replace('Z', '+00:00')):
+        raise AdapterError('Exact CERN native authority expired')
     run_created = current.get('created_at')
     utc_second = r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
     if not isinstance(run_created, str) or not re.fullmatch(utc_second, run_created):
         raise AdapterError('Unverifiable CERN native run creation time')
     grants = []
     for page in range(1, 6):
-        rows = workflow_api(f'/issues/459/comments?per_page=100&page={page}')
+        rows = workflow_api(f'/issues/552/comments?per_page=100&page={page}')
         if type(rows) is not list:
             raise AdapterError('Native approval comment inventory is incomplete')
         for comment in rows:
@@ -2025,8 +2590,8 @@ def verify_native_grant(current):
             created = comment.get('created_at')
             url = comment.get('html_url')
             if (type(key) is not int or key <= 0 or not approved_decision(url)
-                    or url != f'https://github.com/YouthOpps/data-pipeline/issues/459#issuecomment-{key}'
-                    or comment.get('issue_url') != _PIPELINE + '/issues/459'
+                    or url != f'https://github.com/YouthOpps/data-pipeline/issues/552#issuecomment-{key}'
+                    or comment.get('issue_url') != _PIPELINE + '/issues/552'
                     or not isinstance(created, str) or not re.fullmatch(utc_second, created)
                     or created >= run_created or created != comment.get('updated_at')
                     or any(lines.count(line) != 1 for line in expected)):
@@ -2111,10 +2676,7 @@ def qa_workflow_binding(*, admission=True):
         raise AdapterError('Expected one current verified native QA job')
     if source_at_revision(head) != source_sha():
         raise AdapterError('Running QA source differs from immutable GitHub source')
-    if admission:
-        if workflow_definition(allow_missing=True) is not None:
-            raise AdapterError('Production workflow already owns publisher allowance')
-        verify_research_predecessor(_RESEARCH_SEED)
+    verify_research_predecessor(_RESEARCH_SEED)
     decision = verify_native_grant(current)
     return {'id': run_id, 'run_attempt': 1, 'head_sha': head,
             'workflow_id': workflow_id, 'decision': decision}
@@ -2271,7 +2833,7 @@ def publish_files(snapshot, files):
 def hosted_authority():
     current = authenticated_hosted_run()
     owner = exact_predecessor(current)
-    retained = restore_hosted_state(owner)
+    retained = restore_hosted_state(owner, current)
     if retained['blocked'] or retained['in_flight'] or retained['physical_pending']:
         raise AdapterError('Newest owned publisher state is unresolved')
     stamp = now()
@@ -2336,7 +2898,7 @@ def remove_expired_records(records, checked_at):
 
 def extract_records(document, details, checked):
     candidates = parse_inventory(document)
-    if {candidate.url for candidate in candidates} != set(DETAILS) or set(details) != set(DETAILS):
+    if {candidate.url for candidate in candidates} != set(details):
         raise ValueError('The links differ from the reviewed CERN detail frontier')
     records = [parse_detail(details[candidate.url], candidate, checked) for candidate in candidates]
     validate_records(records)
@@ -2356,9 +2918,57 @@ def verify_before_request(state):
         current = authenticated_hosted_run()
         if current != authority['current'] or exact_predecessor(current) != authority['owner']:
             raise AdapterError('Initial hosted ownership changed before access')
+        if authority['owner']['id'] == 47087912828:
+            restore_hosted_state(authority['owner'], current)
     if now() < max(state['not_before'], state['rate_limit_until']):
         raise AdapterError('Publisher time regressed during workflow verification')
 
+
+
+def admit_details(journal, robots_body, candidates):
+    """Bind the two current official calls to their actual cached REP response."""
+    global DETAILS, URLS, GATE_FAILED
+    try:
+        if DETAILS or URLS != (ROBOTS, ENTRY) or len(AUDIT['requests']) != 2:
+            raise AdapterError('Detail frontier was already admitted or order differs')
+        # parse_inventory has checked native identity, conflicting duplicates,
+        # canonical official URLs and matching cycles before any detail access.
+        by_programme = {item.programme: item.url for item in candidates}
+        if len(candidates) != len(PROGRAMMES) or by_programme.keys() != PROGRAMMES.keys():
+            raise AdapterError('Incomplete CERN programme frontier')
+        details = tuple(by_programme[key] for key in PROGRAMMES)
+        receipt = AUDIT['requests'][0]
+        state = journal.read()
+        policy = state['policy']
+        if (receipt['url'] != ROBOTS or receipt.get('phase') != 'settled'
+                or not receipt.get('closed') or not receipt.get('body_complete')
+                or not receipt.get('headers_complete') or policy is None
+                or policy['body_sha256'] != digest(robots_body)
+                or policy['status'] != receipt.get('status')):
+            raise AdapterError('Current physical robots provenance differs')
+        state.update(logical_id=uuid.uuid4().hex, in_flight=True, outcome='reserved')
+        journal.save(state)
+        headers = Message()
+        for key, value in receipt['headers']:
+            headers[key] = value
+        new, legacy, unavailable = robot_policy(
+            journal, robots_body, receipt['status'], headers,
+            targets=(ENTRY, *details))
+        state = journal.read()
+        state['policy'] = dict(policy, new_allowed=new,
+                               legacy_allowed=legacy, unavailable=unavailable)
+        state.update(completed_logical_id=state['logical_id'],
+                     in_flight=False, outcome='response_assessed')
+        if not new or not legacy:
+            state['blocked'] = True
+        journal.save(state)
+        if state['blocked']:
+            raise Stop('Current REP refuses an admitted detail target')
+        DETAILS = details
+        URLS = (ROBOTS, ENTRY, *details)
+    except BaseException:
+        GATE_FAILED = True
+        raise
 
 
 def collect(*, publishing=False):
@@ -2386,11 +2996,10 @@ def collect(*, publishing=False):
         start['not_before'] = max(start['not_before'], stamp + 60)
         journal.save(cutoff_state(start))
         try:
-            request(journal, ROBOTS)
+            robots_body = request(journal, ROBOTS)
             document = request(journal, ENTRY)
             candidates = parse_inventory(document)
-            if {candidate.url for candidate in candidates} != set(DETAILS):
-                raise AdapterError('CERN detail links changed; review the current frontier')
+            admit_details(journal, robots_body, candidates)
             details = {url: request(journal, url) for url in DETAILS}
             records = extract_records(document, details, datetime.now(timezone.utc))
         except Exception as exc:
