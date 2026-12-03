@@ -1,0 +1,19 @@
+{
+  "enabled": true,
+  "issue": 552,
+  "branch": "qa/cern552-inventory-research",
+  "workflow": ".github/workflows/qa-cern552-inventory.yml",
+  "expires": "2026-12-04T00:00:00Z",
+  "source_sha256": "620c202d49cbe1d18eb9098efe4376130081c7c06700f38d9015e198b23b57ff",
+  "certificate_sha256": "f8e472f258cd82a814f44577f313ac15a2112c5be0eb3435b21e6da68b28cb42",
+  "normal_workflow_id": 423703603,
+  "normal_runs": 14,
+  "prior_run": 47087912828,
+  "prior_head": "feaf7ed9e5294bf838f3d1604b53c5b101d2cbaa",
+  "prior_artifact": 15709623750,
+  "prior_zip_sha256": "5c1faaad810ab82260ef837c70e53d69d207c891b934755d4ba72cf50c743e7f",
+  "targets": [
+    "https://careers.cern/robots.txt",
+    "https://careers.cern/programmes/summer-studentship/"
+  ]
+}

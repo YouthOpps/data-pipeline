@@ -1,0 +1,34 @@
+name: CERN 552 bounded inventory research
+on:
+  push:
+    branches: [qa/cern552-inventory-research]
+permissions:
+  contents: read
+  actions: read
+  issues: read
+concurrency:
+  group: youthopps-cern-careers-publisher-v1
+  cancel-in-progress: false
+jobs:
+  research:
+    if: github.repository == 'YouthOpps/data-pipeline' && github.event.created == true && github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Observe only the reviewed robots and programme inventory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B qa/cern552/research.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: cern552-research-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cern552-evidence/
+          if-no-files-found: error
+          retention-days: 7
