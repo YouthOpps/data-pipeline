@@ -355,6 +355,7 @@ _RESEARCH_SEED = {'blocked': False,
  'target': 'https://careers.cern/programmes/summer-studentship/'}
 _RESEARCH_STATE_SHA = 'e9697686e3f2e734916e4f12193e30e9dc8ecf31fe245477b39a2bfba89b9240'
 _NATIVE_MAINTAINER_ID = 12278069
+_NATIVE_EXPIRES = '2026-12-03T21:00:00Z'
 _ACTIVE_AUTHORITY = None
 
 class Stop(Exception):
@@ -2183,13 +2184,17 @@ def native_scope():
     return digest(canonical({
         'state_sha256': _RESEARCH_STATE_SHA, 'entry': (ROBOTS, ENTRY),
         'details': 'exact validated SUMM and SUM-OPENLAB inventory cards',
+        'expires': _NATIVE_EXPIRES,
     }))
 
 
 def verify_native_grant(current):
     """Find the sole unchanged maintainer approval for the exact actual run."""
     expected = (f"Approved CERN native head {current['head_sha']}",
-                f"CERN native scope {native_scope()}")
+                f"CERN native scope {native_scope()}",
+                f"CERN native expires {_NATIVE_EXPIRES}")
+    if datetime.now(timezone.utc) >= datetime.fromisoformat(_NATIVE_EXPIRES.replace('Z', '+00:00')):
+        raise AdapterError('Exact CERN native authority expired')
     run_created = current.get('created_at')
     utc_second = r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
     if not isinstance(run_created, str) or not re.fullmatch(utc_second, run_created):
