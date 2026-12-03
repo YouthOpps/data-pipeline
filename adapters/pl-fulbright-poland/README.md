@@ -490,3 +490,26 @@ its own authenticated terminal state before closing collection authority. The
 coordinator must independently assess that state and hand back its full MAX
 before resuming production; older pre-QA state is never a substitute. Readiness
 approval does not claim the hosted native test has passed.
+
+
+The first hosted native attempt 47062496267 failed at the observer's unlisted
+`/topminds/` HTTP301 target. Full independent capture review proved 17 real closed
+responses and 103 byte-equal writes, followed by one observer assertion before
+the underlying redirect opener. The original pending journal and full failed RAM
+are preserved. The narrowly reviewed recovery authenticates that exact failed
+owner, producer, observer, jobs and capture artifact before settling only the
+identified unopened reservation. It retains the full RAM union and adds actual
+job completion plus 120 seconds. Existing local pending and holds remain fatal.
+The old failed run is not a complete native acceptance.
+
+A new one-use `qa/poland542-native-redirect` observer accepts only fully captured,
+closed redirect edges allowed by the original source and preflights unproved
+scope before original reservation. It must complete the unchanged original test
+and actual consumer checks before terminal-state handback and production resume.
+
+Family inventory now authenticates every exact prior attempt of each bounded
+run, including reruns of the current run. Receipt recovery follows the immediate
+global chronological predecessor and rejects ties at every visited level.
+Missing same-run artifacts cannot be replaced with an older run's state. Offline
+full-scan/ZIP/new-journal tests cover multiple same-run receipts, a current rerun,
+missing middle artifacts, wrong attempt identity and underlying completion ties.

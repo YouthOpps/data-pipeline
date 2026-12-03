@@ -3653,13 +3653,13 @@ def native_workflow_paused():
         raise AdapterError("Native production workflow is not paused", "access")
 
 
-_QA_REF = "refs/heads/qa/poland542-native"
-_QA_WORKFLOW = ".github/workflows/qa-poland542-native.yml"
+_QA_REF = "refs/heads/qa/poland542-native-redirect"
+_QA_WORKFLOW = ".github/workflows/qa-poland542-native-redirect.yml"
 _QA_OBSERVER = ".github/qa/poland542-native.py"
 _QA_AUTHORITY = {
-    "evidence": "https://github.com/YouthOpps/data-pipeline/issues/542#issuecomment-7371603649",
-    "observer_sha256": "324301d98d52bb6a8a57b9a4e5021de6e9b88d1bf56e6611fa994a9f91c22539",
-    "workflow_blob": "21d13ec1d30b22fb08a5715b37c7cdc9722db890",
+    "evidence": "https://github.com/YouthOpps/data-pipeline/issues/542#issuecomment-7372205334",
+    "observer_sha256": "e00a46aceefdef24239dede55013a58af46e51f2a88d0e5d7cc41cadb9d35748",
+    "workflow_blob": "5e25e8ac793959eeffbd03151420d28de4356f3e",
     "expires_at": 1796299200,
 }
 _QA_ADMITTED = None
@@ -3746,7 +3746,7 @@ def native_qa_admission():
         raise AdapterError("Native actual attempt changed", "access")
     inventory = workflow_api(
         f"/actions/workflows/{exact['workflow_id']}/runs"
-        "?branch=qa/poland542-native&per_page=100"
+        "?branch=qa/poland542-native-redirect&per_page=100"
     )
     attempts = inventory.get("workflow_runs")
     if (
@@ -4996,6 +4996,26 @@ def local_workflow_definition():
 
 
 
+def completed_attempts(run, source, workflow, include_latest):
+    """Authenticate every attempt so a rerun receipt cannot skip its owner."""
+    identity, latest_attempt = run["id"], run["run_attempt"]
+    if type(latest_attempt) is not int or not 1 <= latest_attempt <= 100:
+        raise AdapterError("Family attempt history exceeds bound", "access")
+    candidates = []
+    stop = latest_attempt + 1 if include_latest else latest_attempt
+    for attempt in range(1, stop):
+        exact = run if attempt == latest_attempt else workflow_api(
+            f"/actions/runs/{identity}/attempts/{attempt}")
+        completed = completed_identity(
+            exact, (identity, attempt, source), (run["head_sha"], workflow))
+        _SCANNED_HISTORY[(identity, attempt)] = (run["head_sha"], workflow)
+        if identity in (46102871211, 46930189128) and attempt == 1:
+            verify_reviewed_preaccess_failure(exact)
+        elif completed is not None:
+            candidates.append(completed)
+    return candidates
+
+
 def scan_family_history():
     """Read complete producer history and rank exact job completion."""
     global _SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS
@@ -5035,7 +5055,7 @@ def scan_family_history():
                     row_id, row_attempt = row.get("id"), row.get("run_attempt")
                     if (type(row_id) is not int or row_id <= 0
                             or row_id in identities
-                            or type(row_attempt) is not int or row_attempt <= 0
+                            or type(row_attempt) is not int or not 1 <= row_attempt <= 100
                             or family_source(row) != expected_source
                             or row.get("workflow_id") != workflow
                             or row.get("repository", {}).get("full_name")
@@ -5062,7 +5082,7 @@ def scan_family_history():
                     or identity <= 0
                     or identity in seen
                     or type(attempt) is not int
-                    or attempt <= 0
+                    or not 1 <= attempt <= 100
                     or family_source(run) != expected_source
                     or run.get("workflow_id") != workflow
                     or run.get("repository", {}).get("full_name")
@@ -5093,17 +5113,8 @@ def scan_family_history():
                             "Current family attempt changed", "access"
                         )
                     current_seen = True
-                    if attempt > 1:
-                        prior = workflow_api(
-                            f"/actions/runs/{identity}/attempts/{attempt - 1}"
-                        )
-                        candidates.append(
-                            completed_identity(
-                                prior,
-                                (identity, attempt - 1, expected_source),
-                                (run["head_sha"], workflow),
-                            )
-                        )
+                    candidates.extend(completed_attempts(
+                        run, expected_source, workflow, include_latest=False))
                     continue
                 _SCANNED_HISTORY[(identity, attempt)] = (
                     run.get("head_sha"),
@@ -5119,27 +5130,15 @@ def scan_family_history():
                     "requested",
                     "pending",
                 ):
-                    if attempt > 1:
-                        prior = workflow_api(
-                            f"/actions/runs/{identity}/attempts/{attempt - 1}"
-                        )
-                        candidates.append(
-                            completed_identity(
-                                prior,
-                                (identity, attempt - 1, expected_source),
-                                (run["head_sha"], workflow),
-                            )
-                        )
+                    candidates.extend(completed_attempts(
+                        run, expected_source, workflow, include_latest=False))
                     continue
                 if run.get("status") != "completed":
                     raise AdapterError(
                         "Another family publisher is active", "access"
                     )
-                completed = completed_identity(run)
-                if identity in (46102871211, 46930189128):
-                    verify_reviewed_preaccess_failure(run)
-                else:
-                    candidates.append(completed)
+                candidates.extend(completed_attempts(
+                    run, expected_source, workflow, include_latest=True))
             if count >= total:
                 if count != total:
                     raise AdapterError(
@@ -5822,6 +5821,284 @@ def restore_owned_artifact(identity):
     return download_inert_artifact(identity, item["id"], item["digest"])
 
 
+# Exact independently decrypted failed-native RAM, including the unissued
+# reservation. Never replace this snapshot with an older publisher budget.
+_REVIEWED_FAILED_NATIVE_RAM = {'blocked': False,
+ 'completed': 1796285203.2211792,
+ 'family': 'youthopps-pl-fulbright-poland-publisher-v1',
+ 'in_flight': True,
+ 'interval': 12.2,
+ 'inventory_completed': 1796285010.6069434,
+ 'legacy_429_history': 'unknown',
+ 'legacy_access_history_unknown': True,
+ 'legacy_access_observations': [{'access_scope': 'antecedent_unlogged_unknown_not_a_proven_content_hold',
+                                 'head_sha': 'f77eed642c4544bbeed009440c406064a4f5c6ad',
+                                 'log_sha256': '6516eabc845db06bf538d3f279a0b11002007f9d7c6f01b049523920d90c3571',
+                                 'run_attempt': 1,
+                                 'run_id': 38763419096,
+                                 'source': 'pl-fulbright-poland',
+                                 'stage': 'publish'}],
+ 'legacy_hold_history': 'unlogged_fields_unknown',
+ 'observed_429_since_transition': 0,
+ 'observed_at': 1796285203.2214072,
+ 'page_gap': 30,
+ 'rate_limit_until': 0,
+ 'research_provenance': {'complete_legacy_attempts': 28,
+                         'completion_upper_bounds': [{'jobs_sha256': '4740a6000a6c788d5771d530a4c599fde53284c958ad7a3b3151023bb3c29894',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38825421994,
+                                                      'time': 1792108055.0},
+                                                     {'jobs_sha256': '9cacdf54fd7f99c87fb5746629a74c1a0b79f390c044124a8d6c60aa70f2057a',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38763419096,
+                                                      'time': 1792079648.0},
+                                                     {'jobs_sha256': '1196264ed6167144329a16df248a85b86aa03728239f8370d284e9f76f9c4692',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38721259467,
+                                                      'time': 1792060927.0},
+                                                     {'jobs_sha256': 'af73f6b5f23b6b7779bd6573ef9dfa2678c4f3cc55ad7f087cd1568a93f35b0c',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38720083607,
+                                                      'time': 1792060134.0},
+                                                     {'jobs_sha256': 'b94db75da7ca52945a8d02f07dfacd94ada63ef6e31ecbcfc693a97d61df01cb',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38685495484,
+                                                      'time': 1792049481.0},
+                                                     {'jobs_sha256': 'bcdc8a2dff8e05247c9bc49aa54a9bf74493250231be48cac5f14dd71afbf0d7',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38684236155,
+                                                      'time': 1792047508.0},
+                                                     {'jobs_sha256': '3a289b818e4f3bf315b5385b51e30af84b440e14e9c1f4a59824a042078a55d9',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38644094315,
+                                                      'time': 1792015447.0},
+                                                     {'jobs_sha256': 'c72703089114aa88e17e9a30c9617be3e9c336ca22214fff978bb4e974ceb14f',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38608073731,
+                                                      'time': 1791999692.0},
+                                                     {'jobs_sha256': 'a0a05c66cb1a2726200a2c744ecfa973953eeb898b300c1ca39cd9d04d853b16',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38563380367,
+                                                      'time': 1791980780.0},
+                                                     {'jobs_sha256': '4e0562e71587d398971ff009743bf913c454d6290b1958e91b84e856fccca265',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38534815209,
+                                                      'time': 1791968248.0},
+                                                     {'jobs_sha256': '362297aafe9b4bd60caf347a138cfbe126bb9e4daf6ac02180ef9277e42dcf10',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38516460936,
+                                                      'time': 1791955608.0},
+                                                     {'jobs_sha256': 'bd45d5fc1c1e124b571ff5a3c17e6220ed4a260feaeeff36ff6333807aa4cad7',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38482292637,
+                                                      'time': 1791933167.0},
+                                                     {'jobs_sha256': 'f5b9321cf6c1db4d6cbbd05bc1b042436cb76ab55cdf7cb48ab6308edc6779ce',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38414598116,
+                                                      'time': 1791902359.0},
+                                                     {'jobs_sha256': '5cab1031afa02212961c8b9e2e228f5eab56bfa066ee9d90e64cb6974dafe279',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38329858046,
+                                                      'time': 1791853449.0},
+                                                     {'jobs_sha256': 'b1aee9249dbec5988f1947b4e07640ba8380874a32755ac949960fd94b4a9bb7',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38275155904,
+                                                      'time': 1791821375.0},
+                                                     {'jobs_sha256': 'e853752a54a8e104d259bb64da9368545a5510253f20eb76ab81d2e2ce83aa2d',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38212988856,
+                                                      'time': 1791786916.0},
+                                                     {'jobs_sha256': '75c9c36c3f747c6b200ccd4f86bc1739cac60b90e52195fe890d780f04da54d3',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38180538545,
+                                                      'time': 1791757949.0},
+                                                     {'jobs_sha256': '8e67abe29d0fdbc85e53fe5ccd3c8660271387f016ce856927f3ccdac61ccf7d',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38143532468,
+                                                      'time': 1791725687.0},
+                                                     {'jobs_sha256': '567db425a80c7ba59207780a566b5532e70517b75abff3003c1ec5d16256795b',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38118099239,
+                                                      'time': 1791700225.0},
+                                                     {'jobs_sha256': '8efaa6b04283d37e1725ddda9092de3006919f27c9be290f3ab527a3e8aa4e0e',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38089704891,
+                                                      'time': 1791669969.0},
+                                                     {'jobs_sha256': 'fca0859b1567662298ded1fa7381ed20bc73090e59b830b1e24f892b4a3acb90',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38071840307,
+                                                      'time': 1791655668.0},
+                                                     {'jobs_sha256': '565341e8a6ff61d05a2c42899050f5a5f0de936906757b6ef2dbb488c7c7b5f7',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38054248675,
+                                                      'time': 1791637551.0},
+                                                     {'jobs_sha256': '707f5964ccfe740982611831913aa565522f2448f44450e946d3eb86dd9239a7',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38030743591,
+                                                      'time': 1791613561.0},
+                                                     {'jobs_sha256': '81723cd8be6a2f3ba4076799619e46891be25f5875f76b210cc0cac87a684e12',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38001660202,
+                                                      'time': 1791586584.0},
+                                                     {'jobs_sha256': '34e17efff1f9b4aaa5449accb82b3cf225647a738fc0d282a236406dcc3322a2',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 37973829042,
+                                                      'time': 1791570813.0},
+                                                     {'jobs_sha256': '321f93e4f2d8211fceb9cefbeedfc3ac977fa911ae79bfbb46cd69bde5b0d04f',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 37894981123,
+                                                      'time': 1791528322.0},
+                                                     {'jobs_sha256': 'af308dab17be1e5dda3dc8e37253ac8fa4b6bf06d13cb3df71195d7afb650cc2',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 37846330041,
+                                                      'time': 1791494838.0},
+                                                     {'jobs_sha256': 'a77107dba1fe82f6f73d174ee3dd59110971f1f01ec725937d3ea32286d1aff4',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 37846319809,
+                                                      'time': 1791494697.0}],
+                         'initial_in_flight_false': 'Conditional proposed '
+                                                    'first-generation value only after '
+                                                    'exact no-owned chain + actual '
+                                                    'current ABSENT evidence + '
+                                                    'separate public approval; not '
+                                                    'generic oldschema conversion.',
+                         'known_publish_failure_not_proven_source_denial': [{'access_scope': 'antecedent_unlogged_unknown_not_a_proven_content_hold',
+                                                                             'head_sha': 'f77eed642c4544bbeed009440c406064a4f5c6ad',
+                                                                             'log_sha256': '6516eabc845db06bf538d3f279a0b11002007f9d7c6f01b049523920d90c3571',
+                                                                             'run_attempt': 1,
+                                                                             'run_id': 38763419096,
+                                                                             'source': 'pl-fulbright-poland',
+                                                                             'stage': 'publish'}],
+                         'missing_original_local_state': 'Saved earlier absence is not '
+                                                         'fresh absence, zero history, '
+                                                         'or permission; ROOT must '
+                                                         'recover any current raw '
+                                                         'constraints and replace this '
+                                                         'proposal if present.',
+                         'saved_history_sha256': '932ff7255910e3f7aaf2a2015e373b4a406c08c5c8ab52082a25255951de68dd',
+                         'status': 'PROPOSAL_ONLY_no_current_namespace_observation_or_access'},
+ 'schema': 3,
+ 'starts': [1796119829.3730342,
+            1796119842.4028203,
+            1796119855.1816103,
+            1796119868.2293499,
+            1796119880.876644,
+            1796284930.2079375,
+            1796284978.0834033,
+            1796285009.3746023,
+            1796285022.807065,
+            1796285035.7497962,
+            1796285048.5109653,
+            1796285061.462977,
+            1796285074.2299469,
+            1796285087.142015,
+            1796285099.967913,
+            1796285112.9099884,
+            1796285126.00875,
+            1796285139.0785375,
+            1796285152.0850894,
+            1796285164.9020822,
+            1796285177.635027,
+            1796285190.4938307,
+            1796285203.218541],
+ 'until': 1796284930.207805}
+
+
+def reviewed_native_failure_state(predecessor, incoming):
+    """Settle only the captured observer denial before its underlying opener."""
+    if predecessor != (46623046365, 1, SOURCE_ID):
+        return incoming
+    if not native_qa_context():
+        raise AdapterError("Accepted complete native handback required", "access")
+    run_id, head = 47062496267, "c6de0d5b407834d542589b808facf077b418be1c"
+    exact = workflow_api(f"/actions/runs/{run_id}/attempts/1")
+    expected = {
+        "id": run_id, "run_attempt": 1, "workflow_id": 439328111,
+        "head_sha": head, "head_branch": "qa/poland542-native",
+        "path": ".github/workflows/qa-poland542-native.yml",
+        "status": "completed", "conclusion": "failure",
+    }
+    if (any(exact.get(key) != value for key, value in expected.items())
+            or exact.get("repository", {}).get("full_name")
+            != "YouthOpps/data-pipeline"
+            or exact.get("head_repository", {}).get("full_name")
+            != "YouthOpps/data-pipeline"):
+        raise AdapterError("Reviewed failed native owner changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    if hashlib.sha256(json.dumps(
+            jobs, sort_keys=True, separators=(",", ":")).encode()).hexdigest() != (
+                "44b3857bcdc0187354a65c93286f00ec9af107108d30bed4fb582d96c5b63d30"):
+        raise AdapterError("Reviewed failed native jobs changed", "access")
+    if source_revision_digest(head, SOURCE_ID) != (
+            "55137795eb3522f2cf6559226e8d937126d9faf439cac87ba8b8411482293b40"):
+        raise AdapterError("Reviewed failed native producer changed", "access")
+    observer, _ = verified_code(head, ".github/qa/poland542-native.py")
+    if hashlib.sha256(observer).hexdigest() != (
+            "324301d98d52bb6a8a57b9a4e5021de6e9b88d1bf56e6611fa994a9f91c22539"):
+        raise AdapterError("Reviewed no-wire observer changed", "access")
+    inventory = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    rows = inventory.get("artifacts")
+    if (inventory.get("total_count") != 1 or not isinstance(rows, list)
+            or len(rows) != 1):
+        raise AdapterError("Reviewed native capture inventory changed", "access")
+    artifact = rows[0]
+    if (artifact.get("id") != 15699365299
+            or artifact.get("name") != "poland542-native-47062496267-1"
+            or artifact.get("expired") is not False
+            or artifact.get("digest") != "sha256:"
+            "e37c578a0b14c9dae9cd21820c213c6a6d8c23c31ac7b1e821946a6652b65c59"
+            or artifact.get("workflow_run", {}).get("id") != run_id
+            or artifact.get("workflow_run", {}).get("head_sha") != head):
+        raise AdapterError("Reviewed native capture binding changed", "access")
+    original = validate_budget(copy.deepcopy(_REVIEWED_FAILED_NATIVE_RAM))
+    if hashlib.sha256(json.dumps(
+            original, sort_keys=True, separators=(",", ":")).encode()).hexdigest() != (
+                "9fb262940a10042498d35008a850c11cb9a40dc132e616b42fc6f475fdebf166"):
+        raise AdapterError("Reviewed pending native snapshot changed", "access")
+    if (original["in_flight"] is not True or original["blocked"] is not False
+            or max(original["starts"]) != 1796285203.218541
+            or original["completed"] != 1796285203.2211792):
+        raise AdapterError("Reviewed unopened reservation changed", "access")
+    # Independent full-capture review proved all 17 prior responses closed,
+    # all 103 writes matched, and the observer assertion preceded event append
+    # and original_open for only /topminds-2025/. Preserve every other field.
+    settled = copy.deepcopy(original)
+    settled["in_flight"] = False
+    finished = datetime.fromisoformat(
+        jobs["jobs"][0]["completed_at"].replace("Z", "+00:00")).timestamp()
+    settled["until"] = max(settled["until"], finished + 120)
+    settled["observed_at"] = max(settled["observed_at"], finished)
+    return merge_budget(incoming, validate_budget(settled))
+
+
 def restore_family_artifact():
     """Exact reviewed zero-artifact ancestry, then strict newest owned state."""
     global _RESTORED, _STATE_TRUSTED, _RESTORED_LATEST, _RESTORED_HISTORY
@@ -5831,6 +6108,7 @@ def restore_family_artifact():
     if native_qa_context() and latest != _QA_PREDECESSOR:
         raise AdapterError("Native predecessor changed", "access")
     run_id, attempt, source = latest
+    cursor = latest
     if run_id in _LEGACY_ATTEMPTS:
         expected = {
             (identity, 1): (value["head_sha"], value["workflow_id"])
@@ -5879,6 +6157,9 @@ def restore_family_artifact():
             receipt_barrier = max(receipt_barrier,
                                   _SCANNED_CANDIDATES[index][0] + 120)
             predecessor = _SCANNED_CANDIDATES[index - 1]
+            if (index > 1
+                    and predecessor[0] == _SCANNED_CANDIDATES[index - 2][0]):
+                raise AdapterError("Ambiguous receipt predecessor completion", "access")
             if predecessor[0] >= _SCANNED_CANDIDATES[index][1]:
                 raise AdapterError("Pre-access receipt attempts overlap", "access")
             cursor = predecessor[2:]
@@ -5889,6 +6170,7 @@ def restore_family_artifact():
             incoming["observed_at"] = max(incoming["observed_at"],
                                            receipt_barrier - 120)
             incoming = validate_budget(incoming)
+    incoming = reviewed_native_failure_state(cursor, incoming)
     _VERIFIED_REMOTE_CREATE = incoming
     try:
         with locked_budget():
