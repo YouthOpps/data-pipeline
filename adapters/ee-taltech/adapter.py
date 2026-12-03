@@ -2643,6 +2643,22 @@ def latest_family_run():
                 ) from None
 
 
+def completed_run_attempts(run, last_attempt):
+    """Retain every completed attempt before peeling state-less receipts."""
+    identity = run["id"]
+    source = family_source(run)
+    revision = (run.get("head_sha"), run.get("workflow_id"))
+    candidates = []
+    for attempt in range(1, last_attempt + 1):
+        exact = run if attempt == run["run_attempt"] else workflow_api(
+            f"/actions/runs/{identity}/attempts/{attempt}"
+        )
+        candidate = completed_identity(exact, (identity, attempt, source), revision)
+        _SCANNED_HISTORY[(identity, attempt)] = revision
+        candidates.append(candidate)
+    return candidates
+
+
 def scan_family_history():
     """Select completed chronology, including older-ID rerun attempts."""
     global _SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS
@@ -2739,20 +2755,7 @@ def scan_family_history():
                         ("Current workflow attempt mismatch"), ("access")
                     )
                 current_seen = True
-                if current_attempt > 1:
-                    prior = workflow_api(
-                        (
-                            f"/actions/runs/{identity}/attempts/"
-                            f"{current_attempt - 1}"
-                        )
-                    )
-                    candidates.append(
-                        completed_identity(
-                            prior,
-                            (identity, current_attempt - 1, source),
-                            (run.get("head_sha"), run.get("workflow_id")),
-                        )
-                    )
+                candidates.extend(completed_run_attempts(run, current_attempt - 1))
                 continue
             if run.get(("status")) in (
                 ("queued"),
@@ -2760,21 +2763,11 @@ def scan_family_history():
                 ("pending"),
                 ("requested"),
             ):
-                if attempt > 1:
-                    prior = workflow_api(
-                        f"/actions/runs/{identity}/attempts/{attempt - 1}"
-                    )
-                    candidates.append(
-                        completed_identity(
-                            prior,
-                            (identity, attempt - 1, source),
-                            (run.get("head_sha"), run.get("workflow_id")),
-                        )
-                    )
+                candidates.extend(completed_run_attempts(run, attempt - 1))
                 continue
             if run.get("status") != "completed":
                 raise AdapterError("Another family run is active", "access")
-            candidates.append(completed_identity(run))
+            candidates.extend(completed_run_attempts(run, attempt))
         if scanned >= total:
             if scanned != total:
                 raise AdapterError(
@@ -3520,7 +3513,10 @@ def select_owned_attempt(ordered):
     """Skip only reviewed prewire evidence, never missing publisher state."""
     global _SCANNED_INCOMING, _PREWIRE_COMPLETED
     historical_gap = False
-    for candidate in reversed(ordered):
+    for position in range(len(ordered) - 1, -1, -1):
+        candidate = ordered[position]
+        if position and candidate[0] == ordered[position - 1][0]:
+            raise AdapterError("Ambiguous predecessor attempt chronology", "access")
         identity = candidate[2:]
         run_id, attempt, _ = identity
         if run_id == _REVIEWED_PREWIRE["run_id"]:

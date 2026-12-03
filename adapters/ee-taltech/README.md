@@ -394,8 +394,10 @@ can retain an owned schema-2 prewire receipt. Its state is explicitly null: it
 attests only that this implementation never entered a publisher transaction or
 acquired publisher journal authority. The receipt uses the same run, attempt,
 head, source, implementation and ZIP digest authentication as ordinary owned
-artifacts. Restoration walks these verified receipts to the preceding actual
-state. No missing or malformed receipt, unknown state loss, publisher attempt,
+artifacts. Restoration authenticates every completed attempt, including earlier
+attempts of rerun jobs, and orders their exact job completions globally before
+walking receipts to the preceding actual state. A receipt from attempt 2 cannot
+hide attempt 1 of the same run or bypass an intervening missing artifact. No missing or malformed receipt, unknown state loss, publisher attempt,
 persistence failure, invalid metadata JSON or ownership mismatch permits that
 walk. Ordinary schema-1 state and every MAX, pending, refusal and unknown-history
 field remain unchanged. Receipt publication does not advance source success or
