@@ -334,3 +334,54 @@ absence still fails. Each observation re-reads the entire listing, and malformed
 or truncated pages still fail immediately. The normal exact-attempt checks,
 quiet-floor proof, owned artifact selection, history fence and all publisher
 restrictions continue to apply.
+
+
+## December 3 security challenge and restrictive custody
+
+The complete hosted native test in [run
+47180620437](https://github.com/YouthOpps/data-pipeline/actions/runs/47180620437)
+failed on its first physical request, the Workday robots endpoint. The complete
+closed HTTP 429 response carried `cf-mitigated: challenge` and primary visible
+“Security Check” content. It is an actual access protection, not merely an
+elapsed rate-limit embargo. The previous visible-text patterns missed it. There
+were no subsequent publisher requests and this is **not** a passing collection
+test.
+
+The narrowed detector requires that response header and visible body text
+together. Hidden/script/template/navigation/footer text, a title-only phrase,
+or the phrase without the challenge header do not establish this new case.
+Existing refusal patterns remain effective. A matching refusal is persisted
+before response settlement; the ordinary 429 backoff is still saved before
+reading the response body.
+
+A finite handoff authenticates failed QA run `47180620437`, attempt 1, exact
+head `53cc99a2aa7d77f4e3f19f2d5cf447f67e7eb8d3`, its collection job and
+executing-source digest. The actual owned artifact `15762818675` has ZIP
+SHA-256 `30e5ecc28059ef0f8c74bee315810b75072aa0f9ee96849f5a459466c7e72d46`; the
+complete original state remains embedded unchanged and hash-bound as
+`79361d55f00688002d86a873bb0249666dc7f81f3a28afd2050f8e8605bb332d`. The
+separately retained encrypted capture `15762708770` has ZIP SHA-256
+`2b9c24f80c12f89dca1f210e2e569837d7faa7045b984722cd394b0230960768`. Independent
+inspection binds the complete challenge body SHA-256
+`d01ace1a9b64e30f73eecdb9aa982f3fb8506779357f0ab9224657cbac39dcc3` to that
+actual response; no raw response bodies, cookies or client identifiers are
+included here.
+
+The handoff preserves all original corporate-denial evidence, unknown history,
+actual starts/completions, pending barriers and MAX values. It adds one
+`visible_refusal` event for the actual Workday robots response at its recorded
+completion. The retained 195.2-second physical interval, 480-second inventory
+gap, four strikes and embargo through December 3 23:04:35 UTC are not reduced.
+The new event prevents further publisher access even after that time. It is
+never interpreted as permission to retry, use another identity or retrieve an
+equivalent route.
+
+First normal custody requires the exact previous normal owner, authenticated
+current QA evidence and non-overlapping chronology. Missing, expired or
+modified evidence fails closed. A genuine normal owned successor containing the
+exact refusal preserves the complete reviewed floor by MAX/event/history union
+without perpetually depending on expiring QA artifacts. No original pending
+state is cleared. This guard/custody change does not recover current
+collection, claim successful publication or complete issue #540. The
+prospective long-runtime/App-token changes remain separate and unaccepted for
+complete collection.
