@@ -108,6 +108,112 @@ _NATIVE_HANDOFF = {'actual_starts': [1794982792.9547126,
            'starts': [1794983099.245646, 1794983131.1214647, 1794983145.2526531]},
  'state_digest': 'b40a3a35207c3697e6e5ddc1ecbed9920648af58653482d7249e7e92a6eaba90',
  'workflow': '.github/workflows/qa-croatia-archive-native.yml'}
+_MEETING_START_VERIFIED = False
+_MEETING_PREVIOUS_PRODUCTION_OWNER = (47174319568, 1, "hr-study-in-croatia")
+_MEETING_NATIVE_HANDOFF = {'actual_starts': [1796327425.5717444,
+                   1796327445.4848647,
+                   1796327465.8342936,
+                   1796327485.9283745,
+                   1796327506.5024395,
+                   1796327526.8436546,
+                   1796327548.179876,
+                   1796327568.6493263,
+                   1796327589.5844653,
+                   1796327610.0998516,
+                   1796327630.1875808,
+                   1796327650.6574156,
+                   1796327671.0350769,
+                   1796327691.698199,
+                   1796327711.9159694,
+                   1796327731.8732493,
+                   1796327769.6285465,
+                   1796327807.2329009,
+                   1796327844.7766042,
+                   1796327882.4695363,
+                   1796327901.9479043,
+                   1796327921.5670435],
+ 'approval_id': 7390716298,
+ 'approval_scope': '06976828b07921b2552bb67381669c56c163ee56b574e74f4e7c716801d2a551',
+ 'archive_bytes': 1444258,
+ 'archive_digest': 'sha256:8daf2e5689a4de79c86f4524438d703afccbbb6cd7587b4a24c4bb85250634bd',
+ 'artifact_id': 15768436490,
+ 'assessment_sha256': 'e7e042436495bc93cc83e46f7fd60c1d228d4072326351dab9e5cb83facc4176',
+ 'capture_digest': 'a4f9255d92784f65867514d8dba48ccc80c28d3fb3f4835fcc6d5ad7d79cc4cf',
+ 'completed_at': '2026-12-03T19:58:47Z',
+ 'consumer_revision': '605d4a56b83bc83631d8416ffd3f11d405d236c7',
+ 'host': 'productionresultssa18.blob.core.windows.net',
+ 'identity': {'grant': 7390242346,
+              'head': 'a1fc86733a1cbfb4abf95654a35acdb3a87e6568',
+              'job_id': 144548868011,
+              'ref': 'refs/heads/qa/croatia550-native-recovery',
+              'run_attempt': 1,
+              'run_id': 47188989790,
+              'workflow_id': 440062774},
+ 'maintainer_id': 12278069,
+ 'physical_opens': 22,
+ 'research_lineage_sha256': '9a9886dc1dad08eb7b011053fdada11071f5700f003e14afe712eb6e3c1bbed1',
+ 'research_owners': [{'ack_sha256': '79a6136cf757edaacce00f9db851289a67d7328af02e6bfef2594c307faa079f',
+                      'artifact': 15762987042,
+                      'artifact_bytes': 75203,
+                      'artifact_digest': 'sha256:0aa78b8651f098b1bd2f889ba972ff675698408eea29b21aaca55b39f905a18b',
+                      'branch': 'qa/croatia550-news-research',
+                      'canonical_state_sha256': '26b132b2032e02d814b92daee36c480b024259f72ee669524e5352d00b8764c2',
+                      'capture_sha256': '206ebe3df3edb19c95ac4feaca2ac499b040cbe93efe0b5eaf5251b2426cb923',
+                      'conclusion': 'failure',
+                      'expires_at': 1796411321.50379,
+                      'head': '07d2d2d595589e084dd65f16560c8fc6db4861c8',
+                      'job': 144521300701,
+                      'job_completed': '2026-12-03T19:08:59Z',
+                      'run': 47181382155,
+                      'state': {'blocked': False,
+                                'family': 'youthopps-studyincroatia-publisher-v1',
+                                'interval': 12.2,
+                                'legacy_rate_history_unknown': True,
+                                'not_before': 1796324947.883625,
+                                'observed_at': 1796324935.683625,
+                                'page_interval': 30,
+                                'rate_failures': 0,
+                                'schema': 1,
+                                'starts': [1796324919.8403945, 1796324933.7040854]},
+                      'workflow': 440024482,
+                      'workflow_path': '.github/workflows/qa-croatia550-news-research.yml'},
+                     {'ack_sha256': '0109c5b6b9f614340a70424eed8d22ea4c188360e98bc8556d3c8c31a02a5f63',
+                      'artifact': 15765358381,
+                      'artifact_bytes': 70081,
+                      'artifact_digest': 'sha256:030bd964c24ff767f845b68a13515bf59358750b313cd9b219b78a714b7b718b',
+                      'branch': 'qa/croatia550-article-research',
+                      'canonical_state_sha256': 'b68ec73fa24be827eb9bed6eac30754709f3277661c739922803f9f37eeb30c5',
+                      'capture_sha256': '2e3fb3f5973f72359edf3d2eb23d8bc4a316e0b84fa9668ff067d7c0883177cf',
+                      'conclusion': 'success',
+                      'head': 'c414ec04a135cc5b1593502acaa28315641c720a',
+                      'job': 144533082172,
+                      'job_completed': '2026-12-03T19:26:27Z',
+                      'run': 47184635576,
+                      'state': {'blocked': False,
+                                'family': 'youthopps-studyincroatia-publisher-v1',
+                                'interval': 12.2,
+                                'legacy_rate_history_unknown': True,
+                                'not_before': 1796325994.133086,
+                                'observed_at': 1796325981.933086,
+                                'page_interval': 30,
+                                'rate_failures': 0,
+                                'schema': 1,
+                                'starts': [1796325977.616843]},
+                      'workflow': 440041166,
+                      'workflow_path': '.github/workflows/qa-croatia550-article-research.yml'}],
+ 'state': {'blocked': False,
+           'family': 'youthopps-studyincroatia-publisher-v1',
+           'interval': 12.2,
+           'legacy_rate_history_unknown': True,
+           'not_before': 1796327934.779751,
+           'observed_at': 1796327922.579751,
+           'page_interval': 30,
+           'rate_failures': 0,
+           'schema': 1,
+           'starts': [1796327875.4844398, 1796327895.41585, 1796327914.8663642]},
+ 'state_digest': 'b33d420bc2fad950dd566b82e236f46285d7f3ec713edd9e0ab98713fddd1433',
+ 'stdout_sha256': '0000f75fd1c63be025b0293bdbee134e86879c6e4bc71b2174ee27c8265bedf4',
+ 'workflow': '.github/workflows/qa-croatia550-native-recovery.yml'}
 _STATE_PATH = _STATE_LOCK = None
 _COLLECTION_LOCK_FD = None
 _COLLECTION_STARTED = None
@@ -1372,6 +1478,246 @@ def verified_native_state():
         raise AdapterError("Invalid native pacing archive or state", "access") from None
 
 
+def validate_meeting_native_grant():
+    handoff = _MEETING_NATIVE_HANDOFF
+    scope = {key: value for key, value in handoff.items() if key not in {"approval_id", "approval_scope"}}
+    canonical = json.dumps(scope, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    if hashlib.sha256(canonical).hexdigest() != handoff["approval_scope"]:
+        raise AdapterError("Reviewed native handoff scope differs", "access")
+    comment_id = handoff["approval_id"]
+    if type(comment_id) is not int or comment_id <= 0:
+        raise AdapterError("Study in Croatia native handoff is OFF", "access")
+    if (
+        os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("GITHUB_REPOSITORY") != "YouthOpps/data-pipeline"
+        or os.environ.get("GITHUB_REF") != "refs/heads/main"
+        or os.environ.get("GITHUB_RUN_ATTEMPT") != "1"
+        or os.environ.get("GITHUB_WORKFLOW_REF") != (
+            "YouthOpps/data-pipeline/.github/workflows/fetch-hr-study-in-croatia.yml@refs/heads/main"
+        )
+    ):
+        raise AdapterError("Native handoff requires the exact hosted production source", "access")
+    grant = workflow_api(f"/issues/comments/{comment_id}")
+    statement = "Approved Croatia meeting production handoff " + handoff["approval_scope"]
+    if (
+        grant.get("id") != comment_id
+        or grant.get("user", {}).get("id") != handoff["maintainer_id"]
+        or grant.get("user", {}).get("type") != "User"
+        or grant.get("issue_url") != _WORKFLOW_GITHUB + "/issues/550"
+        or grant.get("html_url") != f"https://github.com/YouthOpps/data-pipeline/issues/550#issuecomment-{comment_id}"
+        or not isinstance(grant.get("created_at"), str)
+        or grant["created_at"] <= handoff["completed_at"]
+        or grant.get("updated_at") != grant["created_at"]
+        or statement not in grant.get("body", "").splitlines()
+    ):
+        raise AdapterError("Exact immutable production handoff grant is unavailable", "access")
+    verify_meeting_production_chronology(handoff, grant["created_at"])
+    return handoff
+
+
+def verify_meeting_production_chronology(handoff, granted_at):
+    """Require the one normal producer to start after the accepted native job."""
+    run_id, attempt = current_run_identity()
+    run = workflow_api(f"/actions/runs/{run_id}/attempts/{attempt}")
+    jobs = workflow_api(f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100")
+    head = os.environ.get("GITHUB_SHA")
+    if (
+        run.get("id") != run_id or run.get("run_attempt") != 1
+        or any(run.get(repo, {}).get("full_name") != "YouthOpps/data-pipeline"
+               for repo in ("repository", "head_repository"))
+        or run.get("workflow_id") != 378390772
+        or run.get("path") != ".github/workflows/fetch-hr-study-in-croatia.yml"
+        or run.get("head_branch") != "main" or run.get("head_sha") != head
+        or run.get("status") != "in_progress"
+        or not isinstance(run.get("created_at"), str)
+        or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", run["created_at"])
+        or run["created_at"] < max(handoff["completed_at"], granted_at)
+        or jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1
+    ):
+        raise AdapterError("Production native handoff chronology differs", "access")
+    job = jobs["jobs"][0]
+    if (
+        type(job.get("id")) is not int or job["id"] <= 0
+        or type(job.get("runner_id")) is not int or job["runner_id"] <= 0
+        or job.get("conclusion") is not None
+        or job.get("run_id") != run_id or job.get("run_attempt") != 1
+        or job.get("head_sha") != head or job.get("head_branch") != "main"
+        or job.get("name") != "collect" or job.get("status") != "in_progress"
+        or not isinstance(job.get("started_at"), str)
+        or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", job["started_at"])
+        or job["started_at"] < max(handoff["completed_at"], granted_at)
+    ):
+        raise AdapterError("Production job predates the accepted native owner", "access")
+
+
+def verified_meeting_native_state():
+    """Use the single retired native source-test owner for the first fresh producer."""
+    handoff = validate_meeting_native_grant()
+    verify_meeting_research_lineage(handoff)
+    identity = handoff["identity"]
+    run_id, workflow_id = identity["run_id"], identity["workflow_id"]
+    run = workflow_api(f"/actions/runs/{run_id}/attempts/1")
+    definition = workflow_api(f"/actions/workflows/{workflow_id}")
+    history = workflow_api(f"/actions/workflows/{workflow_id}/runs?per_page=100")
+    jobs = workflow_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    expected = {
+        "id": run_id, "workflow_id": workflow_id, "run_attempt": 1,
+        "head_sha": identity["head"], "path": handoff["workflow"],
+        "head_branch": identity["ref"].removeprefix("refs/heads/"),
+        "status": "completed", "conclusion": "success", "event": "push",
+    }
+    rows = history.get("workflow_runs", [])
+    if (
+        definition.get("id") != workflow_id or definition.get("path") != handoff["workflow"]
+        or definition.get("state") != "disabled_manually"
+        or history.get("total_count") != len(rows) or len(rows) != 1
+        or any(item.get(key) != value for item in (run, rows[0]) for key, value in expected.items())
+        or any(run.get(role, {}).get("id") != handoff["maintainer_id"] for role in ("actor", "triggering_actor"))
+        or any(run.get(repo, {}).get("full_name") != "YouthOpps/data-pipeline"
+               for repo in ("repository", "head_repository"))
+    ):
+        raise AdapterError("Exact retired native workflow lineage differs", "access")
+    expected_job = {
+        "id": identity["job_id"], "run_id": run_id, "run_attempt": 1, "head_sha": identity["head"],
+        "status": "completed", "conclusion": "success", "name": "native",
+        "completed_at": handoff["completed_at"],
+    }
+    if (
+        jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1
+        or any(jobs["jobs"][0].get(key) != value for key, value in expected_job.items())
+    ):
+        raise AdapterError("Exact completed native job differs", "access")
+    artifact = workflow_api(f"/actions/artifacts/{handoff['artifact_id']}")
+    listing = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    expected_artifact = {
+        "id": handoff["artifact_id"], "name": "croatia550-native-1", "expired": False,
+        "size_in_bytes": handoff["archive_bytes"], "digest": handoff["archive_digest"],
+    }
+    owned = listing.get("artifacts", [])
+    if (
+        listing.get("total_count") != len(owned) or len(owned) != 1
+        or any(item.get(key) != value for item in (artifact, owned[0])
+               for key, value in expected_artifact.items())
+        or artifact.get("workflow_run", {}).get("id") != run_id
+        or artifact["workflow_run"].get("head_sha") != identity["head"]
+    ):
+        raise AdapterError("Exact native pacing archive ownership differs", "access")
+    try:
+        raw = owned_archive_bytes(
+            artifact["id"], artifact["digest"], byte_limit=handoff["archive_bytes"],
+            expected_host=handoff["host"], exact_size=handoff["archive_bytes"],
+        )
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            names = archive.namelist()
+            expected_members = {"native-evidence.json", "capture.cms"} | {
+                f"{label}-{index:02}.json" for label in ("pending", "settled")
+                for index in range(1, handoff["physical_opens"] + 1)
+            }
+            if len(names) != len(expected_members) or set(names) != expected_members:
+                raise ValueError("Unexpected native capture members")
+            info = archive.getinfo("native-evidence.json")
+            if info.file_size > 16384 or info.flag_bits & 1 or info.external_attr >> 16 & 0o170000 == 0o120000:
+                raise ValueError("Unexpected native capture evidence entry")
+            proof = json.loads(archive.read(info))
+        if (
+            proof["identity"] != identity or proof["native_complete"] is not True
+            or proof["unresolved_attempt"] is not False or proof["failure_type"] is not None
+            or proof["unqualified_latest_ack"] is not None
+            or proof["physical_opens"] != handoff["physical_opens"]
+            or proof["original_test_success"] is not True
+            or proof["research_lineage_sha256"] != handoff["research_lineage_sha256"]
+            or proof["assessment_sha256"] != handoff["assessment_sha256"]
+            or proof["stdout_sha256"] != handoff["stdout_sha256"]
+            or proof["consumer_revision"] != handoff["consumer_revision"]
+            or proof["raw_count"] != 12 or proof["filtered_count"] != 9
+            or proof["capture_sha256"] != handoff["capture_digest"]
+        ):
+            raise ValueError("Incomplete native capture")
+        receipt = proof["qualified_native_ack"]
+        raw_state = base64.b64decode(receipt["raw_base64"], validate=True)
+        if (len(raw_state) != receipt["bytes"]
+                or hashlib.sha256(raw_state).hexdigest() != receipt["sha256"]
+                or receipt["sha256"] != handoff["state_digest"]):
+            raise ValueError("Native journal receipt bytes differ")
+        state = validate_budget(json.loads(raw_state))
+        if state != receipt["state"] or state["blocked"] or state != handoff["state"]:
+            raise ValueError("Native journal receipt differs")
+        state["starts"] = sorted(set(state["starts"] + handoff["actual_starts"]))[-10:]
+        return validate_budget(state)
+    except (ValueError, TypeError, KeyError, OSError, zipfile.BadZipFile):
+        raise AdapterError("Invalid native pacing archive or state", "access") from None
+
+
+
+def verify_meeting_research_lineage(handoff):
+    """Keep both finite research owners retired after their native handback."""
+    owners = handoff["research_owners"]
+    canonical = json.dumps(owners, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    if hashlib.sha256(canonical).hexdigest() != handoff["research_lineage_sha256"]:
+        raise AdapterError("Meeting research lineage differs", "access")
+    for held in owners:
+        run = workflow_api(f"/actions/runs/{held['run']}")
+        definition = workflow_api(f"/actions/workflows/{held['workflow']}")
+        history = workflow_api(f"/actions/workflows/{held['workflow']}/runs?per_page=100")
+        jobs = workflow_api(f"/actions/runs/{held['run']}/attempts/1/jobs?per_page=100")
+        expected = {
+            "id": held["run"], "run_attempt": 1, "head_sha": held["head"],
+            "workflow_id": held["workflow"], "path": held["workflow_path"],
+            "head_branch": held["branch"], "status": "completed",
+            "conclusion": held["conclusion"],
+        }
+        rows = history.get("workflow_runs", [])
+        if (
+            definition.get("id") != held["workflow"]
+            or definition.get("state") != "disabled_manually"
+            or definition.get("path") != held["workflow_path"]
+            or history.get("total_count") != 1 or len(rows) != 1
+            or any(item.get(key) != value for item in (run, rows[0])
+                   for key, value in expected.items())
+            or any(run.get(role, {}).get("id") != handoff["maintainer_id"]
+                   for role in ("actor", "triggering_actor"))
+            or any(run.get(repo, {}).get("full_name") != "YouthOpps/data-pipeline"
+                   for repo in ("repository", "head_repository"))
+            or jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1
+        ):
+            raise AdapterError("Meeting research owner changed or resumed", "access")
+        job = jobs["jobs"][0]
+        expected_job = {
+            "id": held["job"], "run_id": held["run"], "run_attempt": 1,
+            "head_sha": held["head"], "head_branch": held["branch"],
+            "name": "research", "status": "completed",
+            "conclusion": held["conclusion"], "completed_at": held["job_completed"],
+        }
+        if any(job.get(key) != value for key, value in expected_job.items()):
+            raise AdapterError("Meeting research terminal job changed", "access")
+
+def verify_retired_meeting_executions():
+    """Fence retired diagnostics on every collector startup without old artifacts."""
+    handoff = _MEETING_NATIVE_HANDOFF
+    verify_meeting_research_lineage(handoff)
+    identity = handoff["identity"]
+    run_id, workflow_id = identity["run_id"], identity["workflow_id"]
+    definition = workflow_api(f"/actions/workflows/{workflow_id}")
+    run = workflow_api(f"/actions/runs/{run_id}")
+    history = workflow_api(f"/actions/workflows/{workflow_id}/runs?per_page=100")
+    rows = history.get("workflow_runs", [])
+    expected = {
+        "id": run_id, "run_attempt": 1, "head_sha": identity["head"],
+        "workflow_id": workflow_id, "path": handoff["workflow"],
+        "head_branch": identity["ref"].removeprefix("refs/heads/"),
+        "status": "completed", "conclusion": "success",
+    }
+    if (
+        definition.get("id") != workflow_id
+        or definition.get("state") != "disabled_manually"
+        or definition.get("path") != handoff["workflow"]
+        or history.get("total_count") != 1 or len(rows) != 1
+        or any(item.get(key) != value for item in (run, rows[0])
+               for key, value in expected.items())
+    ):
+        raise AdapterError("Meeting native diagnostic changed or resumed", "access")
+
+
 def restore_family_artifact():
     global _JOURNAL_BOOTSTRAP_ALLOWED
     global _RESTORED, _STATE_TRUSTED
@@ -1419,6 +1765,13 @@ def restore_family_artifact():
     )
     if latest == _PREVIOUS_PRODUCTION_OWNER:
         native = verified_native_state()
+        for key in ("not_before", "interval", "page_interval", "rate_failures"):
+            incoming[key] = max(incoming[key], native[key])
+        for key in ("blocked", "legacy_rate_history_unknown"):
+            incoming[key] = incoming[key] or native[key]
+        incoming["starts"] = sorted(set(incoming["starts"] + native["starts"]))[-10:]
+    if latest == _MEETING_PREVIOUS_PRODUCTION_OWNER:
+        native = verified_meeting_native_state()
         for key in ("not_before", "interval", "page_interval", "rate_failures"):
             incoming[key] = max(incoming[key], native[key])
         for key in ("blocked", "legacy_rate_history_unknown"):
@@ -1555,9 +1908,11 @@ def export_family_artifact():
 def prepare_collection():
     global _COLLECTION_STARTED, _STATE_TRUSTED, _COLLECTION_LOCK_FD
     global _PAGE_COMPLETED, _PUBLISHER_INTERVAL, _LOCAL_START_VERIFIED
+    global _MEETING_START_VERIFIED
     if _JOURNAL_FATAL or _PUBLISHER_GATE_FAILED:
         raise AdapterError("Publisher journal gate is sticky", "access")
     _LOCAL_START_VERIFIED = False
+    _MEETING_START_VERIFIED = False
     _COLLECTION_STARTED = time.time()
     budget_file()
     if _COLLECTION_LOCK_FD is None:
@@ -1615,7 +1970,7 @@ def wait_inventory_page():
 def publisher_attempt(publisher, inventory=False):
     """Retain completion gates around each actual publisher transport."""
     global _PUBLISHER_COMPLETED_MONOTONIC, _PUBLISHER_GATE_FAILED
-    global _PAGE_COMPLETED, _LOCAL_START_VERIFIED
+    global _PAGE_COMPLETED, _LOCAL_START_VERIFIED, _MEETING_START_VERIFIED
     if not publisher:
         yield
         return
@@ -1627,6 +1982,9 @@ def publisher_attempt(publisher, inventory=False):
     if os.environ.get("GITHUB_ACTIONS") != "true" and not _LOCAL_START_VERIFIED:
         verify_local_workflow_pause()
         _LOCAL_START_VERIFIED = True
+    if not _MEETING_START_VERIFIED:
+        verify_retired_meeting_executions()
+        _MEETING_START_VERIFIED = True
     if (
         _PUBLISHER_COMPLETED_MONOTONIC is not None
         and time.monotonic()
@@ -2385,7 +2743,7 @@ def public_url(value):
     clean = urllib.parse.urlunsplit(parsed._replace(fragment=""))
     allowed = {info["url"] for info in INPUTS.values()} | {
         "https://www.studyincroatia.hr/robots.txt"
-    }
+    } | _NEWS_EDITORIAL_URLS
     if (
         clean not in allowed
         or parsed.scheme != "https"
@@ -2619,14 +2977,59 @@ def news_inventory(body, key):
             date = datetime.strptime(displayed_date, "%d %B %Y").date().isoformat()
         except ValueError:
             raise AdapterError("Invalid news publication date", "parse") from None
-        if route not in known and (
-            not NEWS_EDITORIAL.search(headline) or NEWS_CALL_SIGNAL.search(f"{headline} {synopsis}")
-        ):
-            raise AdapterError("Unreviewed news article: " + route, "parse")
+        if route not in known:
+            if NEWS_CALL_SIGNAL.search(f"{headline} {synopsis}"):
+                raise AdapterError("Unreviewed news article: " + route, "parse")
+            if not NEWS_EDITORIAL.search(headline):
+                if not NEWS_INSTITUTIONAL_MEETING.fullmatch(headline):
+                    raise AdapterError("Unreviewed news article: " + route, "parse")
+                verify_institutional_meeting(route, headline)
         rows.append((route, date))
     if not rows:
         raise AdapterError("Empty news archive page", "parse")
     return tuple(rows)
+
+
+def verify_institutional_meeting(route, headline):
+    """Exclude a meeting recap only after checking its complete material body."""
+    if (NEWS_ARTICLE_PATH.fullmatch(route) is None
+            or not NEWS_INSTITUTIONAL_MEETING.fullmatch(headline)):
+        raise AdapterError("Unreviewed institutional news route", "parse")
+    url = SOURCE_URL.rstrip("/") + route
+    if url in _NEWS_EDITORIAL_URLS:
+        raise AdapterError("Institutional news retrieval reentered", "access")
+    _NEWS_EDITORIAL_URLS.add(url)
+    try:
+        _, _, body = fetch_public(url)
+    finally:
+        _NEWS_EDITORIAL_URLS.discard(url)
+    root = news_document(body)
+    main = one(nodes(root, "main"), "institutional news main")
+    article = one(nodes(main, "div", "NewsOsobnaSadrzaj"), "institutional article")
+    title = one(nodes(article, "h2"), "institutional article title")
+    date = one(nodes(article, "div", "NewsOsobnaDatum"), "institutional article date")
+    content = one(nodes(article, "div", "CmsTekst"), "institutional article content")
+    try:
+        datetime.strptime(date.text(), "%d %B %Y")
+    except ValueError:
+        raise AdapterError("Invalid institutional article date", "parse") from None
+    material = content.text()
+    if (
+        article.attrs.get("id") != "main"
+        or title.text() != headline
+        or date.attrs != {"class": "NewsOsobnaDatum"}
+        or len(date.children) != 1 or not isinstance(date.children[0], str)
+        or not re.search(r"\bnational meeting\b.*?\bwas held on\b", material, re.I)
+        or not re.search(r"\brepresentatives of [1-9][0-9]* higher education institutions\b",
+                         material, re.I)
+        or NEWS_MEETING_CALL_SIGNAL.search(material)
+        or any(nodes(content, tag) for tag in
+               ("a", "form", "input", "button", "iframe", "object", "embed", "video"))
+        or any(NEWS_MEETING_CALL_SIGNAL.search(image.attrs.get("alt", ""))
+               for image in nodes(content, "img"))
+    ):
+        raise AdapterError("Institutional news is not a complete reviewed recap: " + route,
+                           "parse")
 
 
 def validate_news_inventory(pages):
@@ -3129,6 +3532,19 @@ NEWS_POLICY_LINKS = frozenset({
     "/about-us/content-disclaimer/", "/about-us/privacy-policy-statement/",
     "/about-us/cookie-statement/", "/about-us/accessibility-statement/",
 })
+
+# Only an archive-proven meeting candidate may temporarily enter this set.
+_NEWS_EDITORIAL_URLS = set()
+NEWS_INSTITUTIONAL_MEETING = re.compile(
+    r"Study in Croatia Initiative (?:holds|held) (?:its )?"
+    r"(?:[a-z0-9-]+ )?national meeting", re.I,
+)
+NEWS_MEETING_CALL_SIGNAL = re.compile(
+    r"\b(?:applications?|apply|register|registrations?|deadline|"
+    r"(?:call|invitation) for|scholarships?|grants?|funding|fellowships?|"
+    r"internships?|admissions?|enrolments?|enrollments?|submit|awards?|stipends?|"
+    r"recruitment|summer schools?|courses?|participation fee|entry fee|open to)\b", re.I,
+)
 
 NEWS_INVENTORY = ("news", "news-page1", "news-page2", "news-page3", "news-page4")
 # Recognize the archive's reviewed editorial formats without pinning its headlines.
