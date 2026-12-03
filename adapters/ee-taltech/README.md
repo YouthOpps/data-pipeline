@@ -376,3 +376,45 @@ closed instead of continuing or truncating that update. These checks retain the
 existing 16 KiB journal bound, state schema, MAX restrictions and publication
 behavior. They detect observed generation changes; they are not filesystem
 compare-and-swap operations.
+
+## Prepublisher metadata failures
+
+Issue [#544](https://github.com/YouthOpps/data-pipeline/issues/544) covers the
+2 December attempt `46911681649/1`. Its exact implementation and completed-job
+inventory prove that `Untrusted completed family attempt` arose during initial
+restoration, before the publisher gate opened. The generic historic diagnostic
+does not identify the underlying metadata transport or validation error. This
+one gap is admitted only with the exact recorded head, implementation digest,
+job-inventory digest, empty artifact inventory and predecessor `46608568008/1`.
+The predecessor's authenticated owned state remains authoritative; the gap is
+not treated as a fresh budget or a successful collection.
+
+Future transient GitHub metadata transport/service failures before restoration
+can retain an owned schema-2 prewire receipt. Its state is explicitly null: it
+attests only that this implementation never entered a publisher transaction or
+acquired publisher journal authority. The receipt uses the same run, attempt,
+head, source, implementation and ZIP digest authentication as ordinary owned
+artifacts. Restoration walks these verified receipts to the preceding actual
+state. No missing or malformed receipt, unknown state loss, publisher attempt,
+persistence failure, invalid metadata JSON or ownership mismatch permits that
+walk. Ordinary schema-1 state and every MAX, pending, refusal and unknown-history
+field remain unchanged. Receipt publication does not advance source success or
+publish source data; source production must still complete normally.
+
+Hosted acceptance for this repair uses a separate, reviewed native authority,
+which is OFF unless its finite expiry and immutable observer, workflow and
+original-test digests are supplied. It admits only the first created push of
+`qa/544-taltech-native-v1-live`, with the actual canonical run, attempt, job,
+workflow revision and candidate files authenticated. The production workflow
+must be paused before restoration and again after startup quiet. The original
+live test, transport, restoration, journal and owned-state exporter remain in
+use; no main-branch identity or hosted environment flag is substituted.
+
+A completed native test creates its own genuinely owned terminal artifact.
+Production can MAX-merge it only through an independently reviewed, exact
+run/job/head/artifact/code/state handoff tied to the preceding main owner.
+The main workflow remains paused until that handoff is ready. A failed or
+missing handoff cannot fall back to the older main budget. Subsequent main
+runs restore their own newest complete owned state as before. Each peeled
+prewire completion and native terminal completion contributes a conservative
+60-second quiet bound in addition to every retained embargo.

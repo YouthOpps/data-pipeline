@@ -1,0 +1,57 @@
+name: TalTech 544 complete nonpublishing native acceptance
+on:
+  push:
+    branches: [qa/544-taltech-native-v1-preflight, qa/544-taltech-native-v1-live]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: youthopps-ee-taltech-publisher-v1
+  queue: max
+  cancel-in-progress: false
+jobs:
+  native:
+    if: github.repository == 'YouthOpps/data-pipeline' && github.ref == 'refs/heads/qa/544-taltech-native-v1-live' && github.event_name == 'push' && github.event.created == true && github.event.deleted == false && github.event.forced == false && github.run_attempt == '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: YouthOpps/youthopps.github.io
+          ref: d98d52a8cb6c7fdec402a3a042b2d28c585a7f29
+          path: website
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Inert regression and actual consumer readiness
+        run: |
+          python -B .github/qa/taltech544-controls.py
+          node .github/qa/taltech544-consumer.mjs --readiness
+      - name: Validate state or execute the original nonpublishing live test
+        id: collect
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TALTECH_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
+        run: python -B .github/qa/taltech544-native.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: taltech544-native-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/taltech544-native-evidence/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Retain authentic native terminal pacing state
+        uses: actions/upload-artifact@v4
+        if: always() && steps.collect.outputs.pacing_ready == 'true'
+        with:
+          name: taltech-pacing-state-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pacing-state.json
+          if-no-files-found: error
+          retention-days: 90

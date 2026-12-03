@@ -769,6 +769,29 @@ _JOURNAL_NEW = False
 _COLLECTION_LOCK_FD = None
 _RESTORED = _STATE_TRUSTED = False
 _PUBLISHER_GATE_FAILED = False
+_PUBLISHER_ENTERED = False
+_PREWIRE_FAILURE = False
+_METADATA_CLOSE_FAILED = False
+_SCANNED_INCOMING = None
+_PREWIRE_COMPLETED = 0
+_NATIVE_AUTHENTICATED = False
+_NATIVE_AUTHORITY = {
+    "expires_at": 1796342400.0,
+    "observer_sha256": "ace1bfd4b4a0e1091c277e089a7901ea7d45cbe7c220141b7587876d05059d09",
+    "workflow_sha256": "8be1d5aba2bd786ad23429c2d846a500d48406f24ba76deb451c3839e375e85a",
+    "test_sha256": "9507140f2842a9cc060ac8460633a970ecdf02b8114d8ac9eee5e88fd6d4a3b3"
+}
+_REVIEWED_NATIVE_HANDOFF = None
+_NATIVE_BRANCH = "qa/544-taltech-native-v1-live"
+_NATIVE_WORKFLOW = ".github/workflows/qa-taltech544-native.yml"
+_NATIVE_OBSERVER = ".github/qa/taltech544-native.py"
+_REVIEWED_PREWIRE = {
+    "run_id": 46911681649,
+    "head_sha": "903983748b6399b6eb4f72407c96489ef2a9126c",
+    "jobs_sha256": "3bf39c00f7fc84efa8cbd89675bceeb439098eb41d60124d127cac66c92f4bf0",
+    "predecessor": 46608568008,
+    "adapter_sha256": "d68802b80375d4a373c71159d50376b44c0d7cfc0db5ebc4d74ec8d72d3de717",
+}
 _LAST_KNOWN_STATE = None
 _JOURNAL_LOCKS = {}
 _VERIFIED_REMOTE_CREATE = None
@@ -1839,7 +1862,7 @@ def request_bytes(
     byte_limit=5_000_000,
     infrastructure=False,
 ):
-    global _STATE_TRUSTED, _PUBLISHER_GATE_FAILED
+    global _STATE_TRUSTED, _PUBLISHER_GATE_FAILED, _PUBLISHER_ENTERED
     if _PUBLISHER_GATE_FAILED:
         raise AdapterError("Publisher persistence gate failed", "access")
     if type(byte_limit) is not int or not 0 < byte_limit <= 5_000_000:
@@ -1870,6 +1893,8 @@ def request_bytes(
         raise AdapterError(
             "Trusted publisher state required before access", "access"
         )
+    if publisher:
+        _PUBLISHER_ENTERED = True
     if publisher and _INVENTORY_ACTIVE and not robots:
         inventory_guard()
     lock, state = pace(interval) if publisher else (None, None)
@@ -1935,7 +1960,9 @@ def request_bytes(
             raise
         response_received = True
         with (
-            header_rate_limit_response(response)
+            metadata_response(response)
+            if infrastructure
+            else header_rate_limit_response(response)
             if publisher and response.status == 429
             else response
         ):
@@ -2098,12 +2125,127 @@ def fetch_inventory_page(fetch, *args, **kwargs):
         _INVENTORY_ACTIVE = previous
 
 
+def verify_native_context():
+    """Admit only the reviewed hosted nonpublishing observer identity."""
+    global _NATIVE_AUTHENTICATED
+    authority = _NATIVE_AUTHORITY
+    if (
+        not isinstance(authority, dict)
+        or set(authority) != {"expires_at", "observer_sha256", "workflow_sha256", "test_sha256"}
+        or not numeric(authority["expires_at"])
+        or time.time() >= authority["expires_at"]
+        or any(not re.fullmatch(r"[0-9a-f]{64}", authority[key]) for key in (
+            "observer_sha256", "workflow_sha256", "test_sha256"
+        ))
+    ):
+        raise AdapterError("Hosted native authority is OFF or expired", "access")
+    reference = "refs/heads/" + _NATIVE_BRANCH
+    head = os.environ.get("GITHUB_SHA", "")
+    if (
+        os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("GITHUB_REPOSITORY") != "YouthOpps/data-pipeline"
+        or os.environ.get("GITHUB_REF") != reference
+        or os.environ.get("GITHUB_EVENT_NAME") != "push"
+        or os.environ.get("GITHUB_RUN_ATTEMPT") != "1"
+        or os.environ.get("GITHUB_JOB") != "native"
+        or os.environ.get("GITHUB_WORKFLOW_REF")
+        != "YouthOpps/data-pipeline/" + _NATIVE_WORKFLOW + "@" + reference
+        or not re.fullmatch(r"[0-9a-f]{40}", head)
+        or os.environ.get("GITHUB_WORKFLOW_SHA") != head
+        or not re.fullmatch(r"[1-9][0-9]*", os.environ.get("GITHUB_RUN_ID", ""))
+        or os.environ.get("DATA_SOURCE_TOKEN")
+        or "--publish" in sys.argv
+    ):
+        raise AdapterError("Untrusted hosted native identity", "access")
+    with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
+        event = json.load(stream)
+    if (
+        event.get("created") is not True
+        or event.get("deleted") is not False
+        or event.get("forced") is not False
+        or event.get("ref") != reference
+        or event.get("after") != head
+        or event.get("repository", {}).get("full_name") != "YouthOpps/data-pipeline"
+    ):
+        raise AdapterError("Native run requires its first reviewed branch push", "access")
+    run_id = int(os.environ["GITHUB_RUN_ID"])
+    run = workflow_api(f"/actions/runs/{run_id}/attempts/1")
+    definition = workflow_api("/actions/workflows/qa-taltech544-native.yml")
+    if (
+        run.get("id") != run_id
+        or type(run.get("run_attempt")) is not int
+        or run.get("run_attempt") != 1
+        or run.get("head_sha") != head
+        or run.get("head_branch") != _NATIVE_BRANCH
+        or run.get("path") != _NATIVE_WORKFLOW
+        or run.get("event") != "push"
+        or run.get("status") != "in_progress"
+        or run.get("repository", {}).get("full_name") != "YouthOpps/data-pipeline"
+        or run.get("head_repository", {}).get("full_name") != "YouthOpps/data-pipeline"
+        or definition.get("path") != _NATIVE_WORKFLOW
+        or definition.get("state") != "active"
+        or type(definition.get("id")) is not int
+        or run.get("workflow_id") != definition["id"]
+    ):
+        raise AdapterError("Hosted native workflow identity changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    entries = jobs.get("jobs")
+    if jobs.get("total_count") != 1 or not isinstance(entries, list) or len(entries) != 1:
+        raise AdapterError("Native exact-attempt job inventory mismatch", "access")
+    job = entries[0]
+    if (
+        type(job.get("id")) is not int
+        or job["id"] <= 0
+        or job.get("run_id") != run_id
+        or type(job.get("run_attempt")) is not int
+        or job.get("run_attempt") != 1
+        or job.get("head_sha") != head
+        or job.get("head_branch") != _NATIVE_BRANCH
+        or job.get("name") != "native"
+        or job.get("status") != "in_progress"
+    ):
+        raise AdapterError("Native exact-attempt job identity changed", "access")
+    inventory = workflow_api(
+        "/actions/workflows/qa-taltech544-native.yml/runs?branch="
+        + urllib.parse.quote(_NATIVE_BRANCH, safe="") + "&per_page=100"
+    )
+    runs = inventory.get("workflow_runs")
+    if (
+        inventory.get("total_count") != 1
+        or not isinstance(runs, list)
+        or len(runs) != 1
+        or runs[0].get("id") != run_id
+        or runs[0].get("head_sha") != head
+        or runs[0].get("run_attempt") != 1
+    ):
+        raise AdapterError("Native authority requires one exact branch run", "access")
+    root = os.path.dirname(os.path.dirname(os.path.dirname(__file__)))
+    expected = {
+        "adapters/ee-taltech/adapter.py": None,
+        _NATIVE_OBSERVER: authority["observer_sha256"],
+        _NATIVE_WORKFLOW: authority["workflow_sha256"],
+        "adapters/ee-taltech/test_adapter.py": authority["test_sha256"],
+    }
+    for relative, pinned in expected.items():
+        actual = source_file_digest(os.path.join(root, relative))
+        if source_revision_digest(head, relative) != actual or (
+            pinned is not None and actual != pinned
+        ):
+            raise AdapterError("Native candidate or observer bytes changed", "access")
+    local_workflow_definition()
+    _NATIVE_AUTHENTICATED = True
+
+
 def prepare_collection():
     global _GUARD_COLLECTION_ID
     global _COLLECTION_LOCK_FD, _STATE_TRUSTED, _LOCAL_FIRST_ACCESS_CHECKED
     if _PUBLISHER_GATE_FAILED:
         raise AdapterError("Publisher completion persistence failed", "access")
-    if os.environ.get("GITHUB_ACTIONS") != "true":
+    if os.environ.get("GITHUB_ACTIONS") == "true" and (
+        os.environ.get("GITHUB_REF") == "refs/heads/" + _NATIVE_BRANCH
+    ):
+        verify_native_context()
+    if os.environ.get("GITHUB_ACTIONS") != "true" or _NATIVE_AUTHENTICATED:
         local_workflow_definition()
     if _COLLECTION_LOCK_FD is None:
         path = os.path.join(tempfile.gettempdir(), SOURCE_ID + ".lock")
@@ -2133,7 +2275,7 @@ def prepare_collection():
                 "Another publisher collector is active", "access"
             ) from None
         _COLLECTION_LOCK_FD = fd
-    if _STATE_TRUSTED and os.environ.get("GITHUB_ACTIONS") == "true":
+    if _STATE_TRUSTED and os.environ.get("GITHUB_ACTIONS") == "true" and not _NATIVE_AUTHENTICATED:
         return
     _LOCAL_FIRST_ACCESS_CHECKED = False
     budget_file()
@@ -2247,10 +2389,12 @@ def verify_local_publisher_start():
     """Recheck remote continuity after the local startup quiet guard."""
     global _LOCAL_FIRST_ACCESS_CHECKED
     if (
-        os.environ.get("GITHUB_ACTIONS") == "true"
+        os.environ.get("GITHUB_ACTIONS") == "true" and not _NATIVE_AUTHENTICATED
         or _LOCAL_FIRST_ACCESS_CHECKED
     ):
         return
+    if _NATIVE_AUTHENTICATED:
+        verify_native_context()
     latest = latest_family_run()
     current = (_SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS)
     if latest != _RESTORED_LATEST or current != _RESTORED_HISTORY:
@@ -2259,6 +2403,42 @@ def verify_local_publisher_start():
         )
     local_workflow_definition()
     _LOCAL_FIRST_ACCESS_CHECKED = True
+
+
+class WorkflowMetadataError(AdapterError):
+    """GitHub metadata transport failed before its payload was accepted."""
+
+
+def metadata_transport_error(error):
+    """Classify only ordinary connection failures, never local I/O or TLS."""
+    reason = getattr(error, "reason", error)
+    return not isinstance(reason, ssl.SSLError) and (
+        isinstance(reason, (ConnectionError, TimeoutError))
+        or isinstance(reason, OSError)
+        and reason.errno in {
+            errno.ECONNABORTED, errno.ECONNREFUSED, errno.ECONNRESET,
+            errno.EHOSTDOWN, errno.EHOSTUNREACH, errno.ENETDOWN,
+            errno.ENETUNREACH, errno.EPIPE, errno.ETIMEDOUT,
+        }
+    )
+
+
+@contextlib.contextmanager
+def metadata_response(response):
+    """Keep response-enter/close uncertainty ineligible for a receipt."""
+    global _METADATA_CLOSE_FAILED
+    body_error = None
+    try:
+        with response:
+            try:
+                yield response
+            except BaseException as error:
+                body_error = error
+                raise
+    except BaseException as error:
+        if error is not body_error:
+            _METADATA_CLOSE_FAILED = True
+        raise
 
 
 def workflow_api(path):
@@ -2277,20 +2457,32 @@ def workflow_api(path):
     path += ("&" if "?" in path else "?") + nonce
     try:
         status, _, body = request_bytes(
-            _WORKFLOW_GITHUB + path,
-            headers=headers,
-            infrastructure=True,
+            _WORKFLOW_GITHUB + path, headers=headers, infrastructure=True
         )
-        if status != 200:
-            raise ValueError("Workflow API status")
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        if not metadata_transport_error(error):
+            raise AdapterError(
+                "Unclassified metadata transport failure", "access"
+            ) from error
+        raise WorkflowMetadataError(
+            "Workflow metadata transport unavailable", "access"
+        ) from error
+    if status == 429 or 500 <= status <= 599:
+        raise WorkflowMetadataError(
+            "Workflow metadata service unavailable", "access", status
+        )
+    if status != 200:
+        raise AdapterError("Workflow metadata HTTP failure", "access", status)
+    try:
         return json.loads(body)
-    except Exception:
-        raise AdapterError(
-            ("Workflow pacing state unavailable"), ("access")
-        ) from None
+    except (ValueError, UnicodeError) as error:
+        raise AdapterError("Invalid workflow metadata JSON", "access") from error
 
 
 def current_run_identity():
+    if _NATIVE_AUTHENTICATED:
+        verify_native_context()
+        return int(os.environ["GITHUB_RUN_ID"]), 1
     if (
         os.environ.get("GITHUB_REPOSITORY") != "YouthOpps/data-pipeline"
         or os.environ.get("GITHUB_REF") != "refs/heads/main"
@@ -2426,6 +2618,8 @@ def completed_identity(run, expected=None, revision=None):
             raise ValueError("Invalid attempt chronology")
         _ATTEMPT_HEADS[(identity, attempt)] = run["head_sha"]
         return finished, began, identity, attempt, source
+    except WorkflowMetadataError:
+        raise
     except Exception:
         raise AdapterError(
             ("Untrusted completed family attempt"), ("access")
@@ -2439,7 +2633,7 @@ def latest_family_run():
             return scan_family_history()
         except InventoryRace:
             if attempt == 2:
-                raise AdapterError(
+                raise WorkflowMetadataError(
                     "Workflow inventory remained unstable", "access"
                 ) from None
 
@@ -2447,8 +2641,11 @@ def latest_family_run():
 def scan_family_history():
     """Select completed chronology, including older-ID rerun attempts."""
     global _SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS
+    global _SCANNED_INCOMING, _PREWIRE_COMPLETED
+    _SCANNED_INCOMING = None
+    _PREWIRE_COMPLETED = 0
     _SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS = {}, {}, {}
-    hosted = os.environ.get("GITHUB_ACTIONS") == "true"
+    hosted = os.environ.get("GITHUB_ACTIONS") == "true" and not _NATIVE_AUTHENTICATED
     current_id, current_attempt = (
         current_run_identity() if hosted else (None, None)
     )
@@ -2593,7 +2790,7 @@ def scan_family_history():
                 raise AdapterError(
                     ("Ambiguous family attempt chronology"), ("access")
                 )
-            return ordered[-1][2:]
+            return select_owned_attempt(ordered)
         if len(runs) != 100:
             raise AdapterError("Incomplete workflow inventory", "access")
     raise AdapterError("Workflow inventory exceeds reviewed bound", "access")
@@ -2603,11 +2800,16 @@ class InventoryRace(AdapterError):
     """The advertised complete workflow inventory changed during reading."""
 
 
-def source_revision_digest(head):
+def source_revision_digest(head, path=None):
     """Bind an artifact code digest to its authenticated source revision."""
     if not re.fullmatch(r"[0-9a-f]{40}", head or ""):
         raise ValueError("Invalid source revision")
-    path = "adapters/" + SOURCE_ID + "/adapter.py"
+    path = path or "adapters/" + SOURCE_ID + "/adapter.py"
+    if path not in (
+        "adapters/ee-taltech/adapter.py", "adapters/ee-taltech/test_adapter.py",
+        _NATIVE_OBSERVER, _NATIVE_WORKFLOW,
+    ):
+        raise ValueError("Unreviewed source revision path")
     result = workflow_api("/contents/" + path + "?ref=" + head)
     if result.get("path") != path or result.get("encoding") != "base64":
         raise ValueError("Unexpected source revision response")
@@ -2645,10 +2847,12 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             response = _OPENER.open(request, timeout=request_timeout())
         except urllib.error.HTTPError as error:
             response = error
-        with response:
+        with metadata_response(response):
             retain_infrastructure_retry(
                 url, response.headers.get("Retry-After")
             )
+            if response.status == 429 or 500 <= response.status <= 599:
+                raise WorkflowMetadataError("Artifact service unavailable", "access")
             if response.status != 302:
                 raise ValueError("Expected artifact redirect")
             destination = response.headers.get("Location", "")
@@ -2676,6 +2880,8 @@ def download_inert_artifact(identity, artifact_id, digest=None):
         status, _, body = request_bytes(
             destination, byte_limit=32768, infrastructure=True
         )
+        if status == 429 or 500 <= status <= 599:
+            raise WorkflowMetadataError("Artifact download unavailable", "access")
         if status != 200 or len(body) > 32768:
             raise ValueError("Invalid artifact response")
         if digest is not None:
@@ -2711,7 +2917,7 @@ def download_inert_artifact(identity, artifact_id, digest=None):
         run_id, attempt, source = identity
         if (
             type(envelope["schema"]) is not int
-            or envelope["schema"] != 1
+            or envelope["schema"] not in (1, 2)
             or envelope["repository"] != "YouthOpps/data-pipeline"
             or type(envelope["run_id"]) is not int
             or type(envelope["run_attempt"]) is not int
@@ -2729,19 +2935,34 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             ).hexdigest()
         ):
             raise ValueError("Artifact ownership mismatch")
+        if envelope["schema"] == 2:
+            if envelope["state"] is not None:
+                raise ValueError("Prewire receipt contains publisher state")
+            return None
         return validate_budget(envelope["state"])
+    except WorkflowMetadataError:
+        raise
+    except (urllib.error.URLError, TimeoutError, OSError) as error:
+        if not metadata_transport_error(error):
+            raise AdapterError(
+                "Unclassified artifact transport failure", "access"
+            ) from error
+        raise WorkflowMetadataError(
+            "Artifact transport unavailable", "access"
+        ) from error
     except Exception:
         raise AdapterError(
             ("Invalid or unavailable family pacing artifact"), ("access")
         ) from None
 
 
-def source_file_digest():
+def source_file_digest(path=None):
     """Hash this standalone implementation without retaining its contents."""
-    descriptor = os.open(__file__, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    path = path or __file__
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(descriptor, "rb") as stream:
         info = os.fstat(stream.fileno())
-        current = os.stat(__file__, follow_symlinks=False)
+        current = os.stat(path, follow_symlinks=False)
         if (
             not stat.S_ISREG(info.st_mode)
             or info.st_uid != os.getuid()
@@ -2751,7 +2972,7 @@ def source_file_digest():
         ):
             raise AdapterError("Unsafe implementation file", "access")
         content = stream.read(5_000_001)
-        current = os.stat(__file__, follow_symlinks=False)
+        current = os.stat(path, follow_symlinks=False)
         if (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino):
             raise AdapterError("Implementation file changed", "access")
     if len(content) > 5_000_000:
@@ -2922,10 +3143,72 @@ def invalidate_family_artifact():
         invalidate_owned_artifact(root, directory)
 
 
+def prewire_namespace_empty():
+    """Reject retained modern or legacy journals without touching them."""
+    directory = os.path.join(
+        tempfile.gettempdir(), SOURCE_ID + "-pacing-" + str(os.getuid())
+    )
+    descriptor = None
+    try:
+        descriptor = os.open(
+            directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        )
+        info = os.fstat(descriptor)
+        if (
+            info.st_uid != os.getuid()
+            or info.st_mode & 0o077
+            or not stat.S_ISDIR(info.st_mode)
+            or os.listdir(descriptor)
+        ):
+            return False
+        current = os.stat(directory, follow_symlinks=False)
+        if (info.st_dev, info.st_ino) != (current.st_dev, current.st_ino):
+            return False
+        if _STATE_PARENT_FD is not None:
+            state_parent(directory)
+        return True
+    except FileNotFoundError:
+        return _STATE_PARENT_FD is None and _STATE_PATH is None
+    except OSError:
+        return False
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+
+
+def prewire_receipt_allowed():
+    """A metadata-only failure cannot attest any publisher state."""
+    return (
+        _PREWIRE_FAILURE
+        and not _PUBLISHER_ENTERED
+        and not _RESTORED
+        and not _STATE_TRUSTED
+        and not _PUBLISHER_GATE_FAILED
+        and not _GUARD_FATAL
+        and not _METADATA_CLOSE_FAILED
+        and _LAST_KNOWN_STATE is None
+        and _GUARD_FD is None
+        and not _GUARD_CREATED
+        and not _GUARD_DIRTY
+        and not _GUARD_LOCKS
+        and not _JOURNAL_NEW
+        and prewire_namespace_empty()
+    )
+
+
+def verify_export_authority(prewire):
+    if prewire:
+        if not prewire_receipt_allowed():
+            raise AdapterError("Prewire receipt authority lost", "access")
+    else:
+        journal_verify()
+
+
 def export_family_artifact():
     """Export healthy state; invalidate owned stale output on failure."""
     path = os.environ.get("TALTECH_PACING_ARTIFACT_PATH")
-    if not path or not (_STATE_TRUSTED or _PUBLISHER_GATE_FAILED):
+    prewire = prewire_receipt_allowed()
+    if not path or not (_STATE_TRUSTED or _PUBLISHER_GATE_FAILED or prewire):
         return
     configured = os.environ.get("RUNNER_TEMP", "")
     if not configured or not os.path.isabs(configured):
@@ -2997,16 +3280,16 @@ def export_family_artifact():
                 "Publisher completion gate cannot be exported", "access"
             )
         run_id, attempt = current_run_identity()
-        with locked_budget():
-            state = load_budget()
-            if state["in_flight"]:
-                raise AdapterError(
-                    "Unsettled state cannot be exported", "access"
-                )
+        state = None
+        if not prewire:
+            with locked_budget():
+                state = load_budget()
+                if state["in_flight"]:
+                    raise AdapterError("Unsettled state cannot be exported", "access")
         if not re.fullmatch(r"[0-9a-f]{40}", os.environ.get("GITHUB_SHA", "")):
             raise AdapterError("Exact export head required", "access")
         envelope = {
-            "schema": 1,
+            "schema": 2 if prewire else 1,
             "repository": "YouthOpps/data-pipeline",
             "run_id": run_id,
             "run_attempt": attempt,
@@ -3042,7 +3325,7 @@ def export_family_artifact():
             guard = os.dup(descriptor)
             output_handles = (descriptor, guard)
             io_artifact_descriptor(guard, identity)
-            with locked_budget():
+            with contextlib.nullcontext() if prewire else locked_budget():
                 writer = os.dup(descriptor)
                 try:
                     io_artifact_descriptor(writer, identity)
@@ -3111,9 +3394,9 @@ def export_family_artifact():
                     # reader validation/read failed before reader_identity.
                     io_close_owned_descriptor(check, identity)
                 check_deadline()
-                journal_verify()
+                verify_export_authority(prewire)
                 io_mark_pacing_artifact_ready(parent, root)
-                journal_verify()
+                verify_export_authority(prewire)
                 io_artifact_descriptor(descriptor, identity)
                 io_artifact_descriptor(guard, identity)
                 named = os.stat(name, dir_fd=parent, follow_symlinks=False)
@@ -3190,11 +3473,183 @@ def export_family_artifact():
             raise close_error
 
 
+def read_owned_attempt(identity):
+    """Read only the exact completed attempt's authenticated owned artifact."""
+    run_id, attempt, source = identity
+    result = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    artifacts = result.get("artifacts")
+    if (
+        not isinstance(artifacts, list)
+        or result.get("total_count") != len(artifacts)
+        or len(artifacts) > 100
+    ):
+        raise AdapterError("Incomplete newest artifact inventory", "access")
+    matches = [
+        a
+        for a in artifacts
+        if a.get("name") == f"{_ARTIFACT_NAME}-{attempt}"
+    ]
+    if (
+        len(matches) != 1
+        or matches[0].get("expired") is not False
+        or type(matches[0].get("id")) is not int
+        or matches[0]["id"] <= 0
+        or matches[0].get("workflow_run", {}).get("id") != run_id
+        or matches[0].get("workflow_run", {}).get("head_sha")
+        != _ATTEMPT_HEADS.get((run_id, attempt))
+        or type(matches[0].get("size_in_bytes")) is not int
+        or not 0 < matches[0]["size_in_bytes"] <= 32768
+        or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}", matches[0].get("digest", "")
+        )
+    ):
+        raise AdapterError(
+            "Newest mature attempt lacks exact trusted state", "access"
+        )
+    return download_inert_artifact(
+        identity, matches[0]["id"], matches[0]["digest"]
+    )
+
+
+def select_owned_attempt(ordered):
+    """Skip only reviewed prewire evidence, never missing publisher state."""
+    global _SCANNED_INCOMING, _PREWIRE_COMPLETED
+    historical_gap = False
+    for candidate in reversed(ordered):
+        identity = candidate[2:]
+        run_id, attempt, _ = identity
+        if run_id == _REVIEWED_PREWIRE["run_id"]:
+            if (
+                attempt != 1
+                or _ATTEMPT_HEADS.get((run_id, attempt))
+                != _REVIEWED_PREWIRE["head_sha"]
+                or _SCANNED_JOB_DIGESTS.get((run_id, attempt, 1))
+                != _REVIEWED_PREWIRE["jobs_sha256"]
+            ):
+                raise AdapterError("Reviewed prewire evidence changed", "access")
+            if source_revision_digest(_REVIEWED_PREWIRE["head_sha"]) != (
+                _REVIEWED_PREWIRE["adapter_sha256"]
+            ):
+                raise AdapterError("Reviewed prewire implementation changed", "access")
+            artifacts = workflow_api(
+                f"/actions/runs/{run_id}/artifacts?per_page=100"
+            )
+            if artifacts.get("total_count") != 0 or artifacts.get("artifacts") != []:
+                raise AdapterError("Reviewed prewire inventory changed", "access")
+            _PREWIRE_COMPLETED = max(_PREWIRE_COMPLETED, candidate[0])
+            historical_gap = True
+            continue
+        if historical_gap and (run_id, attempt) != (
+            _REVIEWED_PREWIRE["predecessor"], 1
+        ):
+            raise AdapterError("Reviewed prewire predecessor changed", "access")
+        if run_id in _LEGACY_HEADS:
+            return identity
+        incoming = read_owned_attempt(identity)
+        if incoming is None:
+            _PREWIRE_COMPLETED = max(_PREWIRE_COMPLETED, candidate[0])
+            if historical_gap:
+                raise AdapterError("Reviewed predecessor has no state", "access")
+            continue
+        _SCANNED_INCOMING = incoming
+        return identity
+    raise AdapterError("No owned publisher state behind prewire receipts", "access")
+
+
+def restore_reviewed_native_handoff(incoming, latest):
+    """MAX-merge only the exact reviewed hosted native terminal owner."""
+    marker = _REVIEWED_NATIVE_HANDOFF
+    if marker is None or latest != (46608568008, 1, SOURCE_ID):
+        return incoming
+    expected = {
+        "run_id", "head_sha", "workflow_id", "job_id", "artifact_id",
+        "artifact_digest", "adapter_sha256", "state_sha256", "completed_at",
+    }
+    if not isinstance(marker, dict) or set(marker) != expected:
+        raise AdapterError("Invalid reviewed native handoff", "access")
+    run_id = marker["run_id"]
+    if any(type(marker[key]) is not int or marker[key] <= 0 for key in (
+        "run_id", "workflow_id", "job_id", "artifact_id"
+    )):
+        raise AdapterError("Invalid reviewed native owner", "access")
+    run = workflow_api(f"/actions/runs/{run_id}/attempts/1")
+    if (
+        run.get("id") != run_id
+        or type(run.get("run_attempt")) is not int
+        or run.get("run_attempt") != 1
+        or run.get("head_sha") != marker["head_sha"]
+        or run.get("head_branch") != _NATIVE_BRANCH
+        or run.get("workflow_id") != marker["workflow_id"]
+        or run.get("path") != _NATIVE_WORKFLOW
+        or run.get("event") != "push"
+        or run.get("status") != "completed"
+        or run.get("conclusion") != "success"
+        or run.get("repository", {}).get("full_name") != "YouthOpps/data-pipeline"
+        or run.get("head_repository", {}).get("full_name") != "YouthOpps/data-pipeline"
+    ):
+        raise AdapterError("Reviewed native run identity changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    entries = jobs.get("jobs")
+    if jobs.get("total_count") != 1 or not isinstance(entries, list) or len(entries) != 1:
+        raise AdapterError("Reviewed native job inventory changed", "access")
+    job = entries[0]
+    if (
+        job.get("id") != marker["job_id"]
+        or job.get("run_id") != run_id
+        or type(job.get("run_attempt")) is not int
+        or job.get("run_attempt") != 1
+        or job.get("head_sha") != marker["head_sha"]
+        or job.get("head_branch") != _NATIVE_BRANCH
+        or job.get("status") != "completed"
+        or job.get("conclusion") != "success"
+        or job.get("completed_at") != marker["completed_at"]
+    ):
+        raise AdapterError("Reviewed native job identity changed", "access")
+    completed = datetime.fromisoformat(marker["completed_at"].replace("Z", "+00:00"))
+    if completed.utcoffset() is None or completed.timestamp() > time.time() + 1:
+        raise AdapterError("Invalid native completion chronology", "access")
+    inventory = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    artifacts = inventory.get("artifacts")
+    if not isinstance(artifacts, list) or inventory.get("total_count") != len(artifacts):
+        raise AdapterError("Incomplete native artifact inventory", "access")
+    matches = [item for item in artifacts if item.get("name") == _ARTIFACT_NAME + "-1"]
+    if len(matches) != 1:
+        raise AdapterError("Reviewed native owned artifact missing", "access")
+    artifact = matches[0]
+    if (
+        artifact.get("id") != marker["artifact_id"]
+        or artifact.get("expired") is not False
+        or artifact.get("digest") != marker["artifact_digest"]
+        or artifact.get("workflow_run", {}).get("id") != run_id
+        or artifact.get("workflow_run", {}).get("head_sha") != marker["head_sha"]
+        or source_revision_digest(marker["head_sha"]) != marker["adapter_sha256"]
+    ):
+        raise AdapterError("Reviewed native artifact ownership changed", "access")
+    prior_head = _ATTEMPT_HEADS.get((run_id, 1))
+    _ATTEMPT_HEADS[(run_id, 1)] = marker["head_sha"]
+    try:
+        state = download_inert_artifact(
+            (run_id, 1, SOURCE_ID), marker["artifact_id"], marker["artifact_digest"]
+        )
+    finally:
+        if prior_head is None:
+            _ATTEMPT_HEADS.pop((run_id, 1), None)
+        else:
+            _ATTEMPT_HEADS[(run_id, 1)] = prior_head
+    if state is None or state["in_flight"] or hashlib.sha256(
+        json.dumps(state, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest() != marker["state_sha256"]:
+        raise AdapterError("Reviewed native terminal state changed", "access")
+    combined = merge_budget(incoming, state)
+    combined["until"] = max(combined["until"], completed.timestamp() + 60)
+    return combined
+
+
 def restore_family_artifact():
     """Require exact history for the reviewed legacy state handoff."""
     global _RESTORED, _STATE_TRUSTED, _RESTORED_LATEST, _RESTORED_HISTORY
     global _VERIFIED_REMOTE_CREATE
-    if _RESTORED and os.environ.get("GITHUB_ACTIONS") == "true":
+    if _RESTORED and os.environ.get("GITHUB_ACTIONS") == "true" and not _NATIVE_AUTHENTICATED:
         return
     _STATE_TRUSTED = False
     latest = latest_family_run()
@@ -3263,46 +3718,19 @@ def restore_family_artifact():
                 )
             incoming = validate_budget(marker["state"])
     else:
-        result = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
-        artifacts = result.get("artifacts")
-        if (
-            not isinstance(artifacts, list)
-            or result.get("total_count") != len(artifacts)
-            or len(artifacts) > 100
-        ):
-            raise AdapterError("Incomplete newest artifact inventory", "access")
-        matches = [
-            a
-            for a in artifacts
-            if a.get("name") == f"{_ARTIFACT_NAME}-{attempt}"
-        ]
-        if (
-            len(matches) != 1
-            or matches[0].get("expired") is not False
-            or type(matches[0].get("id")) is not int
-            or matches[0]["id"] <= 0
-            or matches[0].get("workflow_run", {}).get("id") != run_id
-            or matches[0].get("workflow_run", {}).get("head_sha")
-            != _ATTEMPT_HEADS.get((run_id, attempt))
-            or type(matches[0].get("size_in_bytes")) is not int
-            or not 0 < matches[0]["size_in_bytes"] <= 32768
-            or not re.fullmatch(
-                r"sha256:[0-9a-f]{64}", matches[0].get("digest", "")
-            )
-        ):
-            raise AdapterError(
-                "Newest mature attempt lacks exact trusted state", "access"
-            )
-        incoming = download_inert_artifact(
-            latest, matches[0]["id"], matches[0]["digest"]
-        )
+        if _SCANNED_INCOMING is None:
+            raise AdapterError("Selected attempt lacks owned state", "access")
+        incoming = _SCANNED_INCOMING
+    incoming = restore_reviewed_native_handoff(incoming, latest)
     if run_id not in _LEGACY_HEADS:
         _VERIFIED_REMOTE_CREATE = incoming
     try:
         with locked_budget():
             local = load_budget()
             combined = merge_budget(local, incoming)
-            combined["until"] = max(combined["until"], time.time() + 60)
+            combined["until"] = max(
+                combined["until"], time.time() + 60, _PREWIRE_COMPLETED + 60
+            )
             write_budget(combined)
             if combined["in_flight"]:
                 raise AdapterError("Unsettled newest publisher state", "access")
@@ -3674,9 +4102,13 @@ def run():
 
 
 def main():
+    global _PREWIRE_FAILURE
     with execution():
         try:
             return run()
+        except WorkflowMetadataError:
+            _PREWIRE_FAILURE = True
+            raise
         except PhaseExpired:
             print(
                 json.dumps(
