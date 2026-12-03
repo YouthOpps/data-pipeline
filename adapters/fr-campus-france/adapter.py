@@ -1584,7 +1584,9 @@ def locked_budget():
 def load_budget():
     raw = journal_read()
     if not raw and _GUARD_CREATED and journal_creation_allowed():
-        return empty_budget(time.time())
+        if _GUARD_RESTORE_INCOMING is None:
+            raise AdapterError("Verified restore owner missing", "access")
+        return copy.deepcopy(validate_budget(_GUARD_RESTORE_INCOMING))
     if len(raw) > 16384:
         raise AdapterError("Oversized publisher pacing state", "access")
     try:
@@ -1631,12 +1633,7 @@ def workflow_api(path):
 _QA_REF = "refs/heads/qa/campus543-native"
 _QA_WORKFLOW = ".github/workflows/qa-campus543-native.yml"
 _QA_OBSERVER = ".github/qa/campus543-native.py"
-_QA_AUTHORITY = {
-    "evidence": "https://github.com/YouthOpps/data-pipeline/issues/543#issuecomment-7371478632",
-    "observer_sha256": "5e62417c4775187c7a74af12c3175ed62fcca389590531b38e673a4f0b3b091d",
-    "workflow_blob": "4f7fddf4bcaa6e203a6f79827c5f74b86244175a",
-    "expires_at": 1796299200,
-}
+_QA_AUTHORITY = None
 _QA_ADMITTED = None
 _QA_FIRST_WIRE_CHECKED = False
 _QA_PREDECESSOR = (46579398219, 1, SOURCE_ID)
@@ -2181,6 +2178,7 @@ def restore_family_artifact():
         identity = older[-1][2:]
     if native_qa_context() and identity != _QA_PREDECESSOR:
         raise AdapterError("Native predecessor changed", "access")
+    incoming = native_handoff_floor(incoming, identity)
     incoming = apply_reviewed_floor(incoming)
     for end in _PREWIRE_CHAIN_ENDS:
         incoming["not_before"] = max(incoming["not_before"], end + 120)
@@ -2975,6 +2973,7 @@ _GUARD_COLLECTION_ID = None
 _GUARD_NEW_DIRECTORY = False
 _GUARD_FAILED_STATE = None
 _GUARD_REMOTE_INITIALIZING = False
+_GUARD_RESTORE_INCOMING = None
 
 
 def journal_generation(info):
@@ -3550,14 +3549,16 @@ def journal_mark_mature():
 @contextlib.contextmanager
 def journal_restore_scope(incoming):
     """Authorize creation only from the original verified incoming state."""
-    global _GUARD_REMOTE_INITIALIZING
+    global _GUARD_REMOTE_INITIALIZING, _GUARD_RESTORE_INCOMING
     validate_budget(incoming)
     if _GUARD_REMOTE_INITIALIZING:
         raise AdapterError("Nested publisher restore refused", "access")
     _GUARD_REMOTE_INITIALIZING = True
+    _GUARD_RESTORE_INCOMING = copy.deepcopy(incoming)
     try:
         yield
     finally:
+        _GUARD_RESTORE_INCOMING = None
         _GUARD_REMOTE_INITIALIZING = False
 
 
@@ -4678,6 +4679,212 @@ def upgrade_legacy_budget(value):
     return validate_budget(upgraded)
 
 
+_NATIVE543_HANDOFF = {
+    "evidence": "https://github.com/YouthOpps/data-pipeline/issues/543#issuecomment-7371905045",
+    "run_id": 47061396947,
+    "attempt": 1,
+    "head": "5f0b611dcc1289bc228fb3c2279908980a99595c",
+    "workflow_id": 439321546,
+    "job_id": 144097508140,
+    "completed_at": "2026-12-03T07:56:01Z",
+    "artifact_id": 15697208607,
+    "artifact_digest": "sha256:876ee4284b2e2f7176ae2eb0d8f3b14929de210fa5e9fe27d989d393ca1b413f",
+    "state_sha256": "b0dc87454d5e48d572ab27313a860894e7f9ca5d8d6dd020a74fecddcf68ce50",
+    "state": {
+        "blocked": False,
+        "completed": 1796284553.7887676,
+        "completed_flight_id": "997f1da8de2dec140553c268de886ba5",
+        "completed_request_id": "f9770dcbd9a3791c16627c55698ad99c",
+        "family": "youthopps-campus-france-publisher-v1",
+        "flight_id": "997f1da8de2dec140553c268de886ba5",
+        "flight_kind": "policy",
+        "flight_started": 1796284345.7470024,
+        "in_flight": False,
+        "interval": 12.2,
+        "last_inventory_completed": 1796284553.763327,
+        "legacy_policy_history_unknown": True,
+        "legacy_rate_history_unknown": True,
+        "not_before": 1796284565.9887676,
+        "observed_at": 1796284553.7887676,
+        "page_interval": 30,
+        "rate_limit_strikes": 0,
+        "rate_limit_until": 0,
+        "request_id": "f9770dcbd9a3791c16627c55698ad99c",
+        "request_inventory": True,
+        "request_outcome": "response_assessed",
+        "request_started": 1796284552.9575038,
+        "schema": 3,
+        "starts": [
+            1796284496.4150686,
+            1796284509.4689398,
+            1796284522.1689246,
+            1796284552.9575038,
+        ],
+    },
+}
+
+
+def native_handoff_floor(incoming, identity):
+    """Preserve the accepted genuine native terminal owner before production."""
+    if native_qa_context():
+        return incoming
+    proof = _NATIVE543_HANDOFF
+    required = {
+        "evidence",
+        "run_id",
+        "attempt",
+        "head",
+        "workflow_id",
+        "job_id",
+        "completed_at",
+        "artifact_id",
+        "artifact_digest",
+        "state_sha256",
+        "state",
+    }
+    if (
+        type(proof) is not dict
+        or set(proof) != required
+        or proof["attempt"] != 1
+        or not re.fullmatch(
+            r"https://github\.com/YouthOpps/data-pipeline/issues/543#issuecomment-[1-9][0-9]*",
+            proof.get("evidence", ""),
+        )
+        or not re.fullmatch("[0-9a-f]{40}", proof.get("head", ""))
+        or not re.fullmatch(
+            "sha256:[0-9a-f]{64}", proof.get("artifact_digest", "")
+        )
+        or any(
+            type(proof.get(k)) is not int or proof[k] <= 0
+            for k in ("run_id", "workflow_id", "job_id", "artifact_id")
+        )
+    ):
+        raise AdapterError(
+            "Accepted native terminal handback is OFF", "access"
+        )
+    floor = validate_budget(copy.deepcopy(proof["state"]))
+    if (
+        hashlib.sha256(canonical_state(floor)).hexdigest()
+        != proof["state_sha256"]
+    ):
+        raise AdapterError("Native terminal state digest changed", "access")
+    if identity == _QA_PREDECESSOR:
+        verify_native_handoff(proof)
+    else:
+        successor = _IDENTITIES.get(identity[:2], {})
+        began = datetime.fromisoformat(
+            successor["run_started_at"].replace("Z", "+00:00")
+        )
+        ended = datetime.fromisoformat(
+            proof["completed_at"].replace("Z", "+00:00")
+        )
+        if began <= ended or any(
+            incoming[k] < floor[k]
+            for k in (
+                "completed",
+                "interval",
+                "page_interval",
+                "rate_limit_until",
+                "rate_limit_strikes",
+                "last_inventory_completed",
+            )
+        ):
+            raise AdapterError(
+                "Newer owned state lost native restrictions", "access"
+            )
+        if floor["blocked"] and not incoming["blocked"]:
+            raise AdapterError(
+                "Newer owned state lost native refusal", "access"
+            )
+    return merge_budgets(
+        incoming, floor, max(incoming["observed_at"], floor["observed_at"])
+    )
+
+
+def verify_native_handoff(proof):
+    run, attempt = proof["run_id"], proof["attempt"]
+    exact = workflow_api(f"/actions/runs/{run}/attempts/{attempt}")
+    if any(
+        exact.get(k) != v
+        for k, v in {
+            "id": run,
+            "run_attempt": attempt,
+            "head_sha": proof["head"],
+            "workflow_id": proof["workflow_id"],
+            "path": _QA_WORKFLOW,
+            "head_branch": _QA_REF.removeprefix("refs/heads/"),
+            "status": "completed",
+            "conclusion": "success",
+        }.items()
+    ) or any(
+        exact.get(k, {}).get("full_name") != "YouthOpps/data-pipeline"
+        for k in ("repository", "head_repository")
+    ):
+        raise AdapterError("Accepted native attempt changed", "access")
+    jobs = workflow_api(
+        f"/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"
+    )
+    rows = jobs.get("jobs")
+    if (
+        jobs.get("total_count") != 1
+        or not isinstance(rows, list)
+        or len(rows) != 1
+    ):
+        raise AdapterError("Accepted native job inventory changed", "access")
+    if any(
+        rows[0].get(k) != v
+        for k, v in {
+            "id": proof["job_id"],
+            "run_id": run,
+            "run_attempt": attempt,
+            "head_sha": proof["head"],
+            "name": "native",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": proof["completed_at"],
+        }.items()
+    ):
+        raise AdapterError("Accepted native job changed", "access")
+    artifacts = workflow_api(f"/actions/runs/{run}/artifacts?per_page=100")
+    rows = artifacts.get("artifacts")
+    if (
+        not isinstance(rows, list)
+        or artifacts.get("total_count") != len(rows)
+        or len(rows) > 100
+    ):
+        raise AdapterError(
+            "Accepted native artifact inventory changed", "access"
+        )
+    owned = [x for x in rows if x.get("name") == _ARTIFACT_NAME + "-1"]
+    if len(owned) != 1:
+        raise AdapterError("Accepted native owned artifact absent", "access")
+    item = owned[0]
+    if (
+        item.get("id") != proof["artifact_id"]
+        or item.get("expired") is not False
+        or item.get("digest") != proof["artifact_digest"]
+        or item.get("workflow_run", {}).get("id") != run
+        or item["workflow_run"].get("head_sha") != proof["head"]
+        or item["workflow_run"].get("head_branch")
+        != _QA_REF.removeprefix("refs/heads/")
+    ):
+        raise AdapterError(
+            "Accepted native artifact ownership changed", "access"
+        )
+    previous_identity = _IDENTITIES.get((run, attempt))
+    _IDENTITIES[(run, attempt)] = exact
+    try:
+        state = download_inert_artifact(
+            (run, attempt, SOURCE_ID), item["id"], item["digest"]
+        )
+    finally:
+        if previous_identity is None:
+            _IDENTITIES.pop((run, attempt), None)
+        else:
+            _IDENTITIES[(run, attempt)] = previous_identity
+    if canonical_state(state) != canonical_state(proof["state"]):
+        raise AdapterError("Accepted native terminal bytes changed", "access")
+
 def apply_reviewed_floor(incoming):
     reviewed_transition()
     floor = validate_budget(copy.deepcopy(_KNOWN_FLOOR))
@@ -4692,10 +4899,17 @@ def apply_reviewed_floor(incoming):
             )
         ):
             raise AdapterError("Campus France hosted handoff is OFF", "access")
+        hosted_floor = validate_budget(_CAMPUS417_HOSTED_FLOOR)
+        # Joining historical evidence must not make its owner newer than the
+        # genuine current predecessor or accepted native terminal owner.
         floor = merge_budgets(
-            floor, validate_budget(_CAMPUS417_HOSTED_FLOOR), time.time()
+            floor,
+            hosted_floor,
+            max(floor["observed_at"], hosted_floor["observed_at"]),
         )
-    return merge_budgets(incoming, floor, time.time())
+    return merge_budgets(
+        incoming, floor, max(incoming["observed_at"], floor["observed_at"])
+    )
 
 
 def verified_predecessor_artifact(identity):

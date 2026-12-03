@@ -354,4 +354,28 @@ existing startup quiet period. Source concurrency remains shared with normal
 production. The source's bounded finalizer exports its genuine QA-owned terminal
 state before closing journal descriptors. A separate independently reviewed
 terminal-state handback is required before production resumes; a passing
-collection alone does not authorize restoring the pre-QA allowance.
+collection alone does not authorize restoring the pre-QA allowance. The one-use QA authority is retired in the production candidate.
+
+The authorized hosted native run `47061396947/1` completed on December 3, 2026
+with 379 complete raw and current records. All eight physical responses and
+19 successful journal writes were retained for private independent review;
+actual raw/current IDs matched the pinned website consumer. No actual collected
+record was expired; the valid-empty consumer case remained a separately labeled
+check. Minimum observed physical/inventory gaps were 12.2167/30.0254 seconds.
+The actual terminal journal matched the genuine QA-owned exported envelope.
+
+Production handback binds that exact run, successful job, immutable producer,
+owned archive digest and terminal-state digest. On the first resumed production
+restore, the original authenticated predecessor and the actual QA archive are
+both verified. The QA terminal state is merged first, and historical floors
+retain their original observation chronology while being combined. Only the
+final merge into the owned journal advances observation time. Newly authorized
+empty journal creation starts from the verified incoming state itself, rather
+than a fresh empty budget. Existing newer journals retain their own identities
+and stronger constraints; established empty/missing journals remain errors.
+This preserves actual request/flight IDs as
+well as numeric restrictions. A later normal owner must start after the QA job
+finished and retain its constraints; the immutable accepted floor continues to
+join MAX values and request history without requiring a perpetually retained QA
+archive. Missing, changed, pending or downgraded evidence stops access. This
+handoff does not make a missing newer production artifact eligible for fallback.
