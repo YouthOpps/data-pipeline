@@ -1,7 +1,7 @@
 name: Rausvonzuhaus 549 complete nonpublishing native acceptance
 on:
   push:
-    branches: [qa/raus549-native]
+    branches: [qa/raus549-native-r2]
 permissions:
   contents: read
   actions: read

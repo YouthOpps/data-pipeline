@@ -42,10 +42,12 @@ _COUNTRIES = dict(
         "Israel|Fidschi|Dominikanische Republik|Malawi|Tschechien|Chile|"
         "Griechenland|Niederlande|Nepal|Kenia|Philippinen|Indonesien|Litauen|"
         "Italien|Kasachstan|Albanien|Brasilien|Bolivien|Mosambik|Kosovo|"
-        "Bosnien und Herzegowina|Lesotho".split("|"),
+        "Bosnien und Herzegowina|Lesotho|Ungarn|Argentinien|Guatemala|Mexiko|"
+        "Schweden|Japan|Sambia|Bulgarien|Madagaskar".split("|"),
         "FR US DE KR IS AT TG EC IN UG TZ TH KH CO RS GE PE GH ZA RW GB AU IE "
         "NO BE CA ES RO CR PT EE FI NZ PL CH KG DK NA BW VN IL FJ DO MW CZ CL "
-        "GR NL NP KE PH ID LT IT KZ AL BR BO MZ XK BA LS".split(),
+        "GR NL NP KE PH ID LT IT KZ AL BR BO MZ XK BA LS "
+        "HU AR GT MX SE JP ZM BG MG".split(),
     )
 )
 
@@ -144,8 +146,13 @@ def card_record(card, today):
     if age is None or period is None or closing is None:
         raise AdapterError("Unsupported vacancy age or date format", "parse")
     minimum, maximum = map(int, age.groups())
+    age_note = ""
     if not 0 <= minimum <= maximum <= 120:
-        raise AdapterError("Invalid vacancy age range", "parse")
+        minimum = maximum = None
+        age_note = (
+            "Publisher lists an inconsistent age range ("
+            + paragraphs[1] + "); confirm eligibility with the provider. "
+        )
     start, end = map(calendar_date, period.groups())
     deadline = calendar_date(closing[1])
     if start > end or deadline > end:
@@ -160,10 +167,13 @@ def card_record(card, today):
     elif programme in (
         "Jugendbegegnung",
         "Langfristiger individueller Schüleraustausch",
+        "Berufsbildung",
     ):
         categories = ["training"]
     elif programme == "Praktikum für Studierende":
         categories = ["internships"]
+    elif programme == "zis-Reisestipendium":
+        categories = ["scholarships"]
     else:
         raise AdapterError(
             "Unsupported vacancy programme: " + programme, "parse"
@@ -211,6 +221,7 @@ def card_record(card, today):
         summary=(
             f"{programme}; {paragraphs[1]}; {paragraphs[2]}. "
             f"Projekt: {paragraphs[3]}. {paragraphs[4]}. "
+            f"{age_note}"
             "Nationalitätsvoraussetzungen, Kosten und Leistungen sind "
             "in der Angebotskarte nicht angegeben. Quelle: rausvonzuhaus.de."
         ),
@@ -813,7 +824,7 @@ def validate_records(records, *, allow_empty=False):
         if dates[0] > dates[1] or dates[2] > dates[1]:
             raise AdapterError("Inconsistent vacancy dates", "validate")
         minimum, maximum = record.get("age_min"), record.get("age_max")
-        if (
+        if not (minimum is None and maximum is None) and (
             type(minimum) is not int
             or type(maximum) is not int
             or not 0 <= minimum <= maximum <= 120
@@ -2010,7 +2021,10 @@ def execution():
         finally:
             manager, _ARTIFACT_CONTEXT = _ARTIFACT_CONTEXT, None
             if manager is not None:
-                error = primary or cleanup
+                # A parsing/publication error does not invalidate a successfully
+                # exported, settled journal. Only custody/cleanup failure can
+                # revoke that export; the original error remains primary below.
+                error = cleanup
                 if error is None and _PUBLISHER_GATE_FAILED:
                     error = AdapterError(
                         "Publisher export became untrusted", "access"
@@ -3119,8 +3133,7 @@ def artifact_output(path, cleanup_only=False):
 def workflow_mode_guard():
     """Check workflow state before history, journal creation or access."""
     if native_mode_549():
-        native_qa_admission_549()
-        return
+        return native_qa_admission_549()
     result = workflow_api("/actions/workflows/fetch-de-rausvonzuhaus.yml")
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
     if (
@@ -3245,11 +3258,11 @@ def pacing_not_ready():
         workflow_output_signal(False)
 
 
-def current_job_context():
+def current_job_context(native_context=None):
     """Bind the executing source job and retain its actual30-minute deadline."""
     global _RUN_END
     if native_mode_549():
-        _, job = native_qa_admission_549()
+        _, job = native_context or native_qa_admission_549()
         try:
             started = datetime.fromisoformat(job["started_at"].replace("Z", "+00:00"))
             elapsed = time.time() - started.timestamp()
@@ -3312,8 +3325,6 @@ def current_job_context():
         or job.get("head_sha") != head
         or job.get("head_branch") != "main"
         or job.get("name") != "collect"
-        or job.get("workflow_name")
-        != "Rausvonzuhaus 549 complete nonpublishing native acceptance"
         or job.get("status") != "in_progress"
         or job.get("workflow_name") != "fetch-" + SOURCE_ID
         or "conclusion" not in job
@@ -5310,7 +5321,7 @@ _RESTORED_GAP_549 = False
 
 # The private native authority is OFF in the delivered producer. A reviewed
 # unique branch may bind the original test, observer and immutable workflow.
-_NATIVE_549 = {'branch': 'qa/raus549-native', 'workflow_path': '.github/workflows/qa-raus549-native.yml', 'workflow_blob': '9b7cb14c92f14b14e559e0472cb0b86d403f2f1c', 'observer_path': '.github/qa/raus549-native.py', 'observer_sha256': 'f27df981c4325c00afa562539d49e7fd72ce76082c50aad887327c2b978746eb', 'test_sha256': 'd0c1723a84e39113f8c2f2bfbb5d2c6cdf9a5833bf0fe3da61c4184e3a9f974e', 'source_sha256': 'adaa55dd1973f6a862184d57058aa9413918bdc9b28762a3bcf17785b163472a', 'not_after': 1796329800.0}
+_NATIVE_549 = {'branch': 'qa/raus549-native-r2', 'workflow_path': '.github/workflows/qa-raus549-native-r2.yml', 'workflow_blob': 'baabaddc6b303c8ee2c5f6434957043d25c475c4', 'observer_path': '.github/qa/raus549-native.py', 'observer_sha256': '83233c2fab80d9bca18f09e0a222095eee5be21ea025965e8dc7c3896eecb329', 'test_sha256': 'd0c1723a84e39113f8c2f2bfbb5d2c6cdf9a5833bf0fe3da61c4184e3a9f974e', 'source_sha256': 'd36ebfba9ca7e354d7e62ac301a580247fa1d2ea406a320195de55830fcfe7bb', 'not_after': 1796329800.0}
 
 
 def native_mode_549():
@@ -5463,6 +5474,145 @@ def native_qa_admission_549():
     return run, job
 
 
+_FAILED_NATIVE_PREDECESSOR_549 = "3d40a6742267e45969a2a2d9eb4cbfbff56296c1e29de1b05f635fda7909ff82"
+_FAILED_NATIVE_TERMINAL_549 = (
+    "eyJibG9ja2VkIjpmYWxzZSwiY29tcGxldGVkIjoxNzk2MzI2MDc0LjI5MTkwOSwiY29tcGxl"
+    "dGVkX2ZsaWdodF9pZCI6IjM4Y2M0YzkwNjZiN2YzNTc1ZTFlYmM0NzJmZDE4MTk2IiwiY29t"
+    "cGxldGVkX3JlcXVlc3RfaWQiOiIwODgyY2JlYzgxZWQ3ZTIyZDgzMzNiN2QyZmQyZGZkNCIs"
+    "ImZhbWlseSI6InlvdXRob3Bwcy1kZS1yYXVzdm9uenVoYXVzLXB1Ymxpc2hlci12MSIsImZs"
+    "aWdodF9pZCI6IjM4Y2M0YzkwNjZiN2YzNTc1ZTFlYmM0NzJmZDE4MTk2IiwiZmxpZ2h0X2tp"
+    "bmQiOiJwb2xpY3kiLCJmbGlnaHRfc3RhcnRlZCI6MTc5NjMyNjA3NC4wODE5NSwiaW5fZmxp"
+    "Z2h0IjpmYWxzZSwiaW50ZXJ2YWwiOjE4MC4wLCJsYXN0X2ludmVudG9yeV9jb21wbGV0ZWQi"
+    "OjE3OTYzMjYwNzQuMDc3MzAxLCJsZWdhY3lfcmF0ZV9oaXN0b3J5X3Vua25vd24iOnRydWUs"
+    "Im5vdF9iZWZvcmUiOjE3OTYzMjYyNTQuMjkxOTA5LCJvYnNlcnZlZF9hdCI6MTc5NjMyNjA3"
+    "NC4yOTE5MDksInBhZ2VfaW50ZXJ2YWwiOjMwLCJyYXRlX2xpbWl0X3N0cmlrZXMiOjAsInJh"
+    "dGVfbGltaXRfdW50aWwiOjAsInJlcXVlc3RfaWQiOiIwODgyY2JlYzgxZWQ3ZTIyZDgzMzNi"
+    "N2QyZmQyZGZkNCIsInJlcXVlc3RfaW52ZW50b3J5Ijp0cnVlLCJyZXF1ZXN0X291dGNvbWUi"
+    "OiJyZXNwb25zZV9hc3Nlc3NlZCIsInJlcXVlc3Rfc3RhcnRlZCI6MTc5NjMyNjA2Ni44NjE4"
+    "Mzg4LCJzY2hlbWEiOjMsInN0YXJ0cyI6WzE3OTYzMjYwNjYuODYxODM4OF19"
+)
+
+def verify_failed_native_549():
+    """Verify the retired exact failed capture and return its genuine terminal."""
+    run_id = 47183819821
+    head = "83c01aaec2c1deec020a6af165ffb285a9f879d9"
+    path = ".github/workflows/qa-raus549-native.yml"
+    workflow_id = 440036874
+    workflow = workflow_api(f"/actions/workflows/{workflow_id}")
+    if (workflow.get("id") != workflow_id or workflow.get("path") != path
+            or workflow.get("state") != "disabled_manually"):
+        raise AdapterError("Prior native workflow is not retired", "access")
+    wrappers = workflow_api(f"/actions/workflows/{workflow_id}/runs?per_page=100")
+    rows = wrappers.get("workflow_runs", [])
+    if (wrappers.get("total_count") != 1 or len(rows) != 1
+            or rows[0].get("id") != run_id or rows[0].get("run_attempt") != 1
+            or rows[0].get("status") != "completed"):
+        raise AdapterError("Prior native attempt frontier changed", "access")
+    run = workflow_api(f"/actions/runs/{run_id}/attempts/1")
+    if (run.get("id") != run_id or run.get("run_attempt") != 1
+            or run.get("head_sha") != head
+            or run.get("head_branch") != "qa/raus549-native"
+            or run.get("path") != path or run.get("workflow_id") != workflow_id
+            or run.get("event") != "push" or run.get("status") != "completed"
+            or run.get("conclusion") != "failure"
+            or run.get("repository", {}).get("full_name") != "YouthOpps/data-pipeline"
+            or run.get("head_repository", {}).get("full_name") != "YouthOpps/data-pipeline"):
+        raise AdapterError("Prior native exact owner changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    if jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1:
+        raise AdapterError("Prior native job inventory changed", "access")
+    job = jobs["jobs"][0]
+    expected_job = {
+        "id": 144530113157, "run_id": run_id, "run_attempt": 1,
+        "head_sha": head, "name": "collect", "status": "completed",
+        "conclusion": "failure", "started_at": "2026-12-03T19:20:05Z",
+        "completed_at": "2026-12-03T19:28:00Z",
+    }
+    if any(job.get(key) != value for key, value in expected_job.items()):
+        raise AdapterError("Prior native exact job changed", "access")
+    inventory = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    artifacts = inventory.get("artifacts", [])
+    if inventory.get("total_count") != 1 or len(artifacts) != 1:
+        raise AdapterError("Prior native capture inventory changed", "access")
+    artifact = artifacts[0]
+    expected_artifact = {
+        "id": 15763393946, "name": "raus549-native-47183819821-1",
+        "digest": "sha256:0200882be5413d0da226c3a4677d598d5f41d3c3b8a0fb80c30eab9806c2535b",
+        "size_in_bytes": 5128483, "expired": False,
+    }
+    if (any(artifact.get(key) != value for key, value in expected_artifact.items())
+            or artifact.get("workflow_run", {}).get("id") != run_id
+            or artifact.get("workflow_run", {}).get("head_sha") != head):
+        raise AdapterError("Prior native encrypted capture changed", "access")
+    for source_path, expected_digest in (
+        ("adapters/de-rausvonzuhaus/adapter.py", "55ffda8276ee488d49ea0aaa60c6515c0f5d5755b8b80ff87f408e5ea1f50d1f"),
+        (".github/qa/raus549-native.py", "f27df981c4325c00afa562539d49e7fd72ce76082c50aad887327c2b978746eb"),
+        (path, "c53176902d879ab51b2d7dfc8e97f38ea1943fba1cc1a5167c228b80f6bf3de3"),
+    ):
+        raw, _ = source_file_549(source_path, head)
+        if hashlib.sha256(raw).hexdigest() != expected_digest:
+            raise AdapterError("Prior native capture producer changed", "access")
+    # This receipt is the complete final successful owned journal write retained
+    # by the reviewed encrypted observer, not a reconstructed settled request.
+    raw = base64.b64decode(_FAILED_NATIVE_TERMINAL_549, validate=True)
+    if hashlib.sha256(raw).hexdigest() != "b6b394e5409b3d55f42761561a98d665c516e9d6a498d54013855fc69411b00e":
+        raise AdapterError("Reviewed failed native terminal changed", "access")
+    state = validate_budget(json.loads(raw))
+    return state
+
+
+def failed_native_state_549(incoming):
+    """Carry only the exact historical recovery into the reviewed new QA."""
+    if not native_mode_549():
+        raise AdapterError("Failed native custody requires reviewed native admission", "access")
+    native_qa_admission_549()
+    state = verify_failed_native_549()
+    if (canonical_digest(incoming) != _FAILED_NATIVE_PREDECESSOR_549
+            or state["in_flight"] or state["blocked"] or incoming["in_flight"]
+            or incoming["blocked"] or not state["legacy_rate_history_unknown"]
+            or any(state[key] < incoming[key] for key in (
+                "interval", "page_interval", "not_before", "rate_limit_until",
+                "rate_limit_strikes", "completed", "observed_at",
+                "last_inventory_completed",
+            ))):
+        raise AdapterError("Failed native terminal weakens retained authority", "access")
+    return state
+
+
+def failed_native_fence_549():
+    """Recheck only mutable prior-QA custody after startup quiet."""
+    run_id = 47183819821
+    head = "83c01aaec2c1deec020a6af165ffb285a9f879d9"
+    path = ".github/workflows/qa-raus549-native.yml"
+    workflow_id = 440036874
+    workflow = workflow_api(f"/actions/workflows/{workflow_id}")
+    if (workflow.get("id") != workflow_id or workflow.get("path") != path
+            or workflow.get("state") != "disabled_manually"):
+        raise AdapterError("Prior native workflow is not retired", "access")
+    wrappers = workflow_api(f"/actions/workflows/{workflow_id}/runs?per_page=100")
+    rows = wrappers.get("workflow_runs", [])
+    if (wrappers.get("total_count") != 1 or len(rows) != 1
+            or rows[0].get("id") != run_id or rows[0].get("run_attempt") != 1
+            or rows[0].get("status") != "completed"
+            or rows[0].get("head_sha") != head
+            or rows[0].get("conclusion") != "failure"):
+        raise AdapterError("Prior native attempt frontier changed", "access")
+    inventory = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    artifacts = inventory.get("artifacts", [])
+    if inventory.get("total_count") != 1 or len(artifacts) != 1:
+        raise AdapterError("Prior native capture inventory changed", "access")
+    artifact = artifacts[0]
+    expected_artifact = {
+        "id": 15763393946, "name": "raus549-native-47183819821-1",
+        "digest": "sha256:0200882be5413d0da226c3a4677d598d5f41d3c3b8a0fb80c30eab9806c2535b",
+        "size_in_bytes": 5128483, "expired": False,
+    }
+    if (any(artifact.get(key) != value for key, value in expected_artifact.items())
+            or artifact.get("workflow_run", {}).get("id") != run_id
+            or artifact.get("workflow_run", {}).get("head_sha") != head):
+        raise AdapterError("Prior native encrypted capture changed", "access")
+
+
 def reviewed_gap_owner_549(latest):
     """Admit only the reviewed no-response loss and exact pre-access suffix."""
     global _RESTORED_GAP_549
@@ -5586,6 +5736,7 @@ def restored_state():
     )
     if _RESTORED_GAP_549:
         incoming = conservative_gap_state_549(incoming, artifact)
+        incoming = failed_native_state_549(incoming)
     if hosted:
         _NEW_NAMESPACE_GRANTED = True
     return production_maintenance_state(incoming)
@@ -6093,13 +6244,15 @@ def prewire_coordination():
     prior = (_PHASE_NAME, _PHASE_END)
     try:
         set_prewire_deadline(_PREWIRE_PROOF_END)
-        workflow_mode_guard()
+        native_context = workflow_mode_guard()
+        if native_mode_549():
+            failed_native_fence_549()
         if current_wrapper_projection() != _RESTORED_WRAPPER_FENCE:
             raise AdapterError(
                 "Full wrapper history changed during quiet", "access"
             )
         if os.environ.get("GITHUB_ACTIONS") == "true":
-            current_job_context()
+            current_job_context(native_context)
         if newest_artifact(_RESTORED_OWNER) != _RESTORED_ARTIFACT:
             raise AdapterError(
                 "Newest owned artifact changed during quiet", "access"
