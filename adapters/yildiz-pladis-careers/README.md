@@ -192,9 +192,9 @@ to initial collection against a noninitial state, even if an old marker is lost.
 
 The daily Action is scheduled for 06:23 UTC, with manual dispatch and pushes to
 main affecting only this adapter or workflow. It serializes the original
-`research-yildiz-pladis` family without cancelling an active attempt. Only the
-source App token can write `YouthOpps/data-source`; workflow metadata uses the
-read-only Actions token. The sole application command is
+`research-yildiz-pladis` family without cancelling an active attempt. Only repository-scoped App tokens can write `YouthOpps/data-source`; the adapter
+renews them before expiry for each publication API call. Workflow metadata uses
+the read-only Actions token. The sole application command is
 `python -B adapters/yildiz-pladis-careers/adapter.py --publish`.
 
 The source duplicates the established owned-artifact protocol locally. Complete
@@ -223,12 +223,22 @@ invalidates only its verified owned inode and disables upload. Valid pending or
 held states are exported as restrictive evidence; they never authorize the next
 run. A lost or interrupted journal cannot export an old settled snapshot.
 
-Collection has its nonrenewable 50-minute hard deadline and cancellation guard;
-the hosted lifecycle is bounded to 55 minutes, with at least two minutes reserved
-from collection for finalization/publication. The 60-minute job includes setup
-and artifact upload. This fits the one-hour publication token lifetime. Neither
-a longer embargo nor a growing inventory truncates coverage: exhaustion fails
-without replacing last-good data.
+Collection has a nonrenewable five-hour hard deadline and cancellation guard.
+The hosted lifecycle is bounded to five hours twenty minutes, and the five-hour
+forty-minute job leaves setup/upload headroom below GitHub's six-hour job limit.
+The deadline is never extended on request, retry, nested operation or token
+renewal. All current physical/inventory spacing, embargoes, refusal scope and
+unknown history remain effective. An inventory too large to finish still fails
+without truncation or replacement of last-good data.
+
+The workflow discovers the configured App installation; its temporary token is
+not passed to the adapter. Each publication request obtains or renews a strictly
+`YouthOpps/data-source`-scoped installation token from the same configured App.
+The standard-library signing/installation checks are source-local, matching the
+existing reviewed Volkswagen approach. The adapter rejects another installation,
+repository or permission set, and credentials never enter publisher requests,
+owned pacing artifacts or diagnostics. Publication after a long complete scan
+therefore does not depend on a token minted before collection.
 
 Publication updates only this source's data/metadata pair through a non-forced
 atomic Git commit. A conflict rereads the branch and retries only when this
@@ -334,3 +344,38 @@ absence still fails. Each observation re-reads the entire listing, and malformed
 or truncated pages still fail immediately. The normal exact-attempt checks,
 quiet-floor proof, owned artifact selection, history fence and all publisher
 restrictions continue to apply.
+
+## Retained rate-limit capacity repair (#540)
+
+The Dec 3 scheduled attempt `47061636343` received a robots HTTP 429. Its actual
+owned artifact `15697642124` retains request spacing 97.6 seconds, inventory
+spacing 240 seconds, three strikes and the existing corporate-origin refusal.
+These are lower bounds, never reset defaults. The original complete native had
+103 responses, so request spacing alone now requires approximately 166 minutes
+for that historical inventory; the old 50-minute collector could not complete it.
+The new fixed runtime and renewable scoped credential address that capacity
+failure. They do not prove the publisher has stopped rate-limiting. Any next 429
+still doubles both current gaps, retains its embargo and ends the attempt without
+another publisher request. The current inventory is not assumed to be 100 jobs.
+
+No documented complete change feed, update watermark or ordering guarantee is
+available in retained publisher evidence. The collector therefore still reads
+fresh robots, the complete opening sitemap, every advertised detail and a
+reconciling closing sitemap. It never uses a first-known-ID stop or substitutes
+cached records for full collection.
+
+The original sole nonpublishing test can run on GitHub Actions only with a
+finite, reviewed `NATIVE_AUTHORITY`, disabled by default. It binds one unique
+first-attempt QA branch/workflow, exact observer/test/workflow bytes and the exact
+latest normal owned artifact. The normal workflow must be paused before
+restoration and again after startup quiet before the first source request.
+Complete normal run/attempt/job ancestry remains authenticated; missing current
+or older state, queued publishers, a new normal owner, changed bindings and all
+publication credentials fail closed. Every native outcome exports its genuine
+owned journal when persistence is valid, including a retained timed restriction;
+a failed native is never reported as a successful collection. A separately
+reviewed exact-state handback is required before normal production resumes.
+
+This change requires independent controls and complete genuine hosted native /
+current-consumer acceptance before production. No current-source recovery is
+claimed by the capacity calculation or historical native summaries.

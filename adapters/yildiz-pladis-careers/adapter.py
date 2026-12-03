@@ -33,6 +33,8 @@ FAMILY = 'research-yildiz-pladis'
 SOURCE = 'yildiz-pladis-careers'
 ORIGIN = 'https://pladis.wd3.myworkdayjobs.com'
 SITEMAP = ORIGIN + '/pladis_Careers/siteMap.xml'
+COLLECTION_SECONDS = 5 * 60 * 60
+LIFECYCLE_SECONDS = 5 * 60 * 60 + 20 * 60
 HELD_SHA256 = 'a9d3c5bf2d02207ec5b7ed96334ad8c8f4c2ab173d3604b8b13634e8c97704cd'
 BODY_SHA256 = '3cdc549d2ae80cc100900700437f14d0e7e6ea00121ddcd8f41add02e6919a33'
 SCOPE_DECISION = {
@@ -434,13 +436,13 @@ _LOCAL_COORDINATION_GUARD = None
 
 
 class Transport:
-    """Scoped physical transport with one nonrenewable 50-minute deadline."""
+    """Scoped physical transport with one nonrenewable five-hour deadline."""
 
     def __init__(self, journal):
         self.time = time
         self.journal = journal
         self.startup_until = time.monotonic() + 60
-        self.deadline = time.monotonic() + 3000
+        self.deadline = time.monotonic() + COLLECTION_SECONDS
         self.deadline_interrupted = False
         self.completed_monotonic = None
         self.inventory_monotonic = None
@@ -1454,8 +1456,10 @@ def prepare_local(purpose='native'):
     require(
         os.environ.get('GITHUB_ACTIONS') != 'true',
         'Local native collection cannot run as a hosted job')
-    require(not os.environ.get('DATA_SOURCE_TOKEN'),
-            'Native collection cannot receive publication credentials')
+    require(not any(os.environ.get(key) for key in (
+        'DATA_SOURCE_TOKEN', 'WEBSITE_APP_ID', 'WEBSITE_APP_INSTALLATION_ID',
+        'WEBSITE_APP_PRIVATE_KEY')),
+        'Native collection cannot receive publication credentials')
     reviewed_decision()
     continuation = reviewed_local_continuation()
     require(purpose == (continuation['purpose'] if continuation else 'native'),
@@ -1546,6 +1550,8 @@ def prepare_local(purpose='native'):
 
 
 def collect():
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        return collect_hosted_native()
     transport = prepare_local()
     try:
         return collect_body(transport)
@@ -1671,7 +1677,7 @@ HOSTED_HANDOFF = {
     'evidence':
         'https://github.com/YouthOpps/data-pipeline/issues/379#issuecomment-6947045123',
 }
-HOSTED_WORKFLOW_SHA256 = 'ea133de8ca130b62c0bf55b8ca0a99fc73b62629358b71f1cba44a552cd2c2ba'
+HOSTED_WORKFLOW_SHA256 = 'c12520fcd8a4bb4d1f715d873a48594402669f67409050ecdd28a9b0ae0e3bae'
 PIPELINE_REPOSITORY = 'YouthOpps/data-pipeline'
 HOSTED_WORKFLOW = '.github/workflows/fetch-' + SOURCE + '.yml'
 ARTIFACT_NAME = SOURCE + '-pacing-state'
@@ -1683,6 +1689,244 @@ def canonical(value):
 
 def digest(value):
     return hashlib.sha256(value).hexdigest()
+
+
+_APP_TOKEN = None
+_APP_EXPIRY = 0
+_APP_CONFIGURATION = None
+
+
+class DER:
+    """Strict definite-length DER reader for unencrypted RSA private keys."""
+
+    def __init__(self, data):
+        self.data, self.offset = data, 0
+
+    def read(self, tag):
+        if self.offset + 2 > len(self.data):
+            raise ValueError("Incomplete DER")
+        actual, length = self.data[self.offset : self.offset + 2]
+        self.offset += 2
+        if actual != tag:
+            raise ValueError("Unexpected DER tag")
+        if length & 128:
+            count = length & 127
+            if not 1 <= count <= 4:
+                raise ValueError("Invalid DER length")
+            raw = self.data[self.offset : self.offset + count]
+            if len(raw) != count or raw[0] == 0:
+                raise ValueError("Nonminimal DER length")
+            self.offset += count
+            length = int.from_bytes(raw, "big")
+            if length < 128:
+                raise ValueError("Nonminimal DER length")
+        end = self.offset + length
+        if end > len(self.data):
+            raise ValueError("Incomplete DER value")
+        result = self.data[self.offset : end]
+        self.offset = end
+        return result
+
+    def integer(self):
+        raw = self.read(2)
+        if not raw or raw[0] & 128:
+            raise ValueError("Negative or empty DER integer")
+        if len(raw) > 1 and raw[0] == 0 and not raw[1] & 128:
+            raise ValueError("Nonminimal DER integer")
+        return int.from_bytes(raw, "big")
+
+    def finish(self):
+        if self.offset != len(self.data):
+            raise ValueError("Trailing DER content")
+
+
+def rsa_key(pem):
+    """Validate a complete PKCS#1/PKCS#8 two-prime RSA private key."""
+    try:
+        if not isinstance(pem, str) or len(pem) > 20000:
+            raise ValueError("Invalid PEM size")
+        match = re.fullmatch(
+            r"\s*-----BEGIN (RSA PRIVATE KEY|PRIVATE KEY)-----\r?\n"
+            r"([A-Za-z0-9+/=\r\n]+)-----END \1-----\s*",
+            pem,
+        )
+        if not match:
+            raise ValueError("Unsupported PEM")
+        encoded = match[2].replace("\r", "").replace("\n", "")
+        raw = base64.b64decode(encoded, validate=True)
+        if base64.b64encode(raw).decode() != encoded:
+            raise ValueError("Noncanonical PEM encoding")
+        outer = DER(raw)
+        sequence = DER(outer.read(48))
+        outer.finish()
+        if match[1] == "PRIVATE KEY":
+            if sequence.integer() != 0:
+                raise ValueError("Unsupported PKCS#8 version")
+            algorithm = DER(sequence.read(48))
+            if algorithm.read(6) != bytes.fromhex("2a864886f70d010101"):
+                raise ValueError("Not RSA")
+            if algorithm.read(5) != b"":
+                raise ValueError("Invalid RSA parameters")
+            algorithm.finish()
+            inner = DER(sequence.read(4))
+            sequence.finish()
+            sequence = DER(inner.read(48))
+            inner.finish()
+        values = [sequence.integer() for _ in range(9)]
+        sequence.finish()
+        version, n, e, d, p, q, dp, dq, inverse = values
+        if (
+            version != 0
+            or not 2048 <= n.bit_length() <= 8192
+            or e < 3
+            or e % 2 == 0
+            or e >= n
+            or min(d, p, q, dp, dq, inverse) <= 0
+            or d >= n
+            or inverse >= p
+            or p == q
+            or p % 2 == 0
+            or q % 2 == 0
+            or p * q != n
+            or e * d % math.lcm(p - 1, q - 1) != 1
+            or dp != d % (p - 1)
+            or dq != d % (q - 1)
+            or inverse * q % p != 1
+        ):
+            raise ValueError("Inconsistent RSA key")
+        return n, e, d
+    except Exception:
+        raise ScopeError("Invalid GitHub App signing key") from None
+
+
+def app_jwt(now):
+    app_id = os.environ.get("WEBSITE_APP_ID", "")
+    if not re.fullmatch(r"[1-9][0-9]{0,19}", app_id):
+        raise ScopeError("Invalid GitHub App identifier")
+    n, e, d = rsa_key(os.environ.get("WEBSITE_APP_PRIVATE_KEY", ""))
+
+    def encode(value):
+        return base64.urlsafe_b64encode(value).rstrip(b"=")
+
+    header = encode(b'{"alg":"RS256","typ":"JWT"}')
+    payload = encode(
+        json.dumps(
+            {
+                "iat": int(now) - 60,
+                "exp": int(now) + 540,
+                "iss": app_id,
+            },
+            separators=(",", ":"),
+        ).encode()
+    )
+    message = header + b"." + payload
+    digest = bytes.fromhex("3031300d060960864801650304020105000420")
+    digest += hashlib.sha256(message).digest()
+    size = (n.bit_length() + 7) // 8
+    padded = b"\x00\x01" + b"\xff" * (size - len(digest) - 3)
+    padded += b"\x00" + digest
+    signature = pow(int.from_bytes(padded, "big"), d, n)
+    if pow(signature, e, n) != int.from_bytes(padded, "big"):
+        raise ScopeError("Invalid RSA signing operation")
+    return (message + b"." + encode(signature.to_bytes(size, "big"))).decode()
+
+
+def app_api(http, method, path, jwt, payload=None):
+    """Use only the authenticated GitHub origin; never expose credentials."""
+    try:
+        status, _, body = http.request(
+            "https://api.github.com" + path, jwt, method, payload)
+        if status not in (200, 201):
+            raise ValueError("App API failure")
+        result = json.loads(body)
+        if not isinstance(result, dict):
+            raise ValueError("Invalid App response")
+        return result
+    except Exception:
+        raise ScopeError("GitHub App authentication failed") from None
+
+
+def publication_token(http):
+    """Renew a repository-scoped installation token before expiry/CAS."""
+    global _APP_TOKEN, _APP_EXPIRY, _APP_CONFIGURATION
+    if not os.environ.get("WEBSITE_APP_ID"):
+        raise ScopeError("GitHub App configuration required")
+    configuration = hashlib.sha256(
+        (
+            os.environ.get("WEBSITE_APP_ID", "")
+            + "\0"
+            + os.environ.get("WEBSITE_APP_INSTALLATION_ID", "")
+            + "\0"
+            + os.environ.get("WEBSITE_APP_PRIVATE_KEY", "")
+        ).encode()
+    ).digest()
+    if _APP_CONFIGURATION != configuration:
+        _APP_TOKEN, _APP_EXPIRY = None, 0
+        _APP_CONFIGURATION = configuration
+    now = time.time()
+    if _APP_TOKEN and now + 300 < _APP_EXPIRY <= now + 3700:
+        return _APP_TOKEN
+    jwt = app_jwt(now)
+    installation = app_api(
+        http, "GET",
+        "/repos/YouthOpps/data-source/installation",
+        jwt,
+    )
+    identity = installation.get("id")
+    expected = os.environ.get("WEBSITE_APP_INSTALLATION_ID", "")
+    account = installation.get("account", {})
+    if (
+        type(identity) is not int
+        or identity <= 0
+        or str(identity) != expected
+        or not isinstance(account, dict)
+        or installation.get("app_id") != int(os.environ["WEBSITE_APP_ID"])
+        or account.get("login") != "YouthOpps"
+        or account.get("type") != "Organization"
+    ):
+        raise ScopeError("Unexpected GitHub App installation")
+    result = app_api(
+        http, "POST",
+        (f"/app/installations/{identity}/access_tokens"),
+        jwt,
+        {
+            "repositories": ["data-source"],
+            "permissions": {"contents": "write"},
+        },
+    )
+    repositories = result.get("repositories")
+    permissions = result.get("permissions", {})
+    try:
+        expiry = datetime.datetime.fromisoformat(
+            result["expires_at"].replace("Z", "+00:00")
+        )
+        if expiry.utcoffset() is None:
+            raise ValueError("Missing token timezone")
+        expiry = expiry.timestamp()
+    except Exception:
+        raise ScopeError("Invalid installation token expiry") from None
+    now = time.time()
+    if (
+        not isinstance(result.get("token"), str)
+        or not re.fullmatch(r"[!-~]{1,4096}", result["token"])
+        or not now + 300 < expiry <= now + 3700
+        or not isinstance(repositories, list)
+        or len(repositories) != 1
+        or not isinstance(repositories[0], dict)
+        or repositories[0].get("full_name") != "YouthOpps/data-source"
+        or not isinstance(permissions, dict)
+        or permissions.get("contents") != "write"
+        or any(
+            key not in ("contents", "metadata")
+            or key == "metadata"
+            and value != "read"
+            for key, value in permissions.items()
+        )
+    ):
+        raise ScopeError("Unexpected installation token scope")
+    _APP_TOKEN, _APP_EXPIRY = result["token"], expiry
+    return _APP_TOKEN
+
 
 
 class HostedHTTP:
@@ -1748,8 +1992,8 @@ class HostedHTTP:
             payload=None,
             missing=False):
         repository = 'YouthOpps/data-source' if publication else PIPELINE_REPOSITORY
-        token = os.environ.get(
-            'DATA_SOURCE_TOKEN' if publication else 'GITHUB_TOKEN')
+        token = publication_token(self) if publication else os.environ.get(
+            'GITHUB_TOKEN')
         require(token, 'Required GitHub credential missing')
         status, _, body = self.request(
             'https://api.github.com/repos/' + repository + path, token, method,
@@ -1819,15 +2063,49 @@ def hosted_pages(http, path, key):
         page += 1
 
 
+NATIVE_AUTHORITY = None
+
+
+def native_authority():
+    """Only a reviewed, finite, unique hosted observation can collect."""
+    marker = NATIVE_AUTHORITY
+    require(isinstance(marker, dict) and set(marker) == {
+        'branch', 'workflow', 'workflow_sha256', 'test_sha256',
+        'observer', 'observer_sha256', 'expires', 'prior_run', 'prior_attempt',
+        'prior_artifact', 'prior_artifact_sha256'},
+        'Hosted native authority is disabled')
+    require(
+        re.fullmatch(r'qa/pladis540-[a-z0-9-]+', marker['branch']) and
+        re.fullmatch(r'\.github/workflows/qa-pladis540-[a-z0-9-]+\.yml',
+                     marker['workflow']) and
+        re.fullmatch(r'qa/pladis540/[a-z0-9-]+\.py', marker['observer']) and
+        all(re.fullmatch(r'[0-9a-f]{64}', marker[key]) for key in (
+            'workflow_sha256', 'test_sha256', 'observer_sha256',
+            'prior_artifact_sha256')) and
+        all(type(marker[key]) is int and marker[key] > 0 for key in (
+            'prior_run', 'prior_attempt', 'prior_artifact')) and
+        finite(marker['expires']) and time.time() < marker['expires'],
+        'Invalid or expired hosted native authority')
+    require(not any(os.environ.get(key) for key in (
+        'DATA_SOURCE_TOKEN', 'WEBSITE_APP_ID', 'WEBSITE_APP_INSTALLATION_ID',
+        'WEBSITE_APP_PRIVATE_KEY')),
+        'Native collection cannot receive publication credentials')
+    return marker
+
+
 class HostedHistory:
     """Exact authenticated attempts, ordered by actual job completion."""
 
-    def __init__(self, http):
+    def __init__(self, http, native=False):
         self.http = http
+        self.native = native_authority() if native else None
+        self.branch = self.native['branch'] if self.native else 'main'
+        self.current_workflow = (self.native['workflow'] if self.native
+                                 else HOSTED_WORKFLOW)
         require(
             os.environ.get('GITHUB_ACTIONS') == 'true' and
             os.environ.get('GITHUB_REPOSITORY') == PIPELINE_REPOSITORY and
-            os.environ.get('GITHUB_REF') == 'refs/heads/main',
+            os.environ.get('GITHUB_REF') == 'refs/heads/' + self.branch,
             'Unexpected hosted repository or branch')
         values = [
             os.environ.get(k, '')
@@ -1841,15 +2119,30 @@ class HostedHistory:
             re.fullmatch(r'[0-9a-f]{40}', self.head) and
             os.environ.get('GITHUB_JOB') == 'collect' and
             os.environ.get('GITHUB_WORKFLOW_REF') == PIPELINE_REPOSITORY + '/' +
-            HOSTED_WORKFLOW + '@refs/heads/main' and
+            self.current_workflow + '@refs/heads/' + self.branch and
             os.environ.get('GITHUB_WORKFLOW_SHA') == self.head,
             'Untrusted hosted job context')
         workflows = hosted_pages(http, '/actions/workflows', 'workflows')
         matches = [w for w in workflows if w.get('path') == HOSTED_WORKFLOW]
         require(
-            len(matches) == 1 and matches[0].get('state') == 'active',
+            len(matches) == 1 and matches[0].get('state') == (
+                'disabled_manually' if self.native else 'active'),
             'Missing or ambiguous source workflow')
         self.workflow_id = matches[0]['id']
+        self.current_workflow_id = self.workflow_id
+        if self.native:
+            qa = [w for w in workflows if w.get('path') == self.current_workflow]
+            require(len(qa) == 1 and qa[0].get('state') == 'active',
+                    'Native workflow is not uniquely active')
+            self.current_workflow_id = qa[0]['id']
+            require(self.current[1] == 1, 'Native reruns require fresh review')
+            for path, expected in (
+                (self.current_workflow, self.native['workflow_sha256']),
+                ('adapters/' + SOURCE + '/test_adapter.py',
+                 self.native['test_sha256']),
+                (self.native['observer'], self.native['observer_sha256'])):
+                require(digest(hosted_contents(http, path, self.head)) == expected,
+                        'Native executable or observer revision changed')
         self.source_sha = digest(pathlib.Path(__file__).read_bytes())
         require(
             digest(
@@ -1862,14 +2155,17 @@ class HostedHistory:
             'Unreviewed workflow definition')
 
     def attempt(self, run_id, attempt, current=False):
+        branch = self.branch if current else 'main'
+        workflow = self.current_workflow if current else HOSTED_WORKFLOW
+        workflow_id = self.current_workflow_id if current else self.workflow_id
         run = self.http.api(f'/actions/runs/{run_id}/attempts/{attempt}')
         require(
             run.get('id') == run_id and run.get('run_attempt') == attempt and
             type(run.get('id')) is int and
             type(run.get('run_attempt')) is int and
-            run.get('workflow_id') == self.workflow_id and
-            run.get('path') == HOSTED_WORKFLOW and
-            run.get('head_branch') == 'main' and run.get(
+            run.get('workflow_id') == workflow_id and
+            run.get('path') == workflow and
+            run.get('head_branch') == branch and run.get(
                 'repository', {}).get('full_name') == PIPELINE_REPOSITORY and
             run.get('head_repository',
                     {}).get('full_name') == PIPELINE_REPOSITORY and
@@ -1884,7 +2180,7 @@ class HostedHistory:
             job.get('run_id') == run_id and
             job.get('run_attempt') == attempt and
             job.get('head_sha') == run['head_sha'] and
-            job.get('head_branch') == 'main' and job.get('name') == 'collect',
+            job.get('head_branch') == branch and job.get('name') == 'collect',
             'Exact job binding mismatch')
         began = hosted_timestamp(job.get('started_at'))
         if current:
@@ -1953,20 +2249,35 @@ class HostedHistory:
         }
 
     def scan(self):
+        if self.native:
+            require(native_authority() == self.native,
+                    'Native authority changed during collection')
+            production = self.http.api(f'/actions/workflows/{self.workflow_id}')
+            require(production.get('id') == self.workflow_id and
+                    production.get('path') == HOSTED_WORKFLOW and
+                    production.get('state') == 'disabled_manually',
+                    'Normal producer must remain paused for native ownership')
+            qa_runs = hosted_pages(self.http,
+                f'/actions/workflows/{self.current_workflow_id}/runs?branch='
+                + self.branch, 'workflow_runs')
+            require(len(qa_runs) == 1 and qa_runs[0].get('id') == self.current[0]
+                    and qa_runs[0].get('run_attempt') == 1,
+                    'Native branch is not a unique first attempt')
         current_began = self.attempt(*self.current, current=True)['began']
         for observation in range(3):
             runs = hosted_pages(
                 self.http,
                 f'/actions/workflows/{self.workflow_id}/runs?branch=main',
                 'workflow_runs')
-            if any(run['id'] == self.current[0] for run in runs):
+            if self.native or any(run['id'] == self.current[0] for run in runs):
                 break
-        completed, queued, found = [], [], False
+        completed, queued, found = [], [], bool(self.native)
         for run in runs:
             require(
                 type(run.get('run_attempt')) is int and run['run_attempt'] > 0,
                 'Missing attempt inventory')
             if run['id'] != self.current[0] and run.get('status') == 'queued':
+                require(not self.native, 'Queued producer prevents native ownership')
                 queued.append(self.queued_sibling(run, current_began))
                 continue
             for attempt in range(1, run['run_attempt'] + 1):
@@ -1983,6 +2294,11 @@ class HostedHistory:
         for left, right in zip(completed, completed[1:]):
             require(left['finished'] <= right['began'],
                     'Overlapping publisher attempts require review')
+        if self.native:
+            require(completed and (completed[-1]['run']['id'],
+                    completed[-1]['run']['run_attempt']) == (
+                    self.native['prior_run'], self.native['prior_attempt']),
+                    'Native predecessor changed; new review required')
         self.queued_snapshot = sorted(queued, key=lambda row: row['id'])
         return completed
 
@@ -2004,6 +2320,13 @@ class HostedHistory:
 
     def artifact(self, row, item):
         run = row['run']
+        if self.native:
+            require((run['id'], run['run_attempt'], item.get('id'),
+                     item.get('digest')) == (
+                     self.native['prior_run'], self.native['prior_attempt'],
+                     self.native['prior_artifact'],
+                     'sha256:' + self.native['prior_artifact_sha256']),
+                    'Native restore requires exact reviewed latest artifact')
         require(
             item.get('expired') is False and
             item.get('workflow_run', {}).get('id') == run['id'] and
@@ -2245,9 +2568,27 @@ class OwnedExport:
             raise
 
 
-def prepare_hosted(http):
+def collect_hosted_native():
+    """Run the original complete nonpublishing test with authentic custody."""
+    native_authority()
+    http = HostedHTTP(time.monotonic() + LIFECYCLE_SECONDS)
+    workflow_output(False)
+    owned = OwnedExport()
+    transport, history = prepare_hosted(http, native=True)
+    try:
+        return collect_body(transport)
+    finally:
+        try:
+            owned.write(transport.journal, history)
+            transport.journal.close()
+        except BaseException:
+            owned.invalidate()
+            raise
+
+
+def prepare_hosted(http, native=False):
     seed = reviewed_hosted_handoff()
-    history = HostedHistory(http)
+    history = HostedHistory(http, native=native)
     state, prior = history.restore(seed)
     prior_queued = copy.deepcopy(history.queued_snapshot)
     # This is a fresh owned local inode restored only from authenticated
@@ -2380,10 +2721,10 @@ def publish_pair(http, snapshot, files):
 
 
 def publish():
-    """Bound collection and atomic publication within the App token lifetime."""
+    """Bound complete collection and renew scoped credentials for publication."""
     require(sys.argv[1:] == ['--publish'], 'Expected --publish')
     reviewed_hosted_handoff()
-    http = HostedHTTP(time.monotonic() + 3300)
+    http = HostedHTTP(time.monotonic() + LIFECYCLE_SECONDS)
     workflow_output(False)
     owned = OwnedExport()
     try:
