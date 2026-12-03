@@ -438,6 +438,106 @@ the access fence. A changed attempt, head, job inventory or artifact inventory
 fails closed. The newest eligible predecessor must still provide its own valid
 artifact, preserving all retained restrictions and history.
 
-A temporarily absent current attempt now uses the existing three-scan inventory
-retry. Every scan discards its partial candidates. Invalid identities and
-persistent absence still prevent publisher access.
+A temporarily absent current attempt uses twelve bounded scans with 15-second
+spacing inside the existing collection deadline. Every scan discards partial
+candidates. A structurally valid, complete page shorter than 100 rows can report
+current-attempt absence before fetching historical job inventories. Full and
+multiple pages still require the complete scan. Invalid identities fail without
+retry. The original response snapshot was not retained, so the precise cause of
+the December 2 recurrence is unknown; visibility retries reduce transient
+failures but do not establish that GitHub inventory will converge.
+
+Issue #542 additionally admits only run 46930189128 attempt 1 after checking its
+exact main head, actual producer digest, completed-job inventory digest and empty
+artifact inventory. Its original log stops at the initial inventory scan. The
+actual predecessor remains run 46623046365 attempt 1, artifact 15473118640; its
+existing journal, restrictions and MAX fields are restored unchanged.
+
+To prevent the same artifact gap recurring, exhausted valid inventory races can
+export an owned schema-2 receipt with null state. It is not a publisher budget.
+The receipt requires no publisher-path entry, infrastructure response-close
+failure, restored or trusted state, journal acknowledgement or budget namespace.
+The original collection lock must still be owned and empty. Modern and legacy
+budget absence is rechecked after the atomic owned export. Malformed metadata,
+persistence failures and missing artifacts do not qualify.
+
+Restoration authenticates every receipt ZIP, exact failed owner/attempt/head and
+actual producer source digest before walking to its immediate chronological
+predecessor. A missing or invalid predecessor remains fatal. Receipt completion
+plus 120 seconds contributes to MAX on the real predecessor state; no state,
+allowance, history, pending or hold is invented or reset. Existing artifact
+upload and readiness handling retain these receipts even when collection fails.
+
+December 3 offline validation exercised the actual retained predecessor ZIP
+through the source's owner/source-blob/state decoder, exact field equality,
+owned receipt export and strict ZIP decoding, invalid owners and old producers,
+missing ancestry/artifacts, MAX preservation, positive publisher/close/state
+latches, namespace symlinks, bounded retry, full-page and multiple-page absence,
+and wrong current identity. These checks made no publisher requests. Fresh
+hosted native collection, consumer validation and production/live verification
+remain required before delivery is marked complete.
+
+
+### Scoped hosted native acceptance
+
+Issue #542's reviewed `qa/poland542-native` observer has a finite, one-use source
+admission. It uses the actual isolated workflow/run/job identity, original native
+test and immutable source/observer/workflow bytes, with publication credentials
+forbidden. Production must be manually paused and its complete history terminal.
+The exact predecessor remains mandatory; a 120-second startup quiet barrier and
+pre-request history recheck precede any publisher request. Native cleanup exports
+its own authenticated terminal state before closing collection authority. The
+coordinator must independently assess that state and hand back its full MAX
+before resuming production; older pre-QA state is never a substitute. Readiness
+approval does not claim the hosted native test has passed.
+
+
+The first hosted native attempt 47062496267 failed at the observer's unlisted
+`/topminds/` HTTP301 target. Full independent capture review proved 17 real closed
+responses and 103 byte-equal writes, followed by one observer assertion before
+the underlying redirect opener. The original pending journal and full failed RAM
+are preserved. The narrowly reviewed recovery authenticates that exact failed
+owner, producer, observer, jobs and capture artifact before settling only the
+identified unopened reservation. It retains the full RAM union and adds actual
+job completion plus 120 seconds. Existing local pending and holds remain fatal.
+The old failed run is not a complete native acceptance.
+
+A new one-use `qa/poland542-native-redirect` observer accepts only fully captured,
+closed redirect edges allowed by the original source and preflights unproved
+scope before original reservation. It must complete the unchanged original test
+and actual consumer checks before terminal-state handback and production resume.
+
+Family inventory now authenticates every exact prior attempt of each bounded
+run, including reruns of the current run. Receipt recovery follows the immediate
+global chronological predecessor and rejects ties at every visited level.
+Missing same-run artifacts cannot be replaced with an older run's state. Offline
+full-scan/ZIP/new-journal tests cover multiple same-run receipts, a current rerun,
+missing middle artifacts, wrong attempt identity and underlying completion ties.
+
+### Completed native ownership handback
+
+The corrected original native run 47066437756 succeeded: 18 fully captured closed
+responses, 104 byte-equal writes, 29 raw records and 21 current records. All eight
+actual expired records produced the expected empty consumer input. The complete
+retained inputs reparse through the final source with all material record fields
+equal; eight collection/schema/expiry/metadata function ASTs are unchanged.
+There were no HTTP429 responses, observer errors or invalidations. The physical
+completion-to-next-start minimum was 12.202 seconds and inventory minimum 30.003.
+
+The first normal restore authenticates that exact completed QA owner, jobs,
+source revision, capture and actual owned terminal ZIP 15698804625. It then
+transfers the independently qualified captured RAM MAX/start/history fields and
+adds actual job completion plus 120 seconds. Original RAM remains unchanged:
+its `in_flight=true` is the historical OR of transient reservations, whereas the
+actual current terminal journal is settled. Independent capture review matched
+all 18 physical closes to persisted settled completions before the next request.
+The handback therefore uses the authentic terminal journal as current flight
+authority and never clears incoming or existing local pending state.
+
+Seven final full-restoration controls use the real prior and QA ZIPs through the
+actual new journal initializer, local merges and write. They cover stronger local
+pending/holds, altered owners/hashes/snapshots and missing terminal artifacts.
+The temporary QA source-head binding is removed after decoding. Subsequent real
+normal owned states bypass this finite handback, so they do not depend forever
+on QA capture retention. Hosted native admission is now OFF. Normal production
+and live website/index verification are still required before closing #542.
