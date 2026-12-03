@@ -51,7 +51,7 @@ _GITHUB = 'https://api.github.com/repos/YouthOpps/data-source'
 _PIPELINE = 'https://api.github.com/repos/YouthOpps/data-pipeline'
 _WORKFLOW_PATH = '.github/workflows/fetch-cern-summer-studentships.yml'
 _ARTIFACT = 'cern-summer-studentships-pacing-state'
-_HOSTED_DECISION = 'https://github.com/YouthOpps/data-pipeline/issues/(?:459|552)#issuecomment-7006688911'
+_HOSTED_DECISION = 'https://github.com/YouthOpps/data-pipeline/issues/459#issuecomment-7006688911'
 _HOSTED_SEED = {'blocked': False,
  'completed': 1795084433.8716445,
  'completed_logical_id': '6417157fa8174e0d89c3ec832caf8619',
