@@ -463,4 +463,33 @@ run, its archived receipt identity and the manual retirement of all three QA
 workflows before making its first publisher request. A fresh exact production
 head grant is checked before restoration and again before that request. The
 normal producer carries the transition identity in its own subsequent pacing
-artifacts. The local candidate keeps the production authorization OFF.
+artifacts.
+
+## Terminal export evidence and current recovery limit
+
+The December 2 production run published 134 records but failed its pacing-state
+export. Its artifact inventory is empty. Successful publication does not prove
+the final access deadline: the last successful HTTP response may carry a valid
+future `Retry-After`, which the adapter retains without rejecting its body.
+Neither the record count, the job end time nor an older owned artifact recovers
+that missing value. The current source therefore remains blocked on exact
+terminal-state or final-header evidence; this change does not authorize a retry.
+[Recovery issue](https://github.com/YouthOpps/data-pipeline/issues/545)
+
+Before a future owned export starts, the adapter writes a bounded, complete
+`review-only-pre-export` journal envelope to the job log. It reads the actual
+identity-checked journal under its existing lock and includes the source/run,
+executing-source digest and complete state digest. It does not include publisher
+bodies, raw response headers, publication credentials or applicant data. An
+untrusted or oversized snapshot is reported as unavailable; it is never
+truncated into a purported complete envelope. Export failures additionally
+report the exception type and source-local function/line locations, without
+exception text or local-variable contents.
+
+This log receipt is evidence for independent review, not a pacing artifact or
+automatic recovery authority. Later journal, namespace, export or cleanup
+failures must be reconciled before using it. Existing owned-artifact validation,
+pending barriers, MAX restrictions, publication failure behavior and all
+publisher access limits remain unchanged. A missing receipt is not a fresh
+allowance. This prevention change cannot reconstruct the December 2 state and
+must not be described as a successful source recovery.
