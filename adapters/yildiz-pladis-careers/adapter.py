@@ -2352,8 +2352,32 @@ def retain_reviewed_challenge(history, state, prior):
             prior[-1]['run']['run_attempt'] == 1,
             'Unreviewed normal history after the challenge')
     http = history.http
+    def guard_qa_custody():
+        workflow = http.api('/actions/workflows/440020605')
+        require(workflow.get('id') == 440020605 and
+                workflow.get('path') ==
+                '.github/workflows/qa-pladis540-native-capacity.yml' and
+                workflow.get('state') == 'disabled_manually',
+                'Challenge QA workflow is not retired')
+        inventory = hosted_pages(http, '/actions/workflows/440020605/runs',
+                                 'workflow_runs')
+        latest = http.api(f'/actions/runs/{CHALLENGE_RUN}')
+        require(len(inventory) == 1 and
+                inventory[0].get('id') == latest.get('id') == CHALLENGE_RUN and
+                type(latest.get('run_attempt')) is int and
+                type(inventory[0].get('run_attempt')) is int and
+                inventory[0].get('run_attempt') == latest['run_attempt'] == 1 and
+                latest.get('head_sha') == CHALLENGE_HEAD and
+                latest.get('workflow_id') == 440020605 and
+                latest.get('status') == 'completed' and
+                latest.get('conclusion') == 'failure',
+                'Unreviewed later challenge QA attempt')
+
+    guard_qa_custody()
     run = http.api(f'/actions/runs/{CHALLENGE_RUN}/attempts/1')
-    require(run.get('id') == CHALLENGE_RUN and run.get('run_attempt') == 1 and
+    require(run.get('id') == CHALLENGE_RUN and
+            type(run.get('run_attempt')) is int and
+            run.get('run_attempt') == 1 and
             run.get('head_sha') == CHALLENGE_HEAD and
             run.get('head_branch') == 'qa/pladis540-native-capacity' and
             run.get('workflow_id') == 440020605 and
@@ -2372,6 +2396,7 @@ def retain_reviewed_challenge(history, state, prior):
     job = jobs[0]
     require(job.get('id') == 144518542827 and
             job.get('run_id') == CHALLENGE_RUN and
+            type(job.get('run_attempt')) is int and
             job.get('run_attempt') == 1 and
             job.get('head_sha') == CHALLENGE_HEAD and
             job.get('head_branch') == 'qa/pladis540-native-capacity' and
@@ -2409,6 +2434,7 @@ def retain_reviewed_challenge(history, state, prior):
     original = history.artifact({'run': run}, owned)
     require(digest(canonical(original)) == CHALLENGE_STATE_SHA,
             'Challenge owned state differs from reviewed bytes')
+    guard_qa_custody()
     return merge(merge(state, original), held)
 
 

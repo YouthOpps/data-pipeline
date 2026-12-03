@@ -377,7 +377,10 @@ never interpreted as permission to retry, use another identity or retrieve an
 equivalent route.
 
 First normal custody requires the exact previous normal owner, authenticated
-current QA evidence and non-overlapping chronology. Missing, expired or
+current QA evidence and non-overlapping chronology. The temporary QA workflow
+must be retired and its complete run inventory must contain only the exact
+reviewed first attempt; a rerun or additional QA attempt fails closed. These
+checks repeat after evidence restoration. Missing, expired or
 modified evidence fails closed. A genuine normal owned successor containing the
 exact refusal preserves the complete reviewed floor by MAX/event/history union
 without perpetually depending on expiring QA artifacts. No original pending
