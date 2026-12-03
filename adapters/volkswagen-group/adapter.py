@@ -1995,6 +1995,79 @@ def run_body(publishing):
     return 1 if failure is not None else 0
 
 
+def report_terminal_error(stage, error):
+    """Report code locations without exception text, URLs, headers or secrets."""
+    frames = []
+    trace = error.__traceback__
+    while trace is not None:
+        code = trace.tb_frame.f_code
+        if os.path.realpath(code.co_filename) == os.path.realpath(__file__):
+            frames.append({"function": code.co_name, "line": trace.tb_lineno})
+        trace = trace.tb_next
+    error_type = type(error).__name__
+    if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]{0,79}", error_type):
+        error_type = "Exception"
+    diagnostic = {
+        "source": SOURCE_ID,
+        "stage": stage,
+        "error_type": error_type,
+        "source_frames": frames[-8:],
+    }
+    try:
+        print(
+            "Volkswagen terminal diagnostic: "
+            + json.dumps(diagnostic, sort_keys=True, separators=(",", ":")),
+            file=sys.stderr,
+            flush=True,
+        )
+    except (OSError, ValueError):
+        # A diagnostic channel failure must not suppress the owned export.
+        pass
+
+
+def retain_terminal_review():
+    """Retain pre-export evidence in logs, never an automatic state handoff."""
+    if not (_STATE_TRUSTED or _PUBLISHER_GATE_FAILED):
+        return
+    if not _STATE_TRUSTED or _GUARD_FATAL or _PUBLISHER_GATE_FAILED:
+        raise AdapterError("Terminal journal is not trusted", "access")
+    run_id, attempt = current_run_identity()
+    head = os.environ.get("GITHUB_SHA", "")
+    if (
+        not re.fullmatch(r"[0-9a-f]{40}", head)
+        or not isinstance(_PROTOCOL_CONTEXT, dict)
+        or _PROTOCOL_CONTEXT.get("current") != (run_id, attempt, head)
+    ):
+        raise AdapterError("Terminal review owner mismatch", "access")
+    with locked_budget():
+        state = load_budget()
+        validate_budget(state)
+        journal_verify()
+        with open(__file__, "rb") as source_file:
+            source_sha256 = hashlib.sha256(source_file.read()).hexdigest()
+        envelope = {
+            "schema": 1,
+            "purpose": "review-only-pre-export",
+            "repository": "YouthOpps/data-pipeline",
+            "source": SOURCE_ID,
+            "run_id": run_id,
+            "run_attempt": attempt,
+            "head_sha": head,
+            "adapter_sha256": source_sha256,
+            "state_sha256": protocol_digest(state),
+            "state": state,
+        }
+        encoded = json.dumps(envelope, sort_keys=True, separators=(",", ":"))
+        if len(encoded.encode("utf-8")) > 32768:
+            raise AdapterError("Terminal review exceeds byte bound", "access")
+        print(
+            "Volkswagen terminal review: " + encoded,
+            file=sys.stderr,
+            flush=True,
+        )
+        journal_verify()
+
+
 def run_lifecycle(publishing):
     result = None
     try:
@@ -2004,10 +2077,15 @@ def run_lifecycle(publishing):
     finally:
         try:
             with phase("export", EXPORT_TIMEOUT):
+                try:
+                    retain_terminal_review()
+                except Exception as error:
+                    report_terminal_error("review-unavailable", error)
                 export_family_artifact()
-        except (Exception, PhaseExpired):
+        except (Exception, PhaseExpired) as error:
             try:
                 arm_alarm(_RUN_END)
+                report_terminal_error("export-failed", error)
                 print(
                     "Timing artifact export failed; next run fail closed",
                     file=sys.stderr,
