@@ -522,15 +522,15 @@ actual expired records produced the expected empty consumer input. The complete
 retained inputs reparse through the final source with all material record fields
 equal; eight collection/schema/expiry/metadata function ASTs are unchanged.
 There were no HTTP429 responses, observer errors or invalidations. The physical
-completion-to-next-start minimum was 12.202 seconds and inventory minimum30.003.
+completion-to-next-start minimum was 12.202 seconds and inventory minimum 30.003.
 
 The first normal restore authenticates that exact completed QA owner, jobs,
 source revision, capture and actual owned terminal ZIP 15698804625. It then
 transfers the independently qualified captured RAM MAX/start/history fields and
-adds actual job completion plus120 seconds. Original RAM remains unchanged:
+adds actual job completion plus 120 seconds. Original RAM remains unchanged:
 its `in_flight=true` is the historical OR of transient reservations, whereas the
 actual current terminal journal is settled. Independent capture review matched
-all18 physical closes to persisted settled completions before the next request.
+all 18 physical closes to persisted settled completions before the next request.
 The handback therefore uses the authentic terminal journal as current flight
 authority and never clears incoming or existing local pending state.
 
