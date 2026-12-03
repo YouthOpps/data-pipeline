@@ -513,3 +513,31 @@ global chronological predecessor and rejects ties at every visited level.
 Missing same-run artifacts cannot be replaced with an older run's state. Offline
 full-scan/ZIP/new-journal tests cover multiple same-run receipts, a current rerun,
 missing middle artifacts, wrong attempt identity and underlying completion ties.
+
+### Completed native ownership handback
+
+The corrected original native run 47066437756 succeeded: 18 fully captured closed
+responses, 104 byte-equal writes, 29 raw records and 21 current records. All eight
+actual expired records produced the expected empty consumer input. The complete
+retained inputs reparse through the final source with all material record fields
+equal; eight collection/schema/expiry/metadata function ASTs are unchanged.
+There were no HTTP429 responses, observer errors or invalidations. The physical
+completion-to-next-start minimum was 12.202 seconds and inventory minimum30.003.
+
+The first normal restore authenticates that exact completed QA owner, jobs,
+source revision, capture and actual owned terminal ZIP 15698804625. It then
+transfers the independently qualified captured RAM MAX/start/history fields and
+adds actual job completion plus120 seconds. Original RAM remains unchanged:
+its `in_flight=true` is the historical OR of transient reservations, whereas the
+actual current terminal journal is settled. Independent capture review matched
+all18 physical closes to persisted settled completions before the next request.
+The handback therefore uses the authentic terminal journal as current flight
+authority and never clears incoming or existing local pending state.
+
+Seven final full-restoration controls use the real prior and QA ZIPs through the
+actual new journal initializer, local merges and write. They cover stronger local
+pending/holds, altered owners/hashes/snapshots and missing terminal artifacts.
+The temporary QA source-head binding is removed after decoding. Subsequent real
+normal owned states bypass this finite handback, so they do not depend forever
+on QA capture retention. Hosted native admission is now OFF. Normal production
+and live website/index verification are still required before closing #542.

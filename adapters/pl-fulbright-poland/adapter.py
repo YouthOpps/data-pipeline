@@ -3656,12 +3656,7 @@ def native_workflow_paused():
 _QA_REF = "refs/heads/qa/poland542-native-redirect"
 _QA_WORKFLOW = ".github/workflows/qa-poland542-native-redirect.yml"
 _QA_OBSERVER = ".github/qa/poland542-native.py"
-_QA_AUTHORITY = {
-    "evidence": "https://github.com/YouthOpps/data-pipeline/issues/542#issuecomment-7372205334",
-    "observer_sha256": "e00a46aceefdef24239dede55013a58af46e51f2a88d0e5d7cc41cadb9d35748",
-    "workflow_blob": "5e25e8ac793959eeffbd03151420d28de4356f3e",
-    "expires_at": 1796299200,
-}
+_QA_AUTHORITY = None
 _QA_ADMITTED = None
 _QA_FIRST_WIRE_CHECKED = False
 _QA_PREDECESSOR = (46623046365, 1, SOURCE_ID)
@@ -5785,7 +5780,7 @@ def reviewed_migration_state():
     return validate_budget(state)
 
 
-def restore_owned_artifact(identity):
+def restore_owned_artifact(identity, expected_artifact=None):
     """Authenticate exactly one chronological owner, never a missing fallback."""
     run_id, attempt, source = identity
     value = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
@@ -5806,6 +5801,9 @@ def restore_owned_artifact(identity):
             "Newest state missing; no older fallback", "access"
         )
     item = matches[0]
+    if (expected_artifact is not None
+            and (item.get("id"), item.get("digest")) != expected_artifact):
+        raise AdapterError("Reviewed exact artifact changed", "access")
     if (
         type(item.get("id")) is not int
         or item["id"] <= 0
@@ -6099,6 +6097,148 @@ def reviewed_native_failure_state(predecessor, incoming):
     return merge_budget(incoming, validate_budget(settled))
 
 
+# This is the exact captured final RAM snapshot, not a manufactured budget.
+# Its historical OR pending bit remains true; current flight authority comes
+# from the separately authenticated genuine terminal journal below.
+_REVIEWED_COMPLETED_NATIVE_RAM = copy.deepcopy(_REVIEWED_FAILED_NATIVE_RAM)
+_REVIEWED_COMPLETED_NATIVE_RAM.update({'completed': 1796286791.239564,
+ 'inventory_completed': 1796286598.0465574,
+ 'observed_at': 1796286791.2397654,
+ 'starts': [1796119829.3730342,
+            1796119842.4028203,
+            1796119855.1816103,
+            1796119868.2293499,
+            1796119880.876644,
+            1796284930.2079375,
+            1796284978.0834033,
+            1796285009.3746023,
+            1796285022.807065,
+            1796285035.7497962,
+            1796285048.5109653,
+            1796285061.462977,
+            1796285074.2299469,
+            1796285087.142015,
+            1796285099.967913,
+            1796285112.9099884,
+            1796285126.00875,
+            1796285139.0785375,
+            1796285152.0850894,
+            1796285164.9020822,
+            1796285177.635027,
+            1796285190.4938307,
+            1796285203.218541,
+            1796286515.146548,
+            1796286566.8364062,
+            1796286597.532103,
+            1796286610.2466724,
+            1796286623.3214815,
+            1796286636.0728455,
+            1796286649.251894,
+            1796286662.4403942,
+            1796286675.321781,
+            1796286688.1478684,
+            1796286701.2628856,
+            1796286714.096844,
+            1796286726.9796145,
+            1796286739.8156464,
+            1796286752.5873358,
+            1796286765.3625586,
+            1796286778.1847858,
+            1796286790.7262604],
+ 'until': 1796286515.1463904})
+
+
+def reviewed_native_handback(predecessor, incoming):
+    """Hand back actual completed QA ownership once, before first production."""
+    if predecessor != (46623046365, 1, SOURCE_ID):
+        return incoming
+    run_id, head = 47066437756, "f524c8c20724222874a45bf20e4db7e95ce330d5"
+    exact = workflow_api(f"/actions/runs/{run_id}/attempts/1")
+    expected = {
+        "id": run_id, "run_attempt": 1, "workflow_id": 439352144,
+        "head_sha": head, "head_branch": "qa/poland542-native-redirect",
+        "path": ".github/workflows/qa-poland542-native-redirect.yml",
+        "status": "completed", "conclusion": "success",
+    }
+    if (any(exact.get(key) != value for key, value in expected.items())
+            or exact.get("repository", {}).get("full_name")
+            != "YouthOpps/data-pipeline"
+            or exact.get("head_repository", {}).get("full_name")
+            != "YouthOpps/data-pipeline"):
+        raise AdapterError("Reviewed completed native owner changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    if hashlib.sha256(json.dumps(
+            jobs, sort_keys=True, separators=(",", ":")).encode()).hexdigest() != (
+                "d94761f473f03593ca1362802016cea06d1a868515ed5b1562970f50d23fa757"):
+        raise AdapterError("Reviewed completed native jobs changed", "access")
+    inventory = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    rows = inventory.get("artifacts")
+    expected_artifacts = {
+        15699289105: (
+            "poland542-native-47066437756-1",
+            "sha256:e93b350d5d5b8bd718970a76d9b466331a9f9fb641f2b7aa907d9436296b2ee9"),
+        15698804625: (
+            "pl-fulbright-poland-pacing-state-1",
+            "sha256:4ac87828af0e773eef0ac88fd046dfaa353c9067f29aff8ccff7d609f48e7efe"),
+    }
+    if (inventory.get("total_count") != 2 or not isinstance(rows, list)
+            or len(rows) != 2
+            or {item.get("id") for item in rows} != set(expected_artifacts)):
+        raise AdapterError("Reviewed terminal artifact inventory changed", "access")
+    for item in rows:
+        if ((item.get("name"), item.get("digest"))
+                != expected_artifacts[item["id"]]
+                or item.get("expired") is not False
+                or item.get("workflow_run", {}).get("id") != run_id
+                or item.get("workflow_run", {}).get("head_sha") != head
+                or item.get("workflow_run", {}).get("head_branch")
+                != "qa/poland542-native-redirect"):
+            raise AdapterError("Reviewed terminal artifact binding changed", "access")
+    key = (run_id, 1)
+    present, previous = key in _ATTEMPT_HEADS, _ATTEMPT_HEADS.get(key)
+    _ATTEMPT_HEADS[key] = head
+    try:
+        terminal = restore_owned_artifact(
+            (run_id, 1, SOURCE_ID),
+            (15698804625, expected_artifacts[15698804625][1]))
+    finally:
+        if present:
+            _ATTEMPT_HEADS[key] = previous
+        else:
+            _ATTEMPT_HEADS.pop(key, None)
+    if (terminal is None or terminal["in_flight"] or terminal["blocked"]
+            or hashlib.sha256(json.dumps(
+                terminal, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            != "d15f34e575a7026bcd3aba3502046989dbd060ccfd99553de89bc4b6b5afb316"):
+        raise AdapterError("Reviewed current terminal state changed", "access")
+    ram = validate_budget(copy.deepcopy(_REVIEWED_COMPLETED_NATIVE_RAM))
+    if hashlib.sha256(json.dumps(
+            ram, sort_keys=True, separators=(",", ":")).encode()).hexdigest() != (
+                "758bbc791319b8c19dbdb2e9245f7a365015ce79fbb6e37858e1eae923e8d8df"):
+        raise AdapterError("Reviewed native RAM snapshot changed", "access")
+    # Independent complete-capture review matched every one of 18 physical
+    # closes to a subsequent persisted settled completion (104 exact writes).
+    # RAM pending is historical OR, not another current flight. Preserve that
+    # snapshot unchanged, transferring only these explicitly qualified fields.
+    scalar_max = (
+        "until", "interval", "page_gap", "completed", "inventory_completed",
+        "observed_429_since_transition", "rate_limit_until", "observed_at")
+    transferred = copy.deepcopy(terminal)
+    for name in scalar_max:
+        transferred[name] = max(transferred[name], ram[name])
+    transferred["starts"] = sorted(set(terminal["starts"] + ram["starts"]))
+    for name in ("research_provenance", "legacy_access_observations",
+                 "legacy_access_history_unknown", "legacy_429_history",
+                 "legacy_hold_history", "blocked"):
+        if terminal[name] != ram[name]:
+            raise AdapterError("Reviewed RAM constraint disagreement", "access")
+    finished = datetime.fromisoformat(
+        jobs["jobs"][0]["completed_at"].replace("Z", "+00:00")).timestamp()
+    transferred["until"] = max(transferred["until"], finished + 120)
+    transferred["observed_at"] = max(transferred["observed_at"], finished)
+    return merge_budget(incoming, validate_budget(transferred))
+
+
 def restore_family_artifact():
     """Exact reviewed zero-artifact ancestry, then strict newest owned state."""
     global _RESTORED, _STATE_TRUSTED, _RESTORED_LATEST, _RESTORED_HISTORY
@@ -6170,7 +6310,7 @@ def restore_family_artifact():
             incoming["observed_at"] = max(incoming["observed_at"],
                                            receipt_barrier - 120)
             incoming = validate_budget(incoming)
-    incoming = reviewed_native_failure_state(cursor, incoming)
+    incoming = reviewed_native_handback(cursor, incoming)
     _VERIFIED_REMOTE_CREATE = incoming
     try:
         with locked_budget():
