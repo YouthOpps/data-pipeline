@@ -1,7 +1,7 @@
-name: Croatia 550 bounded news classification evidence
+name: Croatia 550 remaining article evidence
 on:
   push:
-    branches: [qa/croatia550-news-research]
+    branches: [qa/croatia550-article-research]
 permissions:
   contents: read
   actions: read

@@ -24,8 +24,8 @@ SOURCE = CHECKOUT / "adapters/hr-study-in-croatia/adapter.py"
 SCOPE = HERE / "scope.json"
 CERTIFICATE = HERE / "reviewer.pem"
 REPOSITORY = "YouthOpps/data-pipeline"
-BRANCH = "qa/croatia550-news-research"
-WORKFLOW = ".github/workflows/qa-croatia550-news-research.yml"
+BRANCH = "qa/croatia550-article-research"
+WORKFLOW = ".github/workflows/qa-croatia550-article-research.yml"
 ROBOTS = "https://www.studyincroatia.hr/robots.txt"
 PREVIOUS_ASSESSMENT = "2026-12-03T18:00:00Z"
 NEW_SIGNATURE = b"def scan_family_history(*, hosted_research=False):"
@@ -220,11 +220,103 @@ def original_continuity(a, scope):
             a.verified_artifact_transfer = False
         demand(sha256(canonical(state)).hexdigest() == scope["latest_state_sha256"],
                "Exact production state changed")
-        return state
+        return merge_reviewed_research(a, scope, state)
 
     a.latest_family_run = latest
     a.download_inert_artifact = exact_download
     a.workflow_api = read_metadata
+
+
+
+def authenticate_research_handoff(a, scope):
+    """Bind the reviewed settled prefix; the original research remains failed."""
+    held = scope["research_handoff"]
+    run = a.workflow_api(f"/actions/runs/{held['run']}/attempts/1")
+    demand(all(run.get(k) == v for k, v in {
+        "id": held["run"], "run_attempt": 1, "head_sha": held["head"],
+        "workflow_id": held["workflow"], "path": held["workflow_path"],
+        "head_branch": held["branch"], "status": "completed", "conclusion": "failure",
+    }.items())
+           and run.get("repository", {}).get("full_name") == REPOSITORY
+           and run.get("head_repository", {}).get("full_name") == REPOSITORY
+           and owner(run.get("actor"), scope["maintainer_account"])
+           and owner(run.get("triggering_actor"), scope["maintainer_account"]),
+           "Failed research owner changed")
+    current = a.workflow_api(f"/actions/runs/{held['run']}")
+    demand(current.get("run_attempt") == 1, "Failed research was rerun")
+    definition = a.workflow_api(f"/actions/workflows/{held['workflow']}")
+    history = a.workflow_api(f"/actions/workflows/{held['workflow']}/runs?per_page=100")
+    demand(definition.get("id") == held["workflow"]
+           and definition.get("state") == "disabled_manually"
+           and definition.get("path") == held["workflow_path"]
+           and history.get("total_count") == len(history.get("workflow_runs", [])) == 1
+           and history["workflow_runs"][0].get("id") == held["run"],
+           "Earlier research is not retired or has another attempt")
+    jobs = a.workflow_api(f"/actions/runs/{held['run']}/attempts/1/jobs?per_page=100")
+    demand(jobs.get("total_count") == len(jobs.get("jobs", [])) == 1,
+           "Failed research job inventory changed")
+    job = jobs["jobs"][0]
+    demand(all(job.get(k) == v for k, v in {
+        "id": held["job"], "run_id": held["run"], "run_attempt": 1,
+        "head_sha": held["head"], "head_branch": held["branch"],
+        "name": "research", "status": "completed", "conclusion": "failure",
+        "completed_at": held["job_completed"],
+    }.items()), "Failed research job binding changed")
+    archive = a.workflow_api(f"/actions/artifacts/{held['artifact']}")
+    demand(archive.get("expired") is False
+           and archive.get("id") == held["artifact"]
+           and archive.get("size_in_bytes") == held["artifact_bytes"]
+           and archive.get("digest") == held["artifact_digest"]
+           and archive.get("workflow_run", {}).get("id") == held["run"]
+           and archive.get("workflow_run", {}).get("head_sha") == held["head"],
+           "Reviewed failed research archive changed")
+    demand(sha256(canonical(held["state"])).hexdigest() == held["canonical_state_sha256"],
+           "Reviewed research state changed")
+    a.validate_budget(held["state"])
+    demand(not held["state"]["blocked"]
+           and scope["cached_rep"]["fetched_at"] < time.time() < scope["cached_rep"]["valid_until"]
+           and scope["cached_rep"]["valid_until"] <= scope["cached_rep"]["fetched_at"] + 86400,
+           "Reviewed research state or cached REP is not admissible")
+
+
+def merge_reviewed_research(a, scope, prior):
+    authenticate_research_handoff(a, scope)
+    held = scope["research_handoff"]["state"]
+    merged = json.loads(canonical(prior))
+    for key in ("observed_at", "not_before", "interval", "page_interval", "rate_failures"):
+        merged[key] = max(merged[key], held[key])
+    for key in ("blocked", "legacy_rate_history_unknown"):
+        merged[key] = merged[key] or held[key]
+    merged["starts"] = sorted(set(merged["starts"] + held["starts"]))
+    return a.validate_budget(merged)
+
+
+def install_cached_rep_and_route(a, scope):
+    """Restore the complete parsed original REP and admit one reviewed URL."""
+    import urllib.robotparser
+
+    cached = scope["cached_rep"]
+    demand(time.time() < cached["valid_until"], "Cached REP expired")
+    policy = cached["parsed_policy"]
+    # This exact parsed policy is bound to the retained original body digest;
+    # it is a cache entry, not a newly retrieved response or invented robots rule.
+    demand(policy == {"entries": [], "default_entry": {
+        "useragents": ["*"], "rulelines": [{"path": "/", "allowance": True}],
+        "delay": None, "req_rate": None}, "allow_all": False, "disallow_all": False},
+        "Reviewed cached REP semantics differ")
+    parser = urllib.robotparser.RobotFileParser(ROBOTS)
+    entry = urllib.robotparser.Entry()
+    entry.useragents = list(policy["default_entry"]["useragents"])
+    entry.rulelines = [urllib.robotparser.RuleLine(row["path"], row["allowance"])
+                       for row in policy["default_entry"]["rulelines"]]
+    parser.default_entry = entry
+    parser.last_checked = cached["fetched_at"]
+    a._ROBOTS["https://www.studyincroatia.hr"] = parser
+    route = scope["routes"][0]
+    demand("reviewed-research-550" not in a.INPUTS, "Research route key already exists")
+    a.INPUTS["reviewed-research-550"] = {"url": route}
+    demand(a.public_url(route) == route and a.robots_directive(parser, "can_fetch", route),
+           "Original public route or cached REP rejects the reviewed article")
 
 
 def original_ack(a):
@@ -294,7 +386,7 @@ class Response:
 
 def instrument(a, scope, pins, wire, acknowledgements, persistence, identity, output):
     routes = scope["routes"]
-    rep_assessed = False
+    rep_assessed = True
     latest_inventory_completion = None
     opening = a._OPENER.open
     writing = a.journal_write
@@ -356,6 +448,7 @@ def instrument(a, scope, pins, wire, acknowledgements, persistence, identity, ou
             "Publisher request is outside the exact news-classification scope",
         )
         paused(a, scope)
+        authenticate_research_handoff(a, scope)
         pins()
         a.journal_before_wire()
         reserved = original_ack(a)
@@ -375,7 +468,7 @@ def instrument(a, scope, pins, wire, acknowledgements, persistence, identity, ou
                     opened_at - wire[-1]["closed_at"] >= reserved["state"]["interval"],
                     "Actual publisher completion gap has not elapsed",
                 )
-            baseline = scope["latest_state"]
+            baseline = scope["research_handoff"]["state"]
             demand(
                 reserved["state"]["interval"] >= baseline["interval"]
                 and reserved["state"]["page_interval"] >= baseline["page_interval"]
@@ -421,12 +514,9 @@ def instrument(a, scope, pins, wire, acknowledgements, persistence, identity, ou
         return result
 
     def observed_robots(url):
-        nonlocal rep_assessed
+        pins()
+        demand(time.time() < scope["cached_rep"]["valid_until"], "Cached REP expired")
         checking_robots(url)
-        if not rep_assessed:
-            demand(len(wire) == 1 and wire[0]["url"] == ROBOTS, "Remaining-news REP evidence is missing")
-            settle_wire(a, wire, acknowledgements, output)
-            rep_assessed = True
 
     a.journal_write = observed_write
     a.publisher_attempt = observed_attempt
@@ -548,7 +638,7 @@ def main():
     hashes = {path: sha256(path.read_bytes()).hexdigest() for path in protected}
 
     def pins():
-        demand(time.time() < scope["expires_at"], "Research authority expired")
+        demand(time.time() < min(scope["expires_at"], scope["cached_rep"]["valid_until"]), "Research authority or cached REP expired")
         demand(all(sha256(path.read_bytes()).hexdigest() == value for path, value in hashes.items()),
                "Reviewed code or evidence inputs changed")
 
@@ -556,9 +646,8 @@ def main():
     a = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(a)
     routes = scope["routes"]
-    demand(routes == [ROBOTS, "https://www.studyincroatia.hr/news/",
-                      "https://www.studyincroatia.hr/news/study-in-croatia-initiative-holds-its-first-national-meeting/"]
-           and scope["inventory_routes"] == [routes[1]], "Exact research scope differs")
+    demand(routes == ["https://www.studyincroatia.hr/news/study-in-croatia-initiative-holds-its-first-national-meeting/"]
+           and scope["inventory_routes"] == [], "Exact remaining article scope differs")
     original_continuity(a, scope)
     output = Path(os.environ["RUNNER_TEMP"]) / "croatia550-news"
     output.mkdir(mode=0o700)
@@ -574,9 +663,10 @@ def main():
                 with a.phase("prepublication", 900):
                     identity = authenticate(a, scope, head)
                     paused(a, scope)
+                    authenticate_research_handoff(a, scope)
                     a.prepare_collection()
-                    a.check_robots(routes[1])
-                    for url in routes[1:]:
+                    install_cached_rep_and_route(a, scope)
+                    for url in routes:
                         fetch = a.fetch_inventory_page if url in scope["inventory_routes"] else None
                         _, _, body = fetch(a.fetch_public, url) if fetch else a.fetch_public(url)
                         a.news_document(body)

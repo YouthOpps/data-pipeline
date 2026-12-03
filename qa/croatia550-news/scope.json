@@ -2,8 +2,8 @@
   "enabled": true,
   "issue": 550,
   "origin": "YouthOpps/data-pipeline",
-  "branch": "qa/croatia550-news-research",
-  "workflow": ".github/workflows/qa-croatia550-news-research.yml",
+  "branch": "qa/croatia550-article-research",
+  "workflow": ".github/workflows/qa-croatia550-article-research.yml",
   "maintainer_account": 12278069,
   "publisher_workflow": 378390772,
   "latest_owner": [
@@ -38,13 +38,67 @@
   "production_job_chronology_sha256": "cd8bf602d4ca18acc6aa520040282cd0c8967086580534ca7ee9c32edbbc3b72",
   "owned_transfer_host": "productionresultssa4.blob.core.windows.net",
   "routes": [
-    "https://www.studyincroatia.hr/robots.txt",
-    "https://www.studyincroatia.hr/news/",
     "https://www.studyincroatia.hr/news/study-in-croatia-initiative-holds-its-first-national-meeting/"
   ],
-  "inventory_routes": [
-    "https://www.studyincroatia.hr/news/"
-  ],
+  "inventory_routes": [],
   "reviewer_sha256": "0306464a9b2d0e04723aeb92928fb29bef2423a3e1871e77890942038147e811",
-  "expires_at": 1796329800
+  "expires_at": 1796329800,
+  "research_handoff": {
+    "run": 47181382155,
+    "head": "07d2d2d595589e084dd65f16560c8fc6db4861c8",
+    "job": 144521300701,
+    "job_completed": "2026-12-03T19:08:59Z",
+    "workflow": 440024482,
+    "workflow_path": ".github/workflows/qa-croatia550-news-research.yml",
+    "branch": "qa/croatia550-news-research",
+    "artifact": 15762987042,
+    "artifact_bytes": 75203,
+    "artifact_digest": "sha256:0aa78b8651f098b1bd2f889ba972ff675698408eea29b21aaca55b39f905a18b",
+    "capture_sha256": "206ebe3df3edb19c95ac4feaca2ac499b040cbe93efe0b5eaf5251b2426cb923",
+    "ack_sha256": "79a6136cf757edaacce00f9db851289a67d7328af02e6bfef2594c307faa079f",
+    "canonical_state_sha256": "26b132b2032e02d814b92daee36c480b024259f72ee669524e5352d00b8764c2",
+    "state": {
+      "blocked": false,
+      "family": "youthopps-studyincroatia-publisher-v1",
+      "interval": 12.2,
+      "legacy_rate_history_unknown": true,
+      "not_before": 1796324947.883625,
+      "observed_at": 1796324935.683625,
+      "page_interval": 30,
+      "rate_failures": 0,
+      "schema": 1,
+      "starts": [
+        1796324919.8403945,
+        1796324933.7040854
+      ]
+    }
+  },
+  "cached_rep": {
+    "body_sha256": "da787030550664539422b0510354e0cce3a97070f28f4406e54a1a6272081c5d",
+    "fetched_at": 1796324921.50379,
+    "headers": {
+      "Last-Modified": "Fri, 19 Mar 2021 17:44:19 GMT",
+      "Cache-Control": "max-age=2592000",
+      "Expires": "Sat, 02 Jan 2027 19:08:41 GMT"
+    },
+    "parsed_policy": {
+      "entries": [],
+      "default_entry": {
+        "useragents": [
+          "*"
+        ],
+        "rulelines": [
+          {
+            "path": "/",
+            "allowance": true
+          }
+        ],
+        "delay": null,
+        "req_rate": null
+      },
+      "allow_all": false,
+      "disallow_all": false
+    },
+    "valid_until": 1796411321.50379
+  }
 }
