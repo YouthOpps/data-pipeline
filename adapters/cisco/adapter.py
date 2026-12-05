@@ -56,7 +56,22 @@ WORKFLOW_SHA256 = "7c72ef3d142fad91469fe4faec79dd94f749a10c47190c72536e1e630a7ac
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
 NATIVE_BRANCH = "qa/cisco-native2-236-dec05"
 NATIVE_WORKFLOW = ".github/workflows/qa-cisco-native2-236-dec05.yml"
-NATIVE_HANDOFF = None
+NATIVE_HANDOFF = {
+    "run_id":
+        47573620165,
+    "workflow_id":
+        442419609,
+    "head_sha":
+        "c5fc63c5c0b6631832b8cf959b918173f02d2c4a",
+    "job_id":
+        145841846648,
+    "artifact_id":
+        15955956751,
+    "archive_sha256":
+        "570efd2ca71142f4cd8b7863ea9428fb9b43b0a3dfeda4692144189d289e0f1b",
+    "state_sha256":
+        "d86f8d714aec3e8a266440bb296936bd446d18a66ca590820c799303572bb611"
+}
 NATIVE_PREDECESSOR = {
     "run_id":
         47571868228,

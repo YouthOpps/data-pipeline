@@ -80,8 +80,13 @@ double retained physical/page gaps and retain strikes plus the maximum embargo
 before body reading; ordinary limits remain timed while real challenges remain
 held. Pending or missing state cannot fall back to an older healthy snapshot.
 Native collection has no publication credential and must execute on the exact
-independently approved GitHub Actions branch. Production remains closed until
-its genuine accepted native successor is bound in the source.
+independently approved GitHub Actions branch. Production restores only the exact successful native successor bound in the
+source, before its own fresh complete collection. The successful native2 run
+[47573620165](https://github.com/YouthOpps/ai-workspace/actions/runs/47573620165)
+retrieved all 40 responses, classified all 31 candidate details and produced two
+current US vacancies. Its actual website-consumer checks retained both IDs, and
+its retired owned artifact preserves all 102 conservative starts. No production
+or live-index result is implied by this native qualification.
 
 The production schedule is daily at 14:47 UTC, source-filtered main pushes and
 manual dispatch, serialized within its publisher family. The 55-minute job and
