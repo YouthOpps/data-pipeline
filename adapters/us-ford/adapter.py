@@ -53,9 +53,29 @@ MAX_STATE_BYTES = 2 * 1024 * 1024
 MAX_BODY_BYTES = 8 * 1024 * 1024
 WORKFLOW_SHA256 = '6f0d13721f063b5ea7b4839de73316e666efe530c61b1de162ac614786fb9853'
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
-NATIVE_BRANCH = 'qa/ford-native2-253-dec05'
-NATIVE_WORKFLOW = '.github/workflows/qa-ford-native2-253-dec05.yml'
+NATIVE_BRANCH = 'qa/ford-native3-253-dec05'
+NATIVE_WORKFLOW = '.github/workflows/qa-ford-native3-253-dec05.yml'
 NATIVE_HANDOFF = None
+CONTROL_OWNERS = [{
+    'archive_sha256':
+        'bc077140bbbb42c2896168977c0ef17fddc5eae3139ed6e0cef34eb6f796a364',
+    'artifact_id':
+        15957578778,
+    'conclusion':
+        'failure',
+    'head_sha':
+        'f0f80f344e0cab988281739b135ab2a9594059d2',
+    'job_id':
+        145859828254,
+    'ref':
+        'refs/heads/qa/ford-native2-253-dec05',
+    'run_id':
+        47579303263,
+    'workflow':
+        '.github/workflows/qa-ford-native2-253-dec05.yml',
+    'workflow_id':
+        442456885
+}]
 NATIVE_PREDECESSOR = {
     'archive_sha256':
         '6af017770ae9df0218e1700d0ad088cf5aaa96b23a3522d18f666fdf0e95c35d',
@@ -797,27 +817,81 @@ def infrastructure(url,
         return response.status, dict(response.headers.items()), data
 
 
+_CONTROL_DEADLINES = {}
+_CONTROL_POLL = {}
+
+
+def control_wait(key, auth):
+    """Honor observed control-plane MAX deadlines before another GitHub GET."""
+    wall, mono = time.time(), time.monotonic()
+    deadlines = [
+        _CONTROL_DEADLINES.get(auth, (0, 0)),
+        _CONTROL_POLL.get(key, (0, 0))
+    ]
+    delay = max([0] + [max(w - wall, m - mono) for w, m in deadlines])
+    available = check_time()
+    if not _FIRST_WIRE:
+        available = min(available, (_END - RUN_SECONDS + 600) - mono)
+    if available <= 0 or delay + 30 >= available:
+        raise AdapterError("GitHub polling exceeds bounded admission deadline",
+                           "access")
+    while delay > 0:
+        time.sleep(min(delay, 1))
+        check_time()
+        wall, mono = time.time(), time.monotonic()
+        delay = max([0] + [max(w - wall, m - mono) for w, m in deadlines])
+
+
+def observe_control_headers(headers, key, auth):
+    """MAX-merge actual server deadlines, bound to token and exact endpoint."""
+    lowered = {k.lower(): v for k, v in headers.items()}
+    wall, mono = time.time(), time.monotonic()
+    if "retry-after" in lowered:
+        until = retry_after(lowered["retry-after"], wall)
+        old = _CONTROL_DEADLINES.get(auth, (0, 0))
+        _CONTROL_DEADLINES[auth] = (max(old[0], until),
+                                    max(old[1], mono + max(0, until - wall)))
+    if "x-poll-interval" in lowered:
+        value = lowered["x-poll-interval"].strip()
+        if not re.fullmatch(r"[0-9]+", value):
+            raise AdapterError("Unassessed GitHub polling interval", "access")
+        delay = int(value)
+        old = _CONTROL_POLL.get(key, (0, 0))
+        _CONTROL_POLL[key] = (max(old[0],
+                                  wall + delay), max(old[1], mono + delay))
+    return "retry-after" in lowered
+
+
 def github(path,
            repository=REPOSITORY,
            method="GET",
            payload=None,
            token=None,
            missing=False):
-    status, _, body = infrastructure(
-        "https://api.github.com/repos/" + repository + path,
-        method,
-        payload,
-        token if token is not None else os.environ.get("GITHUB_TOKEN"),
-    )
-    if missing and status == 404:
-        return None
-    if status not in {200, 201}:
-        raise AdapterError("GitHub infrastructure returned HTTP " + str(status),
-                           "access")
-    try:
-        return json.loads(body)
-    except ValueError:
-        raise AdapterError("Invalid GitHub JSON", "access") from None
+    credential = token if token is not None else os.environ.get("GITHUB_TOKEN")
+    auth = hashlib.sha256((credential or "").encode()).hexdigest()
+    key = (repository, path, auth, "application/vnd.github+json")
+    for attempt in range(3):
+        if method == "GET":
+            control_wait(key, auth)
+        status, headers, body = infrastructure(
+            "https://api.github.com/repos/" + repository + path, method,
+            payload, credential)
+        constrained = observe_control_headers(headers, key, auth)
+        if (method == "GET" and status in {502, 503, 504} and
+                not constrained and attempt < 2):
+            time.sleep(attempt + 1)
+            continue
+        if missing and status == 404:
+            return None
+        if status not in {200, 201}:
+            raise AdapterError(
+                "GitHub infrastructure returned HTTP " + str(status), "access")
+        try:
+            return json.loads(body)
+        except ValueError:
+            raise AdapterError("Invalid GitHub JSON", "access") from None
+    raise AdapterError("GitHub transient read budget exhausted", "access")
 
 
 def run_identity(run, definition):
@@ -874,7 +948,7 @@ def job_identity(run, definition, current=False):
 
 def verify_research_owners():
     """Verify every retired actual research owner before the one native handoff."""
-    for owner in RESEARCH_OWNERS:
+    for owner in RESEARCH_OWNERS + CONTROL_OWNERS:
         definition = github(f"/actions/workflows/{owner['workflow_id']}",
                             NATIVE_REPOSITORY)
         if (definition.get("state") != "disabled_manually" or
@@ -918,6 +992,23 @@ def verify_research_owners():
                 }.items()):
             raise AdapterError("Ford predecessor job identity changed",
                                "access")
+
+        if owner in CONTROL_OWNERS:
+            evidence = github(
+                f"/actions/runs/{owner['run_id']}/artifacts?per_page=2",
+                NATIVE_REPOSITORY)
+            artifacts = evidence.get("artifacts")
+            if (evidence.get("total_count") != 1 or
+                    not isinstance(artifacts, list) or len(artifacts) != 1 or
+                    artifacts[0].get("id") != owner["artifact_id"] or
+                    artifacts[0].get("name") != "ford-native-evidence-1" or
+                    artifacts[0].get("digest")
+                    != "sha256:" + owner["archive_sha256"] or artifacts[0].get(
+                        "workflow_run", {}).get("id") != owner["run_id"] or
+                    artifacts[0].get("workflow_run",
+                                     {}).get("head_sha") != owner["head_sha"]):
+                raise AdapterError(
+                    "Reviewed zero-access native evidence changed", "access")
 
 
 def verify_research_seed():
@@ -1075,7 +1166,9 @@ def native_history():
     if len(grants) != 1:
         raise AdapterError("Exact independent Ford native approval missing",
                            "access")
-    expected_research = {o["workflow_id"] for o in RESEARCH_OWNERS}
+    expected_research = {
+        o["workflow_id"] for o in RESEARCH_OWNERS + CONTROL_OWNERS
+    }
     for repository, expected_ids in (
         (NATIVE_REPOSITORY,
          expected_research | {workflow_id, NATIVE_PREDECESSOR["workflow_id"]}),
