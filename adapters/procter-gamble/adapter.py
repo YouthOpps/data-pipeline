@@ -2023,7 +2023,9 @@ def parse_detail(document, card):
     category = "jobs"
     if re.search(r"\b(?:interns?(?:ships?)?|co[ -]?ops?)\b", title, re.I):
         category = "internships"
-    elif re.search("apprentic|work[ -]based learning|conference|trainee", title, re.I):
+    elif re.search(r"\bconference\b", title, re.I):
+        category = "other"
+    elif re.search("apprentic|work[ -]based learning|trainee", title, re.I):
         category = "training"
     summary = "Procter & Gamble lists this US early-career opportunity."
     if re.search(r"\bimmigration sponsorship is not available for this role\b", plain, re.I):
@@ -2069,7 +2071,7 @@ def validate_records(records, allow_empty=False):
                 canonical_job(record.get("url", ""))[0] != record["id"][len(SOURCE_ID) + 1:] or
                 not isinstance(record.get("title"), str) or
                 not record["title"].strip() or record.get("category")
-                not in {"internships", "training", "jobs"} or
+                not in {"internships", "training", "jobs", "other"} or
                 not isinstance(record.get("summary"), str) or
                 len(record["summary"]) > 600 or
                 record.get("status") not in {"open", "expired", "unknown"} or
