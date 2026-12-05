@@ -1477,7 +1477,7 @@ def publisher_url(url, robots=False):
         if len(pairs) == len(values) and re.fullmatch(
                 r"[1-9][0-9]*", values.get("CurrentPage", "")):
             page = int(values["CurrentPage"])
-            allowed = 1 <= page <= 100 and url == inventory_url(page)
+            allowed = page >= 1 and url == inventory_url(page)
     elif not robots:
         canonical_job(url)
         allowed = True
@@ -1689,7 +1689,6 @@ def fetch_source(url, inventory=False, robots=False):
             response = None
             received = False
             assessed = False
-            redirect_to = None
             try:
                 _JOURNAL.verify()
                 if time.monotonic() < _QUIET_UNTIL:
@@ -1767,10 +1766,6 @@ def fetch_source(url, inventory=False, robots=False):
                         if policy not in state["policies"].setdefault(HOST, []):
                             state["policies"][HOST].append(policy)
                         _ROBOTS[HOST] = True
-                    if status in {301, 302, 303, 307, 308}:
-                        redirect_to = urllib.parse.urljoin(
-                            url, response.headers.get("Location", ""))
-                        publisher_url(redirect_to, robots)
                     _JOURNAL.save()
                     assessed = True
                 completed = time.time()
@@ -1785,9 +1780,6 @@ def fetch_source(url, inventory=False, robots=False):
                 if status == 429 or refused or state["blocked"]:
                     raise AdapterError(
                         "Retained Ford publisher refusal or cooldown", "access")
-                if redirect_to:
-                    url = redirect_to
-                    break
                 if robots and 400 <= status < 500:
                     return ""
                 if status != 200:
@@ -1829,7 +1821,7 @@ def fetch_source(url, inventory=False, robots=False):
 
 
 def inventory_url(page):
-    if type(page) is not int or not 1 <= page <= 100:
+    if type(page) is not int or page < 1:
         raise AdapterError("Unreviewed Ford inventory page")
     query = urllib.parse.urlencode({
         "CurrentPage": page,
@@ -1882,7 +1874,7 @@ def parse_inventory(text, requested):
     if (section.attrs.get("data-keywords") != "intern" or
             values["current-page"] != requested or
             values["records-per-page"] != 15 or pages != (total + 14) // 15 or
-            not 1 <= pages <= 100 or requested > pages):
+            pages < 1 or requested > pages):
         raise AdapterError("Ford pagination semantics changed")
     cards = {}
     for node in section.nodes(lambda n: n.tag == "li" and has_class(
@@ -2018,6 +2010,11 @@ def parse_detail(text, card):
         re.search(
             r"as an? intern|(?:this|the) internship|early career program|co[ -]?op (?:position|program)",
             plain, re.I))
+    unrelated_title = re.search(
+        r"\b(?:senior|principal|staff|director|chief|recruiter|recruiting)\b|"
+        r"\bintern(?:ship)?\s+(?:program(?:me)?\s+)?manager\b", title, re.I)
+    if unrelated_title:
+        return None, "senior-or-internship-administration-role"
     if not explicit and not (enrolled and role):
         return None, "no-explicit-student-or-early-career-role"
     locations = job.get("jobLocation")
@@ -2052,7 +2049,7 @@ def parse_detail(text, card):
                   plain, re.I))
     summary = "Ford advertises this student or early-career opportunity in the United States."
     if enrolled:
-        summary += " Current degree enrollment is required."
+        summary += " The listing mentions current degree enrollment; check the stated requirements."
     if requires_authorization:
         summary += " US work authorization is required."
     if no_sponsorship:
