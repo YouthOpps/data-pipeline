@@ -57,7 +57,22 @@ WORKFLOW_SHA256 = "ad2c39a97d03e2098d884ce33b734319395fc87d879d41ad029b389f9926f
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
 NATIVE_BRANCH = "qa/gm-native-254-dec05"
 NATIVE_WORKFLOW = ".github/workflows/qa-gm-native-254-dec05.yml"
-NATIVE_HANDOFF = None
+NATIVE_HANDOFF = {
+    'run_id':
+        47581845609,
+    'workflow_id':
+        442475106,
+    'head_sha':
+        '69cf6e98877375d6cbeb298f1b90a72a20a0bba4',
+    'job_id':
+        145867844924,
+    'artifact_id':
+        15958144459,
+    'archive_sha256':
+        'd156010dd836319c1c826a4ae88279a8b2278d7ca404cb557b837dbb87af08af',
+    'state_sha256':
+        'bb44e07ced6a51bb0697603e122c213f802524ce601a63ae45e82f417677a042'
+}
 NATIVE_PREDECESSOR = None
 BOOTSTRAP_EVIDENCE = 'https://github.com/YouthOpps/ai-workspace/actions/runs/47579135215'
 RESEARCH_JOURNAL_SHA256 = 'f573ca2becbea959bb9636a200718a246b62217d000e624c6030f0e4cf93aa3b'
