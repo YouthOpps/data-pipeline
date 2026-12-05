@@ -2019,11 +2019,13 @@ def parse_detail(text, card):
                                       ["United States"]))
     if not us_locations:
         return None, "outside-united-states"
-    employer = job.get("hiringOrganization")
-    if (not isinstance(employer, dict) or
-            employer.get("name") != "Ford Motor Company" or
-            canonical_job(job.get("url", "")) != (card["id"], card["url"])):
-        raise AdapterError("Ford structured employer or URL differs")
+    organization = job.get("hiringOrganization")
+    if (not isinstance(organization, dict) or
+            not isinstance(organization.get("name"), str)):
+        raise AdapterError("Ford structured employer is missing or malformed")
+    employer = " ".join(organization["name"].split())
+    if not employer or len(employer) > 300:
+        raise AdapterError("Ford structured employer is empty or oversized")
     identifier = job.get("identifier")
     if (not isinstance(identifier, dict) or
             identifier.get("name") != "Job ID" or
@@ -2118,7 +2120,7 @@ def parse_detail(text, card):
         "location":
             "; ".join(sorted(set(us_locations))),
         "employer":
-            "Ford Motor Company",
+            employer,
         "publisher_country":
             "US",
         "attribution":
@@ -2151,7 +2153,9 @@ def validate_records(records, allow_empty=False):
                 record.get("source_url") != SOURCE_URL or
                 record.get("host_countries") != ["US"] or
                 record.get("publisher_country") != "US" or
-                record.get("employer") != "Ford Motor Company" or
+                not isinstance(record.get("employer"), str) or
+                not record["employer"].strip() or
+                len(record["employer"]) > 300 or
                 not re.fullmatch(r"us-ford-[1-9][0-9]*", record.get("id", ""))
                 or record["id"].lower() in seen or
                 canonical_job(record.get(
