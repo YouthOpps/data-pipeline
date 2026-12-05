@@ -53,9 +53,25 @@ MAX_STATE_BYTES = 2 * 1024 * 1024
 MAX_BODY_BYTES = 8 * 1024 * 1024
 WORKFLOW_SHA256 = '6f0d13721f063b5ea7b4839de73316e666efe530c61b1de162ac614786fb9853'
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
-NATIVE_BRANCH = 'qa/ford-native-253-dec05'
-NATIVE_WORKFLOW = '.github/workflows/qa-ford-native-253-dec05.yml'
+NATIVE_BRANCH = 'qa/ford-native2-253-dec05'
+NATIVE_WORKFLOW = '.github/workflows/qa-ford-native2-253-dec05.yml'
 NATIVE_HANDOFF = None
+NATIVE_PREDECESSOR = {
+    'archive_sha256':
+        '6af017770ae9df0218e1700d0ad088cf5aaa96b23a3522d18f666fdf0e95c35d',
+    'artifact_id':
+        15956599250,
+    'head_sha':
+        'f884303a09fe51cf599800bb2fe616a51973c94d',
+    'job_id':
+        145856311154,
+    'run_id':
+        47578186118,
+    'state_sha256':
+        '6f83aa34867a0500a4bb766df1323a878547fd901959b850d4dedb6bc6b8a28a',
+    'workflow_id':
+        442449651
+}
 BOOTSTRAP_EVIDENCE = 'https://github.com/YouthOpps/ai-workspace/actions/runs/47575575245'
 RESEARCH_JOURNAL_SHA256 = 'faca17fbd1c450d89aaa946ad8c5c8e3fb77eeebc7dd445c2c8a8340433b088c'
 RESEARCH_OWNERS = [{
@@ -1037,7 +1053,8 @@ def native_history():
         f"Approved Ford native run head {head}",
         "Approved Ford native adapter SHA256 " +
         hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "Approved Ford research owner state " + RESEARCH_JOURNAL_SHA256
+        "Approved Ford native predecessor state " +
+        NATIVE_PREDECESSOR["state_sha256"]
     }
     grants = []
     for page in range(1, 21):
@@ -1059,9 +1076,10 @@ def native_history():
         raise AdapterError("Exact independent Ford native approval missing",
                            "access")
     expected_research = {o["workflow_id"] for o in RESEARCH_OWNERS}
-    for repository, expected_ids in ((NATIVE_REPOSITORY,
-                                      expected_research | {workflow_id}),
-                                     (REPOSITORY, set())):
+    for repository, expected_ids in (
+        (NATIVE_REPOSITORY,
+         expected_research | {workflow_id, NATIVE_PREDECESSOR["workflow_id"]}),
+        (REPOSITORY, set())):
         ids, source_ids, total = set(), set(), None
         for page in range(1, 101):
             inventory = github(f"/actions/workflows?per_page=100&page={page}",
@@ -1088,14 +1106,15 @@ def native_history():
             raise AdapterError("Unreviewed Ford publisher owner exists",
                                "access")
     verify_research_owners()
+    native_predecessor_state()
     return workflow_id, [], (run_id, 1, head)
 
 
-def native_handoff_state():
-    """Restore only the independently accepted genuine native successor."""
-    handoff = NATIVE_HANDOFF
+def owned_native_state(handoff, branch, workflow, conclusion):
+    """Restore one exact independently reviewed native owner, including failures."""
     if not isinstance(handoff, dict) or set(handoff) != {
-            "run_id", "workflow_id", "head_sha", "artifact_id", "state_sha256"
+            "run_id", "workflow_id", "head_sha", "job_id", "artifact_id",
+            "archive_sha256", "state_sha256"
     }:
         raise AdapterError(
             "Ford native successor is not yet accepted for production",
@@ -1107,11 +1126,11 @@ def native_handoff_state():
                 "id": handoff["run_id"],
                 "workflow_id": handoff["workflow_id"],
                 "head_sha": handoff["head_sha"],
-                "head_branch": NATIVE_BRANCH,
-                "path": NATIVE_WORKFLOW,
+                "head_branch": branch,
+                "path": workflow,
                 "run_attempt": 1,
                 "status": "completed",
-                "conclusion": "success"
+                "conclusion": conclusion
             }.items()):
         raise AdapterError("Accepted Ford native successor changed", "access")
     definition = github(f"/actions/workflows/{handoff['workflow_id']}",
@@ -1120,7 +1139,7 @@ def native_handoff_state():
         f"/actions/workflows/{handoff['workflow_id']}/runs?per_page=2",
         NATIVE_REPOSITORY)
     if (definition.get("state") != "disabled_manually" or
-            definition.get("path") != NATIVE_WORKFLOW or
+            definition.get("path") != workflow or
             runs.get("total_count") != 1 or
         [item.get("id") for item in runs.get("workflow_runs", [])
         ] != [handoff["run_id"]]):
@@ -1133,13 +1152,14 @@ def native_handoff_state():
         raise AdapterError("Incomplete Ford native successor job", "access")
     if any(
             jobs["jobs"][0].get(key) != value for key, value in {
+                "id": handoff["job_id"],
                 "run_id": handoff["run_id"],
                 "head_sha": handoff["head_sha"],
-                "head_branch": NATIVE_BRANCH,
+                "head_branch": branch,
                 "run_attempt": 1,
                 "name": "collect",
                 "status": "completed",
-                "conclusion": "success"
+                "conclusion": conclusion
             }.items()):
         raise AdapterError("Ford native successor job identity changed",
                            "access")
@@ -1155,7 +1175,8 @@ def native_handoff_state():
         if item.get("id") == handoff["artifact_id"] and
         item.get("name") == ARTIFACT_NAME + "-1"
     ]
-    if len(selected) != 1:
+    if len(selected) != 1 or selected[0].get(
+            "digest") != "sha256:" + handoff["archive_sha256"]:
         raise AdapterError("Accepted Ford native state artifact missing",
                            "access")
     state = download_state(
@@ -1168,6 +1189,18 @@ def native_handoff_state():
         raise AdapterError("Ford native successor state digest differs",
                            "access")
     return state
+
+
+def native_predecessor_state():
+    return owned_native_state(NATIVE_PREDECESSOR, "qa/ford-native-253-dec05",
+                              ".github/workflows/qa-ford-native-253-dec05.yml",
+                              "failure")
+
+
+def native_handoff_state():
+    """A failed native run supplies continuity, never production qualification."""
+    return owned_native_state(NATIVE_HANDOFF, NATIVE_BRANCH, NATIVE_WORKFLOW,
+                              "success")
 
 
 def history():
@@ -1365,8 +1398,7 @@ def restored_state():
             incoming = native_handoff_state()
         else:
             verify_research_owners()
-            verify_research_seed()
-            incoming = copy.deepcopy(validate_state(BOOTSTRAP_STATE))
+            incoming = native_predecessor_state()
     incoming = copy.deepcopy(incoming)
     if boundary:
         incoming["not_before"] = max(
@@ -1958,15 +1990,40 @@ def parse_detail(text, card):
     if len(jobs) != 1:
         raise AdapterError("Ford detail lacks one exact JobPosting")
     job = jobs[0]
+    if canonical_job(job.get("url", "")) != (card["id"], card["url"]):
+        raise AdapterError("Ford structured URL differs from current inventory")
+    title = job.get("title")
+    if not isinstance(title, str) or " ".join(title.split()) != card["title"]:
+        raise AdapterError("Ford detail title differs from current inventory")
+    title = " ".join(title.split())
+    locations = job.get("jobLocation")
+    locations = locations if isinstance(locations, list) else [locations]
+    us_locations = []
+    for location in locations:
+        address = location.get("address") if isinstance(location,
+                                                        dict) else None
+        country = address.get("addressCountry") if isinstance(address,
+                                                              dict) else None
+        if isinstance(country, dict):
+            country = country.get("name")
+        if not isinstance(country, str) or not country.strip():
+            raise AdapterError("Ford country is unassessed")
+        if country not in {
+                "United States", "United States of America", "US", "USA"
+        }:
+            continue
+        parts = [address.get(k) for k in ("addressLocality", "addressRegion")]
+        if any(v is not None and not isinstance(v, str) for v in parts):
+            raise AdapterError("Ford locality is malformed")
+        us_locations.append(", ".join([v for v in parts if v] +
+                                      ["United States"]))
+    if not us_locations:
+        return None, "outside-united-states"
     employer = job.get("hiringOrganization")
     if (not isinstance(employer, dict) or
             employer.get("name") != "Ford Motor Company" or
             canonical_job(job.get("url", "")) != (card["id"], card["url"])):
         raise AdapterError("Ford structured employer or URL differs")
-    title = job.get("title")
-    if not isinstance(title, str) or " ".join(title.split()) != card["title"]:
-        raise AdapterError("Ford detail title differs from current inventory")
-    title = " ".join(title.split())
     identifier = job.get("identifier")
     if (not isinstance(identifier, dict) or
             identifier.get("name") != "Job ID" or
@@ -2017,29 +2074,6 @@ def parse_detail(text, card):
         return None, "senior-or-internship-administration-role"
     if not explicit and not (enrolled and role):
         return None, "no-explicit-student-or-early-career-role"
-    locations = job.get("jobLocation")
-    locations = locations if isinstance(locations, list) else [locations]
-    us_locations = []
-    for location in locations:
-        address = location.get("address") if isinstance(location,
-                                                        dict) else None
-        country = address.get("addressCountry") if isinstance(address,
-                                                              dict) else None
-        if isinstance(country, dict):
-            country = country.get("name")
-        if not isinstance(country, str) or not country.strip():
-            raise AdapterError("Ford country is unassessed")
-        if country not in {
-                "United States", "United States of America", "US", "USA"
-        }:
-            continue
-        parts = [address.get(k) for k in ("addressLocality", "addressRegion")]
-        if any(v is not None and not isinstance(v, str) for v in parts):
-            raise AdapterError("Ford locality is malformed")
-        us_locations.append(", ".join([v for v in parts if v] +
-                                      ["United States"]))
-    if not us_locations:
-        return None, "outside-united-states"
     no_sponsorship = bool(
         re.search(
             r"visa sponsorship is not available|not offer visa sponsorship",
