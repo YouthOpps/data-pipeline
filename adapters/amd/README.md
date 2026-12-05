@@ -22,7 +22,7 @@ Daily schedule: 06:53 UTC, one serialized source workflow. Startup and restorati
 
 ## Native test and publication
 
-`python -B adapters/amd/test_adapter.py` performs one genuine complete nonpublishing collection, validates nonempty records and emits the full JSON to stdout. Only an exact reviewed GitHub Actions native scope may bootstrap from the retained research owner. The native observer must validate the current website consumer before access. Native evidence and the final handoff are required before merge; this source must not publish with an unbound native successor.
+`python -B adapters/amd/test_adapter.py` performs one genuine complete nonpublishing collection, validates nonempty records and emits the full JSON to stdout. Only an exact reviewed GitHub Actions native scope may bootstrap from the retained research owner. The native observer must validate the current website consumer before access. The successful nonpublishing native run [47579650415](https://github.com/YouthOpps/ai-workspace/actions/runs/47579650415) collected nine HTTP200 responses: fresh robots and both complete inventory passes. It reconciled all 33 global candidates(10 student, 23 graduate), admitted 9 US records, and passed the actual current website consumer for all 9. The retired native owner exports pacing artifact 15957383425; its 35 pacing observations preserve the original 26-observation projection plus 9 actual native starts, without pending access or hold. The exact final state digest is `2a3e04f8af3d4c8733707f14afe7c54b3eac9e44ae61d5d38e66e3d756c6400a`. Production and live indexing still require their own successful runs.
 
 Production command: `python -B adapters/amd/adapter.py --publish`.
 

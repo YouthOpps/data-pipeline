@@ -55,7 +55,18 @@ WORKFLOW_SHA256 = "e9361864c8d2f7d5108e695db6e86f86d87e7c12e234a3d8a9bbb8abfb9ce
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
 NATIVE_BRANCH = "qa/amd-native-233-dec05"
 NATIVE_WORKFLOW = ".github/workflows/qa-amd-native-233-dec05.yml"
-NATIVE_HANDOFF = None
+NATIVE_HANDOFF = {
+    "run_id":
+        47579650415,
+    "workflow_id":
+        442459269,
+    "head_sha":
+        "620f8c02a49c44813170cd15e4d0d54df99f62e5",
+    "artifact_id":
+        15957383425,
+    "state_sha256":
+        "2a3e04f8af3d4c8733707f14afe7c54b3eac9e44ae61d5d38e66e3d756c6400a"
+}
 BOOTSTRAP_EVIDENCE = "https://github.com/YouthOpps/data-pipeline/issues/233#issuecomment-7446729331"
 RESEARCH_JOURNAL_SHA256 = "89b66b164b91589d2273d46ad4114aa3cf53db2d050e513aad723d2f6cdb5d43"
 RESEARCH_OWNERS = [{
