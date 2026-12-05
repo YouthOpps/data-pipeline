@@ -55,7 +55,31 @@ WORKFLOW_SHA256 = '6f0d13721f063b5ea7b4839de73316e666efe530c61b1de162ac614786fb9
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
 NATIVE_BRANCH = 'qa/ford-native3-253-dec05'
 NATIVE_WORKFLOW = '.github/workflows/qa-ford-native3-253-dec05.yml'
-NATIVE_HANDOFF = None
+NATIVE_HANDOFF = {
+    "run_id":
+        47580526531,
+    "workflow_id":
+        442465656,
+    "head_sha":
+        "28327d45e4b2784378652eaa5dc65c2edfe88906",
+    "job_id":
+        145863684728,
+    "artifact_id":
+        15958473737,
+    "archive_sha256":
+        "96dee5b8bae7fbb91f78c11edc287dacddebfcdc1c6a4c0d3d7b63da7aee503b",
+    "state_sha256":
+        "724b37c1b5eab3de289065f0faaa4d5d5b23546596a8fdd9363efb4918a7b06a",
+}
+NATIVE_ANCESTORS = [{
+    "run_id": 47578186118,
+    "workflow_id": 442449651,
+    "head_sha": "f884303a09fe51cf599800bb2fe616a51973c94d",
+    "job_id": 145856311154,
+    "conclusion": "failure",
+    "ref": "refs/heads/qa/ford-native-253-dec05",
+    "workflow": ".github/workflows/qa-ford-native-253-dec05.yml",
+}]
 CONTROL_OWNERS = [{
     'archive_sha256':
         'bc077140bbbb42c2896168977c0ef17fddc5eae3139ed6e0cef34eb6f796a364',
@@ -955,7 +979,7 @@ def job_identity(run, definition, current=False):
 
 def verify_research_owners():
     """Verify every retired actual research owner before the one native handoff."""
-    for owner in RESEARCH_OWNERS + CONTROL_OWNERS:
+    for owner in RESEARCH_OWNERS + CONTROL_OWNERS + NATIVE_ANCESTORS:
         definition = github(f"/actions/workflows/{owner['workflow_id']}",
                             NATIVE_REPOSITORY)
         if (definition.get("state") != "disabled_manually" or
@@ -1175,7 +1199,8 @@ def native_history():
         raise AdapterError("Exact independent Ford native approval missing",
                            "access")
     expected_research = {
-        o["workflow_id"] for o in RESEARCH_OWNERS + CONTROL_OWNERS
+        o["workflow_id"]
+        for o in RESEARCH_OWNERS + CONTROL_OWNERS + NATIVE_ANCESTORS
     }
     for repository, expected_ids in (
         (NATIVE_REPOSITORY,
