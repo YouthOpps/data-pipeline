@@ -3685,6 +3685,47 @@ def publisher_healthy(state):
         raise AdapterError("Unsettled publisher transaction retained", "access")
 
 
+def retain_failed_policy_review():
+    """Record the failed RAM snapshot without certifying persistence or access."""
+    if not _PUBLISHER_GATE_FAILED or _FAILED_BUDGET is None:
+        return
+    run_id, attempt = current_run_identity()
+    head = os.environ.get("GITHUB_SHA", "")
+    if not re.fullmatch(r"[0-9a-f]{40}", head):
+        raise AdapterError("Failed review owner is unknown", "access")
+    state = copy.deepcopy(_FAILED_BUDGET)
+    validate_budget(state)
+    encoded_state = json.dumps(
+        state, sort_keys=True, separators=(",", ":"), allow_nan=False
+    ).encode("utf-8")
+    envelope = {
+        "schema": 1,
+        "purpose": "review-only-failed-policy",
+        "repository": "YouthOpps/data-pipeline",
+        "source": SOURCE_ID,
+        "run_id": run_id,
+        "run_attempt": attempt,
+        "head_sha": head,
+        "adapter_sha256": hashlib.sha256(source_file_bytes()).hexdigest(),
+        "state_sha256": hashlib.sha256(encoded_state).hexdigest(),
+        "state_origin": "failed-ram-snapshot",
+        "durable_completion_certified": False,
+        "publisher_gate_failed": True,
+        "complete_response_input_retained": False,
+        "state": state,
+    }
+    encoded = json.dumps(
+        envelope, sort_keys=True, separators=(",", ":"), allow_nan=False
+    )
+    if len(encoded.encode("utf-8")) > 32768:
+        raise AdapterError("Failed policy review exceeds byte bound", "access")
+    print(
+        "Study in Denmark failed policy review: " + encoded,
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def fail_policy(state=None):
     """Retain unassessed response ownership without healing receipts."""
     global _PUBLISHER_GATE_FAILED, _FAILED_BUDGET
@@ -3709,13 +3750,21 @@ def fail_policy(state=None):
                     retained["in_flight"]
                     and retained["flight_id"] == _ACTIVE_FLIGHT_ID
                 ):
+                    with contextlib.suppress(BaseException):
+                        retain_failed_policy_review()
                     return
             except BaseException:
                 pass
             break
         error = error.__context__
-    with contextlib.suppress(BaseException):
+    try:
         invalidate_budget()
+    except BaseException:
+        return
+    # Invalidate first: even a blocked diagnostic stream must not retain an
+    # exportable journal. The captured RAM remains review-only failed evidence.
+    with contextlib.suppress(BaseException):
+        retain_failed_policy_review()
 
 
 def begin_transaction(kind):
