@@ -2483,8 +2483,7 @@ def detail_identity(body, url, identifier):
             'Visible identity or source team does not match inventory')
     job = schemas[0]
     if (job.get('identifier') != identifier or job.get('title') != title or
-            job.get('url') != url or job.get('mainEntityOfPage') != url or
-            job.get('hiringOrganization', {}).get('name') != 'General Motors'):
+            job.get('url') != url or job.get('mainEntityOfPage') != url):
         raise DetailError('Structured posting identity mismatch')
     meta = [normalized(item) for item in page.meta]
     if meta.count('Job Requisition ' + identifier) != 1:
@@ -2582,6 +2581,14 @@ def observe_featured_detail(body, card, identifier, checked):
     locations = us_locations(job)
     if not locations:
         return {'included': False, 'reason': 'no_explicit_us_location'}
+    organization = job.get('hiringOrganization')
+    employer = organization.get('name') if isinstance(organization,
+                                                      dict) else None
+    if not isinstance(employer, str):
+        raise DetailError('Missing structured US employer')
+    employer = ' '.join(employer.split())
+    if not employer or len(employer) > 300:
+        raise DetailError('Invalid structured US employer')
     detail = youth_detail(page, job, title, card['url'], identifier, posted)
     deadline = aware_timestamp(
         detail['deadline']) if detail['deadline'] else None
@@ -2625,7 +2632,7 @@ def observe_featured_detail(body, card, identifier, checked):
         'location':
             '; '.join(locations),
         'employer':
-            'General Motors',
+            employer,
         'publisher_country':
             'US',
         'attribution':
@@ -2692,7 +2699,9 @@ def validate_records(records, allow_empty=False):
                 record.get("source_url") != SOURCE_URL or
                 record.get("host_countries") != ["US"] or
                 record.get("publisher_country") != "US" or
-                record.get("employer") != "General Motors" or not re.fullmatch(
+                not isinstance(record.get("employer"), str) or
+                not record["employer"].strip() or
+                len(record["employer"]) > 300 or not re.fullmatch(
                     r"general-motors-jr-[1-9][0-9]*", record.get("id", "")) or
                 record["id"].lower() in seen or
                 canonical_job(record.get(
