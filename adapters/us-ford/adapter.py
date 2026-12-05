@@ -821,25 +821,23 @@ _CONTROL_DEADLINES = {}
 _CONTROL_POLL = {}
 
 
-def control_wait(key, auth):
-    """Honor observed control-plane MAX deadlines before another GitHub GET."""
-    wall, mono = time.time(), time.monotonic()
-    deadlines = [
-        _CONTROL_DEADLINES.get(auth, (0, 0)),
-        _CONTROL_POLL.get(key, (0, 0))
-    ]
-    delay = max([0] + [max(w - wall, m - mono) for w, m in deadlines])
-    available = check_time()
-    if not _FIRST_WIRE:
-        available = min(available, (_END - RUN_SECONDS + 600) - mono)
-    if available <= 0 or delay + 30 >= available:
-        raise AdapterError("GitHub polling exceeds bounded admission deadline",
-                           "access")
-    while delay > 0:
-        time.sleep(min(delay, 1))
-        check_time()
+def control_wait(key, auth, include_poll=True):
+    """Honor server MAX and the admission budget at every sleep/open boundary."""
+    while True:
         wall, mono = time.time(), time.monotonic()
+        deadlines = [_CONTROL_DEADLINES.get(auth, (0, 0))]
+        if include_poll:
+            deadlines.append(_CONTROL_POLL.get(key, (0, 0)))
         delay = max([0] + [max(w - wall, m - mono) for w, m in deadlines])
+        available = check_time()
+        if not _FIRST_WIRE:
+            available = min(available, (_END - RUN_SECONDS + 600) - mono)
+        if available <= 0 or delay + 30 >= available:
+            raise AdapterError(
+                "GitHub polling exceeds bounded admission deadline", "access")
+        if delay <= 0:
+            return
+        time.sleep(min(delay, 1))
 
 
 def observe_control_headers(headers, key, auth):
@@ -862,36 +860,45 @@ def observe_control_headers(headers, key, auth):
     return "retry-after" in lowered
 
 
+def github_response(path,
+                    repository=REPOSITORY,
+                    method="GET",
+                    payload=None,
+                    token=None,
+                    limit=MAX_STATE_BYTES):
+    credential = token if token is not None else os.environ.get("GITHUB_TOKEN")
+    auth = hashlib.sha256((credential or "").encode()).hexdigest()
+    key = (repository, path, auth, "application/vnd.github+json")
+    for attempt in range(3):
+        control_wait(key, auth, include_poll=method == "GET")
+        status, headers, body = infrastructure(
+            "https://api.github.com/repos/" + repository + path, method,
+            payload, credential, limit)
+        constrained = observe_control_headers(headers, key, auth)
+        if (method == "GET" and status in {502, 503, 504} and
+                not constrained and attempt < 2):
+            time.sleep(attempt + 1)
+            continue
+        return status, headers, body
+    raise AdapterError("GitHub transient read budget exhausted", "access")
+
+
 def github(path,
            repository=REPOSITORY,
            method="GET",
            payload=None,
            token=None,
            missing=False):
-    credential = token if token is not None else os.environ.get("GITHUB_TOKEN")
-    auth = hashlib.sha256((credential or "").encode()).hexdigest()
-    key = (repository, path, auth, "application/vnd.github+json")
-    for attempt in range(3):
-        if method == "GET":
-            control_wait(key, auth)
-        status, headers, body = infrastructure(
-            "https://api.github.com/repos/" + repository + path, method,
-            payload, credential)
-        constrained = observe_control_headers(headers, key, auth)
-        if (method == "GET" and status in {502, 503, 504} and
-                not constrained and attempt < 2):
-            time.sleep(attempt + 1)
-            continue
-        if missing and status == 404:
-            return None
-        if status not in {200, 201}:
-            raise AdapterError(
-                "GitHub infrastructure returned HTTP " + str(status), "access")
-        try:
-            return json.loads(body)
-        except ValueError:
-            raise AdapterError("Invalid GitHub JSON", "access") from None
-    raise AdapterError("GitHub transient read budget exhausted", "access")
+    status, _, body = github_response(path, repository, method, payload, token)
+    if missing and status == 404:
+        return None
+    if status not in {200, 201}:
+        raise AdapterError("GitHub infrastructure returned HTTP " + str(status),
+                           "access")
+    try:
+        return json.loads(body)
+    except ValueError:
+        raise AdapterError("Invalid GitHub JSON", "access") from None
 
 
 def run_identity(run, definition):
@@ -1030,8 +1037,9 @@ def verify_research_seed():
                          {}).get("head_sha") != owner["head_sha"]):
         raise AdapterError("Latest Ford research artifact ownership differs",
                            "access")
-    status, headers, _ = infrastructure(
-        f"https://api.github.com/repos/{NATIVE_REPOSITORY}/actions/artifacts/{artifact['id']}/zip",
+    status, headers, _ = github_response(
+        f"/actions/artifacts/{artifact['id']}/zip",
+        NATIVE_REPOSITORY,
         token=os.environ.get("GITHUB_TOKEN"),
         limit=4096)
     location = next((v for k, v in headers.items() if k.lower() == "location"),
@@ -1408,8 +1416,9 @@ def download_state(row, artifact, workflow_id, repository=REPOSITORY):
             not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact.get("digest",
                                                                   ""))):
         raise AdapterError("Untrusted owned Ford artifact", "access")
-    status, headers, _ = infrastructure(
-        f"https://api.github.com/repos/{repository}/actions/artifacts/{artifact['id']}/zip",
+    status, headers, _ = github_response(
+        f"/actions/artifacts/{artifact['id']}/zip",
+        repository,
         token=os.environ.get("GITHUB_TOKEN"),
         limit=4096,
     )
