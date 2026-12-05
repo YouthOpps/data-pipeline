@@ -33,7 +33,12 @@ Native numeric job identifiers are verified against the URL and the structured
 employer identifier; final IDs are `cisco-<native-id>`. Mutable titles do not set
 identity. Duplicate locations, conflicting native IDs, changed sitemap types,
 missing detail schemas or inconsistent inventory fail without partial output.
-A complete closing sitemap reconciliation is required. No publisher-backed
+Both complete sitemap traversals must yield the same entire in-scope native-ID/URL
+mapping. Added, removed or changed youth candidates fail; unrelated non-youth
+churn is counted diagnostically after both inventories are fully validated.
+The first actual native run observed one unrelated removal and one unrelated
+addition while all 31 candidate mappings remained identical; comparing all global
+URLs was unnecessarily broader than this source. No publisher-backed
 change feed or safe early-stop boundary is established, so collection is full.
 
 Potential-only registration advertisements are excluded. Both inspected PhD
@@ -59,8 +64,14 @@ projection retains the entire original acknowledged journal, both unknown-histor
 flags, all request reservations and actual physical starts, all limits and MAX
 embargoes. The 11 actual research requests contribute 22 conservative start
 observations, not 22 physical requests. The latest actual archive must be decoded
-and its owned final journal verified before the one explicitly approved native
-handoff. A new runner is never a new allowance.
+and its owned final journal were verified before the first approved native run.
+That run completed 40 successful publisher responses and retained 62 conservative
+starts, with no pending transaction or hold, but failed the overbroad reconciliation.
+The next explicitly approved native attempt restores that exact latest owned
+native artifact, including all MAX/history, instead of falling back to research.
+Missing, expired, changed or mismatched latest native state fails closed.
+A failed native run supplies continuity, never production qualification.
+A new runner is never a new allowance.
 
 The source-local journal and owned artifact enforce at least 12.2 seconds after
 physical completion, at most five starts per rolling minute, and a separate

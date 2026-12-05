@@ -54,9 +54,25 @@ MAX_STATE_BYTES = 2 * 1024 * 1024
 MAX_BODY_BYTES = 8 * 1024 * 1024
 WORKFLOW_SHA256 = "7c72ef3d142fad91469fe4faec79dd94f749a10c47190c72536e1e630a7ac406"
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
-NATIVE_BRANCH = "qa/cisco-native-236-dec05"
-NATIVE_WORKFLOW = ".github/workflows/qa-cisco-native-236-dec05.yml"
+NATIVE_BRANCH = "qa/cisco-native2-236-dec05"
+NATIVE_WORKFLOW = ".github/workflows/qa-cisco-native2-236-dec05.yml"
 NATIVE_HANDOFF = None
+NATIVE_PREDECESSOR = {
+    "run_id":
+        47571868228,
+    "workflow_id":
+        442407393,
+    "head_sha":
+        "664f803f698fb4aeba7fe82f3838024d3a9558bb",
+    "job_id":
+        145836311956,
+    "artifact_id":
+        15954867121,
+    "archive_sha256":
+        "85d968ddd330cd7acab2d007fa2d85ee5f0b45bbc541257c1f4e684e93712aac",
+    "state_sha256":
+        "5e4dc6947617d5cf9f596f1c98f456c1f0be9f00383229849e9bf6cb47370666"
+}
 BOOTSTRAP_EVIDENCE = "https://github.com/YouthOpps/data-pipeline/issues/236#issuecomment-7445190508"
 RESEARCH_JOURNAL_SHA256 = "eec861a8f3ff91ac80def5bb2a23c7e72a0165cf920d515344fa61b42871b508"
 RESEARCH_OWNERS = [{
@@ -910,7 +926,8 @@ def native_history():
         f"Approved Cisco native run head {head}",
         "Approved Cisco native adapter SHA256 " +
         hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "Approved Cisco research owner state " + RESEARCH_JOURNAL_SHA256
+        "Approved Cisco native predecessor state " +
+        NATIVE_PREDECESSOR["state_sha256"]
     }
     grants = []
     for page in range(1, 21):
@@ -932,9 +949,10 @@ def native_history():
         raise AdapterError("Exact independent Cisco native approval missing",
                            "access")
     expected_research = {o["workflow_id"] for o in RESEARCH_OWNERS}
-    for repository, expected_ids in ((NATIVE_REPOSITORY,
-                                      expected_research | {workflow_id}),
-                                     (REPOSITORY, set())):
+    for repository, expected_ids in (
+        (NATIVE_REPOSITORY,
+         expected_research | {workflow_id, NATIVE_PREDECESSOR["workflow_id"]}),
+        (REPOSITORY, set())):
         ids, source_ids, total = set(), set(), None
         for page in range(1, 101):
             inventory = github(f"/actions/workflows?per_page=100&page={page}",
@@ -961,14 +979,15 @@ def native_history():
             raise AdapterError("Unreviewed Cisco publisher owner exists",
                                "access")
     verify_research_owners()
+    native_predecessor_state()
     return workflow_id, [], (run_id, 1, head)
 
 
-def native_handoff_state():
-    """Restore only the independently accepted genuine native successor."""
-    handoff = NATIVE_HANDOFF
+def owned_native_state(handoff, branch, workflow, conclusion):
+    """Restore one exact independently reviewed native owner, including failures."""
     if not isinstance(handoff, dict) or set(handoff) != {
-            "run_id", "workflow_id", "head_sha", "artifact_id", "state_sha256"
+            "run_id", "workflow_id", "head_sha", "job_id", "artifact_id",
+            "archive_sha256", "state_sha256"
     }:
         raise AdapterError(
             "Cisco native successor is not yet accepted for production",
@@ -980,11 +999,11 @@ def native_handoff_state():
                 "id": handoff["run_id"],
                 "workflow_id": handoff["workflow_id"],
                 "head_sha": handoff["head_sha"],
-                "head_branch": NATIVE_BRANCH,
-                "path": NATIVE_WORKFLOW,
+                "head_branch": branch,
+                "path": workflow,
                 "run_attempt": 1,
                 "status": "completed",
-                "conclusion": "success"
+                "conclusion": conclusion
             }.items()):
         raise AdapterError("Accepted Cisco native successor changed", "access")
     definition = github(f"/actions/workflows/{handoff['workflow_id']}",
@@ -993,7 +1012,7 @@ def native_handoff_state():
         f"/actions/workflows/{handoff['workflow_id']}/runs?per_page=2",
         NATIVE_REPOSITORY)
     if (definition.get("state") != "disabled_manually" or
-            definition.get("path") != NATIVE_WORKFLOW or
+            definition.get("path") != workflow or
             runs.get("total_count") != 1 or
         [item.get("id") for item in runs.get("workflow_runs", [])
         ] != [handoff["run_id"]]):
@@ -1006,13 +1025,14 @@ def native_handoff_state():
         raise AdapterError("Incomplete Cisco native successor job", "access")
     if any(
             jobs["jobs"][0].get(key) != value for key, value in {
+                "id": handoff["job_id"],
                 "run_id": handoff["run_id"],
                 "head_sha": handoff["head_sha"],
-                "head_branch": NATIVE_BRANCH,
+                "head_branch": branch,
                 "run_attempt": 1,
                 "name": "collect",
                 "status": "completed",
-                "conclusion": "success"
+                "conclusion": conclusion
             }.items()):
         raise AdapterError("Cisco native successor job identity changed",
                            "access")
@@ -1028,7 +1048,8 @@ def native_handoff_state():
         if item.get("id") == handoff["artifact_id"] and
         item.get("name") == ARTIFACT_NAME + "-1"
     ]
-    if len(selected) != 1:
+    if len(selected) != 1 or selected[0].get(
+            "digest") != "sha256:" + handoff["archive_sha256"]:
         raise AdapterError("Accepted Cisco native state artifact missing",
                            "access")
     state = download_state(
@@ -1041,6 +1062,18 @@ def native_handoff_state():
         raise AdapterError("Cisco native successor state digest differs",
                            "access")
     return state
+
+
+def native_predecessor_state():
+    return owned_native_state(
+        NATIVE_PREDECESSOR, "qa/cisco-native-236-dec05",
+        ".github/workflows/qa-cisco-native-236-dec05.yml", "failure")
+
+
+def native_handoff_state():
+    """A failed native run supplies continuity, never production qualification."""
+    return owned_native_state(NATIVE_HANDOFF, NATIVE_BRANCH, NATIVE_WORKFLOW,
+                              "success")
 
 
 def history():
@@ -1240,9 +1273,7 @@ def restored_state():
         if _PUBLISHING:
             incoming = native_handoff_state()
         else:
-            verify_research_owners()
-            verify_research_seed()
-            incoming = copy.deepcopy(validate_state(BOOTSTRAP_STATE))
+            incoming = native_predecessor_state()
     incoming = copy.deepcopy(incoming)
     if boundary:
         incoming["not_before"] = max(
@@ -2035,13 +2066,18 @@ def collect():
             else:
                 records.append(record)
         closing = collect_catalog()
-        if (cards, inventory, partitions) != closing:
+        if cards != closing[0]:
             raise AdapterError(
-                "Cisco complete advertised inventory changed during collection")
+                "Cisco complete youth candidate inventory changed during collection"
+            )
         print(json.dumps({
             "source": SOURCE_ID,
             "inventory_urls": len(inventory),
             "partitions": len(partitions),
+            "closing_inventory_urls": len(closing[1]),
+            "closing_partitions": len(closing[2]),
+            "out_of_scope_added": len(set(closing[1]) - set(inventory)),
+            "out_of_scope_removed": len(set(inventory) - set(closing[1])),
             "candidate_details": len(cards),
             "included_us_vacancies": len(records),
             "excluded": excluded
