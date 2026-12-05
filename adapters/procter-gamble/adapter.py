@@ -57,9 +57,18 @@ MAX_STATE_BYTES = 4 * 1024 * 1024
 MAX_BODY_BYTES = 8 * 1024 * 1024
 WORKFLOW_SHA256 = "2f789cc8e0ea176be5a2692282c934d56ae4662ed58eaa2873af0fc387e209f9"
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
-NATIVE_BRANCH = "qa/pg-native-565-dec05"
-NATIVE_WORKFLOW = ".github/workflows/qa-pg-native-565-dec05.yml"
+NATIVE_BRANCH = "qa/pg-native2-565-dec05"
+NATIVE_WORKFLOW = ".github/workflows/qa-pg-native2-565-dec05.yml"
 NATIVE_HANDOFF = None
+NATIVE_PREDECESSOR = {
+    "run_id": 47583174695,
+    "workflow_id": 442483836,
+    "head_sha": "09c5482d5d36a3ee375d616e0919efd35ad84af2",
+    "job_id": 145872082060,
+    "artifact_id": 15959772981,
+    "archive_sha256": "afd53286c81f266525b4739255bd4c3fa9c70e147c88e981001ad1106d5d2309",
+    "state_sha256": "1ac3a1104d1adce8247f509504c1157aec00b378dff5680bd31e7e8e3c727451",
+}
 BOOTSTRAP_EVIDENCE = 'https://github.com/YouthOpps/data-pipeline/issues/565#issuecomment-7447583010'
 RESEARCH_JOURNAL_SHA256 = '970a6ef159a3bbcee6a0aad0cc76a6bec1f26e1b55a6e368c4918bed4dcdc2e1'
 RESEARCH_OWNERS = [{'run_id': 47580295473,
@@ -898,7 +907,7 @@ class InventoryChanged(AdapterError):
 
 def verify_native_workflow_inventory(workflow_id):
     retired = {owner["workflow_id"] for owner in RESEARCH_OWNERS}
-    for repository, expected in ((NATIVE_REPOSITORY, retired | {workflow_id}), (REPOSITORY, set())):
+    for repository, expected in ((NATIVE_REPOSITORY, retired | {workflow_id, NATIVE_PREDECESSOR["workflow_id"]}), (REPOSITORY, set())):
         seen, source_ids, total = set(), set(), None
         for page in range(1, 21):
             listing = github(f"/actions/workflows?per_page=100&page={page}", repository)
@@ -1005,7 +1014,7 @@ def native_history():
         f"Approved P&G native run head {head}",
         "Approved P&G native adapter SHA256 " +
         hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "Approved P&G research owner state " + RESEARCH_JOURNAL_SHA256
+        "Approved P&G native predecessor state " + NATIVE_PREDECESSOR["state_sha256"]
     }
     grants = []
     for page in range(1, 21):
@@ -1038,27 +1047,26 @@ def native_history():
     return workflow_id, [], (run_id, 1, head)
 
 
-def native_handoff_state():
-    """Restore only the independently accepted genuine native successor."""
-    handoff = NATIVE_HANDOFF
+def owned_native_state(handoff, branch, workflow, conclusion):
+    """Restore one exact independently reviewed native owner, including failures."""
     if not isinstance(handoff, dict) or set(handoff) != {
-            "run_id", "workflow_id", "head_sha", "artifact_id", "state_sha256"
+            "run_id", "workflow_id", "head_sha", "job_id", "artifact_id",
+            "archive_sha256", "state_sha256"
     }:
         raise AdapterError(
             "P&G native successor is not yet accepted for production",
             "access")
-    verify_research_owners()
     run = github(f"/actions/runs/{handoff['run_id']}", NATIVE_REPOSITORY)
     if any(
             run.get(key) != value for key, value in {
                 "id": handoff["run_id"],
                 "workflow_id": handoff["workflow_id"],
                 "head_sha": handoff["head_sha"],
-                "head_branch": NATIVE_BRANCH,
-                "path": NATIVE_WORKFLOW,
+                "head_branch": branch,
+                "path": workflow,
                 "run_attempt": 1,
                 "status": "completed",
-                "conclusion": "success"
+                "conclusion": conclusion
             }.items()):
         raise AdapterError("Accepted P&G native successor changed", "access")
     definition = github(f"/actions/workflows/{handoff['workflow_id']}",
@@ -1067,7 +1075,7 @@ def native_handoff_state():
         f"/actions/workflows/{handoff['workflow_id']}/runs?per_page=2",
         NATIVE_REPOSITORY)
     if (definition.get("state") != "disabled_manually" or
-            definition.get("path") != NATIVE_WORKFLOW or
+            definition.get("path") != workflow or
             runs.get("total_count") != 1 or
         [item.get("id") for item in runs.get("workflow_runs", [])
         ] != [handoff["run_id"]]):
@@ -1080,13 +1088,14 @@ def native_handoff_state():
         raise AdapterError("Incomplete P&G native successor job", "access")
     if any(
             jobs["jobs"][0].get(key) != value for key, value in {
+                "id": handoff["job_id"],
                 "run_id": handoff["run_id"],
                 "head_sha": handoff["head_sha"],
-                "head_branch": NATIVE_BRANCH,
+                "head_branch": branch,
                 "run_attempt": 1,
                 "name": "collect",
                 "status": "completed",
-                "conclusion": "success"
+                "conclusion": conclusion
             }.items()):
         raise AdapterError("P&G native successor job identity changed",
                            "access")
@@ -1102,7 +1111,8 @@ def native_handoff_state():
         if item.get("id") == handoff["artifact_id"] and
         item.get("name") == ARTIFACT_NAME + "-1"
     ]
-    if len(selected) != 1:
+    if len(selected) != 1 or selected[0].get(
+            "digest") != "sha256:" + handoff["archive_sha256"]:
         raise AdapterError("Accepted P&G native state artifact missing",
                            "access")
     state = download_state(
@@ -1115,6 +1125,20 @@ def native_handoff_state():
         raise AdapterError("P&G native successor state digest differs",
                            "access")
     return state
+
+
+def native_predecessor_state():
+    return owned_native_state(NATIVE_PREDECESSOR, "qa/pg-native-565-dec05",
+                              ".github/workflows/qa-pg-native-565-dec05.yml", "success")
+
+
+def native_handoff_state():
+    verify_research_owners()
+    previous = native_predecessor_state()
+    latest = owned_native_state(NATIVE_HANDOFF, NATIVE_BRANCH, NATIVE_WORKFLOW, "success")
+    if not set(previous["starts"]).issubset(latest["starts"]):
+        raise AdapterError("P&G native successor lost prior starts", "access")
+    return latest
 
 
 def history():
@@ -1316,7 +1340,7 @@ def restored_state():
         else:
             verify_research_owners()
             verify_research_seed()
-            incoming = copy.deepcopy(validate_state(BOOTSTRAP_STATE))
+            incoming = native_predecessor_state()
     incoming = copy.deepcopy(incoming)
     if boundary:
         incoming["not_before"] = max(
@@ -1877,7 +1901,8 @@ YOUTH_TITLE = re.compile(
 
 
 def youth_title(value):
-    return bool(YOUTH_TITLE.search(unquote(value).replace("_", " ")))
+    normalized = re.sub(r"[\s_–—-]+", " ", unquote(value))
+    return bool(YOUTH_TITLE.search(normalized))
 
 
 def transport_url(url):
@@ -2028,6 +2053,12 @@ def parse_detail(document, card):
     elif re.search("apprentic|work[ -]based learning|trainee", title, re.I):
         category = "training"
     summary = "Procter & Gamble lists this US early-career opportunity."
+    if category == "other" and "conference" in title.casefold():
+        summary = "Procter & Gamble accepts applications for this US recruitment conference."
+        if re.search(r"doctoral and postdoctoral scientists", plain, re.I):
+            summary += " The programme is aimed at doctoral and postdoctoral scientists."
+        if re.search(r"could leave this conference with an opportunity for an on-site interview", plain, re.I):
+            summary += " Participants may be considered for an interview."
     if re.search(r"\bimmigration sponsorship is not available for this role\b", plain, re.I):
         summary += " The publisher says immigration sponsorship is unavailable for this role."
     now = utc_now()
