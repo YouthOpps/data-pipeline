@@ -2118,6 +2118,65 @@ class Card:
     team_markers: int = 0
 
 
+class VisibleMarkup(HTMLParser):
+    """Discard explicitly hidden subtrees before reading visible publisher facts."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.stack = []
+        self.parts = []
+
+    def hidden(self):
+        return bool(self.stack and self.stack[-1][1])
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        style = re.sub(r"\s+", "", values.get("style") or "").lower()
+        hidden = (self.hidden() or tag in {
+            "template", "noscript"
+        } or "hidden" in values or "inert" in values or (
+            values.get("aria-hidden") or ""
+        ).lower(
+        ) == "true" or re.search(
+            r"(?:^|;)(?:display:none|visibility:hidden|visibility:collapse)(?:!important)?(?:;|$)",
+            style))
+        if not hidden:
+            self.parts.append(self.get_starttag_text())
+        if tag not in VOID:
+            self.stack.append((tag, bool(hidden)))
+
+    def handle_startendtag(self, tag, attrs):
+        depth = len(self.stack)
+        self.handle_starttag(tag, attrs)
+        del self.stack[depth:]
+
+    def handle_endtag(self, tag):
+        hidden = self.hidden()
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                break
+        if not hidden:
+            self.parts.append("</" + tag + ">")
+
+    def handle_data(self, value):
+        if not self.hidden():
+            self.parts.append(value)
+
+    def handle_entityref(self, name):
+        self.handle_data("&" + name + ";")
+
+    def handle_charref(self, name):
+        self.handle_data("&#" + name + ";")
+
+
+def visible_markup(body):
+    parser = VisibleMarkup()
+    parser.feed(body.decode("utf-8"))
+    parser.close()
+    return "".join(parser.parts)
+
+
 class InventoryParser(HTMLParser):
     """Bind a visible team and canonical link to the card's own native ID."""
 
@@ -2243,11 +2302,11 @@ class FeaturedParser(InventoryParser):
 def parse_featured_hub(body):
     """Return every featured card, without imposing a count or title filter."""
     parser = FeaturedParser()
-    parser.feed(body.decode('utf-8'))
+    parser.feed(visible_markup(body))
     parser.close()
-    if (not parser.grid or parser.current or not parser.cards or
-        [text(parts) for parts in parser.headings
-        ] != ['Latest jobs for students and recent graduates'] or
+    if (not parser.grid or parser.current or parser.has("results") or
+            not parser.cards or [text(parts) for parts in parser.headings]
+            != ['Latest jobs for students and recent graduates'] or
             len(set(parser.all_jobs_links)) != 1):
         raise InventoryError(
             'Incomplete official featured early-career section')
@@ -2402,17 +2461,23 @@ def detail_identity(body, url, identifier):
             ref.netloc != 'search-careers.gm.com' or ref.query or ref.fragment):
         raise DetailError('Unexpected source reference')
     page = DetailParser()
-    page.feed(body.decode('utf-8'))
+    page.feed(visible_markup(body))
     page.close()
     schemas = [
         job for chunk in page.scripts
         for job in job_schemas(json.loads(''.join(chunk)))
     ]
     if (page.canonical != [url] or page.detail_ids != [identifier] or
-            len(schemas) != 1 or len(page.titles) != 1 or len(page.teams) != 1):
+            len(schemas) != 1 or len(page.titles) != 1 or len(page.teams) > 1):
         raise DetailError('Missing unique visible title or team')
     title = normalized(page.titles[0])
-    team = normalized(page.teams[0])
+    industry = schemas[0].get('industry')
+    if (not isinstance(industry, list) or len(industry) != 1 or
+            not isinstance(industry[0], str) or not industry[0].strip()):
+        raise DetailError('Missing unique structured publisher team')
+    team = normalized(page.teams[0]) if page.teams else industry[0].strip()
+    if team != industry[0].strip():
+        raise DetailError('Visible and structured publisher team disagree')
     if not title or not team:
         raise DetailError(
             'Visible identity or source team does not match inventory')
