@@ -57,10 +57,10 @@ MAX_STATE_BYTES = 4 * 1024 * 1024
 MAX_BODY_BYTES = 8 * 1024 * 1024
 WORKFLOW_SHA256 = "5bf0c1629236bbb36945430d0cb477d7028c7ead935f91721ca33969c863a022"
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
-NATIVE_BRANCH = "qa/qualcomm-native2-235-dec05"
-NATIVE_WORKFLOW = ".github/workflows/qa-qualcomm-native2-235-dec05.yml"
+NATIVE_BRANCH = "qa/qualcomm-native3-235-dec05"
+NATIVE_WORKFLOW = ".github/workflows/qa-qualcomm-native3-235-dec05.yml"
 NATIVE_HANDOFF = None
-NATIVE_PREDECESSOR = {
+FIRST_NATIVE_PREDECESSOR = {
     "run_id": 47577810305,
     "workflow_id": 442447415,
     "job_id": 145855078025,
@@ -68,6 +68,15 @@ NATIVE_PREDECESSOR = {
     "artifact_id": 15957237153,
     "archive_sha256": "20451e50863e62b251cc23a2ccae7d919f37a4b31585eb4bac514d50d4e6af11",
     "state_sha256": "775bac745f66d0b9367fb8d629de585376dca3436deba60316427d6291f4b2ce",
+}
+NATIVE_PREDECESSOR = {
+    "run_id": 47578961472,
+    "workflow_id": 442454639,
+    "job_id": 145858769463,
+    "head_sha": "f825ef48a73be4e48f5541adaafa6a8bf53ea136",
+    "artifact_id": 15958127139,
+    "archive_sha256": "e655789e89dfb59859b598fd0e68880a293e35a09fe102645267fcdf87d6d17a",
+    "state_sha256": "22e4fa638e850ce115d3735b94a6bb19564e2a58ed776ccaa1fe121d6ed31787",
 }
 BOOTSTRAP_EVIDENCE = "https://github.com/YouthOpps/data-pipeline/issues/235#issuecomment-7446675559"
 RESEARCH_JOURNAL_SHA256 = "a988a69660eb159cc73868b0f49b7254a27967a4e3ecf56c8592e1f8a59d6fe1"
@@ -854,7 +863,7 @@ class InventoryChanged(AdapterError):
 
 def verify_native_workflow_inventory(workflow_id):
     retired = {owner["workflow_id"] for owner in RESEARCH_OWNERS}
-    for repository, expected in ((NATIVE_REPOSITORY, retired | {workflow_id, NATIVE_PREDECESSOR["workflow_id"]}), (REPOSITORY, set())):
+    for repository, expected in ((NATIVE_REPOSITORY, retired | {workflow_id, FIRST_NATIVE_PREDECESSOR["workflow_id"], NATIVE_PREDECESSOR["workflow_id"]}), (REPOSITORY, set())):
         seen, source_ids, total = set(), set(), None
         for page in range(1, 21):
             listing = github(f"/actions/workflows?per_page=100&page={page}", repository)
@@ -1003,7 +1012,6 @@ def owned_native_state(handoff, branch, workflow, conclusion):
         raise AdapterError(
             "Qualcomm native successor is not yet accepted for production",
             "access")
-    verify_research_owners()
     run = github(f"/actions/runs/{handoff['run_id']}", NATIVE_REPOSITORY)
     if any(
             run.get(key) != value for key, value in {
@@ -1076,13 +1084,20 @@ def owned_native_state(handoff, branch, workflow, conclusion):
 
 
 def native_predecessor_state():
-    return owned_native_state(
-        NATIVE_PREDECESSOR, "qa/qualcomm-native-235-dec05",
+    first = owned_native_state(
+        FIRST_NATIVE_PREDECESSOR, "qa/qualcomm-native-235-dec05",
         ".github/workflows/qa-qualcomm-native-235-dec05.yml", "failure")
+    latest = owned_native_state(
+        NATIVE_PREDECESSOR, "qa/qualcomm-native2-235-dec05",
+        ".github/workflows/qa-qualcomm-native2-235-dec05.yml", "failure")
+    if not set(first["starts"]).issubset(latest["starts"]):
+        raise AdapterError("Qualcomm native predecessor lost retained starts", "access")
+    return latest
 
 
 def native_handoff_state():
     """A failed native run supplies continuity, never production qualification."""
+    verify_research_owners()
     return owned_native_state(NATIVE_HANDOFF, NATIVE_BRANCH, NATIVE_WORKFLOW,
                               "success")
 
@@ -1932,6 +1947,7 @@ def posting_countries(posting):
     if isinstance(locations, dict):
         locations = [locations]
     countries = set()
+    empty_place = False
     for location in locations:
         address = location.get("address") if isinstance(location, dict) else None
         if not isinstance(address, dict):
@@ -1939,11 +1955,27 @@ def posting_countries(posting):
         country = address.get("addressCountry")
         if isinstance(country, dict):
             country = country.get("name")
+        if country == "" and address == {
+                "@type": "PostalAddress",
+                "addressCountry": {"@type": "Country", "name": ""},
+                "addressLocality": "", "addressRegion": ""}:
+            empty_place = True
+            continue
         if not isinstance(country, str) or not country.strip():
             raise AdapterError("Missing job location country")
         countries.add(country.strip())
     if not countries:
         raise AdapterError("Missing job locations")
+    if empty_place:
+        requirements = posting.get("applicantLocationRequirements")
+        if (posting.get("jobLocationType") != "TELECOMMUTE"
+                or not isinstance(requirements, list) or not requirements
+                or any(not isinstance(rule, dict) or rule.get("@type") != "Country"
+                       or not isinstance(rule.get("name"), str)
+                       or not re.fullmatch(r"[A-Z]{2}", rule["name"])
+                       for rule in requirements)
+                or {rule["name"] for rule in requirements} != countries):
+            raise AdapterError("Ambiguous workplace country in remote job")
     return countries
 
 
