@@ -59,7 +59,13 @@ WORKFLOW_SHA256 = "5bf0c1629236bbb36945430d0cb477d7028c7ead935f91721ca33969c863a
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
 NATIVE_BRANCH = "qa/qualcomm-native3-235-dec05"
 NATIVE_WORKFLOW = ".github/workflows/qa-qualcomm-native3-235-dec05.yml"
-NATIVE_HANDOFF = None
+NATIVE_HANDOFF = {'run_id': 47582002960,
+ 'workflow_id': 442476276,
+ 'head_sha': 'd9984cb7391d3aa2e8dce88f6efc99672308d2d9',
+ 'job_id': 145868343702,
+ 'artifact_id': 15959144512,
+ 'archive_sha256': 'f72bcd075f52a968b7823d3db3145c127c90cd0b31e0d561a323c187bfa2dcd7',
+ 'state_sha256': 'e849c5f5175b55653b6654db8730ca7e05ef045bd80f4126a0eac8f4a62f1fd9'}
 FIRST_NATIVE_PREDECESSOR = {
     "run_id": 47577810305,
     "workflow_id": 442447415,
