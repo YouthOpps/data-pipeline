@@ -1,7 +1,7 @@
 """Read the visible requisition inventory from the official GM English search."""
 
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from html.parser import HTMLParser
 import hashlib
 import json
@@ -15,6 +15,8 @@ YOUTH_TEAM = 'Students & Recent Graduates'
 SEARCH = 'https://search-careers.gm.com/en/jobs/'
 FILTER = 'team=Students+%26+Recent+Graduates&pagesize=20'
 FIRST_PAGE = SEARCH + '?search=&' + FILTER
+FEATURED_URL = 'https://search-careers.gm.com/en/early-careers/'
+FEATURED_ATTRIBUTION = 'General Motors official featured early-career vacancies'
 VOID = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link',
         'meta', 'param', 'source', 'track', 'wbr'}
 
@@ -139,6 +141,73 @@ def parse_page(body):
         rows[card.identifier] = {'title': title, 'team': team,
                                  'url': 'https://search-careers.gm.com' + link.path}
     return first, last, total, rows
+
+
+class FeaturedParser(InventoryParser):
+    """Read the publisher's whole visible latest early-career job section."""
+
+    def __init__(self):
+        super().__init__()
+        self.headings = []
+        self.all_jobs_links = []
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        classes = (values.get('class') or '').split()
+        if tag == 'section' and 'js-jobs-block' in classes:
+            if self.grid or 'section-jobs' not in classes:
+                raise InventoryError('Ambiguous featured-jobs section')
+            self.grid = True
+            self.tags.append([tag, 'results'])
+            return
+        if self.has('results'):
+            if tag == 'h2' and 'intro-heading-heading' in classes:
+                self.headings.append([])
+                self.tags.append([tag, 'featured-heading'])
+                return
+            if tag == 'a':
+                link = values.get('href', '')
+                if link.startswith('/en/jobs/?'):
+                    self.all_jobs_links.append(link)
+                if 'next' in (values.get('rel') or '').split():
+                    raise InventoryError('Unreviewed featured-jobs pagination')
+            if tag == 'nav' and values.get('aria-label') == 'Pagination':
+                raise InventoryError('Unreviewed featured-jobs pagination')
+        super().handle_starttag(tag, attrs)
+
+    def handle_data(self, value):
+        if self.has('featured-heading'):
+            self.headings[-1].append(value)
+        super().handle_data(value)
+
+
+def parse_featured_hub(body):
+    """Return every featured card, without imposing a count or title filter."""
+    parser = FeaturedParser()
+    parser.feed(body.decode('utf-8'))
+    parser.close()
+    if (not parser.grid or parser.current or not parser.cards
+            or [text(parts) for parts in parser.headings] != [
+                'Latest jobs for students and recent graduates']
+            or len(set(parser.all_jobs_links)) != 1):
+        raise InventoryError('Incomplete official featured early-career section')
+    rows = {}
+    for card in parser.cards:
+        title, team = text(card.title), text(card.team)
+        link = urlsplit(card.href)
+        path = JOB_PATH.fullmatch(link.path)
+        if (not path or link.query or link.fragment
+                or link.scheme not in ('', 'https')
+                or link.netloc not in ('', 'search-careers.gm.com')
+                or card.identifier != path[1].upper()
+                or card.identifier in rows or not title or not team):
+            raise InventoryError('Invalid featured requisition identity')
+        rows[card.identifier] = {
+            'title': title,
+            'team': team,
+            'url': 'https://search-careers.gm.com' + link.path,
+        }
+    return rows
 
 
 def reconcile(pages):
@@ -380,6 +449,129 @@ def youth_detail(page, job, title, url, identifier, posted):
             'posted': posted, 'deadline': deadline,
             'enrollment_evidence': [line for line in facts if ENROLLMENT.search(line)],
             'work_authorization_evidence': [line for line in facts if WORK_RIGHTS.search(line)]}
+
+
+def us_locations(job):
+    """Use explicit postal countries, never infer them from a city or title."""
+    locations = job.get('jobLocation')
+    if not isinstance(locations, list) or not locations:
+        raise DetailError('Missing structured job locations')
+    selected = []
+    for location in locations:
+        if not isinstance(location, dict) or location.get('@type') != 'Place':
+            raise DetailError('Unreviewed job-location representation')
+        addresses = location.get('address')
+        if not isinstance(addresses, list) or not addresses:
+            raise DetailError('Missing postal country evidence')
+        for address in addresses:
+            if (not isinstance(address, dict)
+                    or address.get('@type') != 'PostalAddress'
+                    or not isinstance(address.get('addressCountry'), str)
+                    or not address['addressCountry'].strip()):
+                raise DetailError('Unreviewed postal-country representation')
+            if address['addressCountry'] not in (
+                    'United States of America', 'United States', 'US', 'USA'):
+                continue
+            components = []
+            for field in ('addressLocality', 'addressRegion'):
+                value = address.get(field)
+                if not isinstance(value, str) or not value.strip():
+                    raise DetailError('Incomplete US posting location')
+                components.append(value.strip())
+            label = ', '.join(components)
+            if label not in selected:
+                selected.append(label)
+    return selected
+
+
+def aware_timestamp(value):
+    """Keep dates without an evidenced timezone out of instant-based expiry."""
+    timestamp(value)
+    if re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+        return None
+    return datetime.fromisoformat(value.replace('Z', '+00:00')).astimezone(
+        timezone.utc).isoformat().replace('+00:00', 'Z')
+
+
+def observe_featured_detail(body, card, identifier, checked):
+    """Classify one actual featured detail and return only minimal US facts."""
+    checked = aware_timestamp(checked)
+    if checked is None:
+        raise DetailError('An unambiguous observation clock is required')
+    page, job, title, team, posted = detail_identity(
+        body, card['url'], identifier)
+    if title != card['title'] or team != card['team']:
+        raise DetailError('Featured card changed before detail verification')
+    if team != YOUTH_TEAM:
+        return {'included': False, 'reason': 'outside_publisher_youth_team'}
+    locations = us_locations(job)
+    if not locations:
+        return {'included': False, 'reason': 'no_explicit_us_location'}
+    detail = youth_detail(page, job, title, card['url'], identifier, posted)
+    deadline = aware_timestamp(detail['deadline']) if detail['deadline'] else None
+    category = 'other'
+    if re.search(r'\b(intern|internship|co-op|co op)\b', title, re.I):
+        category = 'internships'
+    elif re.search(r'\b(track|rotational|graduate programme?)\b', title, re.I):
+        category = 'training'
+    summary = (
+        'A US opportunity featured by General Motors for students and recent '
+        'graduates. Review the official vacancy for enrollment, work '
+        'authorization and application requirements.')
+    if detail['deadline'] and deadline is None:
+        summary += (' The publisher gives a closing date of '
+                    + detail['deadline'] + ' without a verified timezone.')
+    record = {
+        'id': 'general-motors-' + identifier.lower(),
+        'source': 'general-motors',
+        'source_url': FEATURED_URL,
+        'title': title,
+        'url': card['url'],
+        'category': category,
+        'summary': summary,
+        'status': 'expired' if deadline and datetime.fromisoformat(
+            deadline.replace('Z', '+00:00')) < datetime.fromisoformat(
+                checked.replace('Z', '+00:00')) else 'open',
+        'deadline': deadline,
+        'published_at': aware_timestamp(posted),
+        'host_countries': ['US'],
+        'eligible_countries': [],
+        'location': '; '.join(locations),
+        'employer': 'General Motors',
+        'publisher_country': 'US',
+        'attribution': FEATURED_ATTRIBUTION,
+        'source_documents': [FEATURED_URL, card['url']],
+        'created_at': checked,
+        'updated_at': checked,
+        'first_seen_at': checked,
+        'last_seen_at': checked,
+        'last_checked_at': checked,
+    }
+    return {'included': True, 'record': record}
+
+
+def collect_featured(request, checked):
+    """Reconcile the complete published featured section around every detail.
+
+    The caller must supply the adapter's separately qualified source-owned
+    transport. This parser entry point does not establish access authority.
+    """
+    cards = parse_featured_hub(request(FEATURED_URL, inventory=True))
+    records = []
+    for identifier, card in sorted(cards.items()):
+        body = request(detail_wire_url(card['url']), inventory=False)
+        observation = observe_featured_detail(body, card, identifier, checked)
+        if observation['included']:
+            records.append(observation['record'])
+    closing = parse_featured_hub(request(FEATURED_URL, inventory=True))
+    if cards != closing:
+        raise InventoryError('Featured inventory changed during reconciliation')
+    if not records:
+        raise InventoryError('No verified US featured youth records collected')
+    identities = [record['id'].casefold() for record in records]
+    if len(identities) != len(set(identities)):
+        raise InventoryError('Duplicate final featured record identity')
+    return records
 
 
 def validate_application_link(apply_url, identifier):
