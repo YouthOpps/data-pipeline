@@ -1329,7 +1329,8 @@ def execution():
         raise AdapterError("Nested or failed Qualcomm execution refused", "access")
     if signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0):
         raise AdapterError("Existing process alarm refused", "access")
-    _END = time.monotonic() + (PRODUCTION_RUN_SECONDS if _PUBLISHING else NATIVE_RUN_SECONDS)
+    runtime = PRODUCTION_RUN_SECONDS if _PUBLISHING else NATIVE_RUN_SECONDS
+    _END = time.monotonic() + runtime
     _FIRST_WIRE = False
     _ROBOTS.clear()
     previous = signal.getsignal(signal.SIGALRM)
@@ -1338,7 +1339,7 @@ def execution():
         raise DeadlineExceeded("Qualcomm runtime expired")
 
     signal.signal(signal.SIGALRM, alarm)
-    signal.setitimer(signal.ITIMER_REAL, RUN_SECONDS)
+    signal.setitimer(signal.ITIMER_REAL, runtime)
     try:
         invalidate_export()
         incoming = restored_state()
