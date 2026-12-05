@@ -2100,6 +2100,8 @@ def parse_detail(text, card):
     title = " ".join(title.split())
     locations = job.get("jobLocation")
     locations = locations if isinstance(locations, list) else [locations]
+    if not locations:
+        raise AdapterError("Ford country is unassessed")
     us_locations = []
     for location in locations:
         address = location.get("address") if isinstance(location,
