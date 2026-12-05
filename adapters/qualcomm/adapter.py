@@ -57,9 +57,18 @@ MAX_STATE_BYTES = 4 * 1024 * 1024
 MAX_BODY_BYTES = 8 * 1024 * 1024
 WORKFLOW_SHA256 = "5bf0c1629236bbb36945430d0cb477d7028c7ead935f91721ca33969c863a022"
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
-NATIVE_BRANCH = "qa/qualcomm-native-235-dec05"
-NATIVE_WORKFLOW = ".github/workflows/qa-qualcomm-native-235-dec05.yml"
+NATIVE_BRANCH = "qa/qualcomm-native2-235-dec05"
+NATIVE_WORKFLOW = ".github/workflows/qa-qualcomm-native2-235-dec05.yml"
 NATIVE_HANDOFF = None
+NATIVE_PREDECESSOR = {
+    "run_id": 47577810305,
+    "workflow_id": 442447415,
+    "job_id": 145855078025,
+    "head_sha": "0e625950ba474e585351d37e1fa0c733d21b8336",
+    "artifact_id": 15957237153,
+    "archive_sha256": "20451e50863e62b251cc23a2ccae7d919f37a4b31585eb4bac514d50d4e6af11",
+    "state_sha256": "775bac745f66d0b9367fb8d629de585376dca3436deba60316427d6291f4b2ce",
+}
 BOOTSTRAP_EVIDENCE = "https://github.com/YouthOpps/data-pipeline/issues/235#issuecomment-7446675559"
 RESEARCH_JOURNAL_SHA256 = "a988a69660eb159cc73868b0f49b7254a27967a4e3ecf56c8592e1f8a59d6fe1"
 RESEARCH_OWNERS = [{'run_id': 44919791044,
@@ -845,7 +854,7 @@ class InventoryChanged(AdapterError):
 
 def verify_native_workflow_inventory(workflow_id):
     retired = {owner["workflow_id"] for owner in RESEARCH_OWNERS}
-    for repository, expected in ((NATIVE_REPOSITORY, retired | {workflow_id}), (REPOSITORY, set())):
+    for repository, expected in ((NATIVE_REPOSITORY, retired | {workflow_id, NATIVE_PREDECESSOR["workflow_id"]}), (REPOSITORY, set())):
         seen, source_ids, total = set(), set(), None
         for page in range(1, 21):
             listing = github(f"/actions/workflows?per_page=100&page={page}", repository)
@@ -952,7 +961,7 @@ def native_history():
         f"Approved Qualcomm native run head {head}",
         "Approved Qualcomm native adapter SHA256 " +
         hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "Approved Qualcomm research owner state " + RESEARCH_JOURNAL_SHA256
+        "Approved Qualcomm native predecessor state " + NATIVE_PREDECESSOR["state_sha256"]
     }
     grants = []
     for page in range(1, 21):
@@ -985,11 +994,11 @@ def native_history():
     return workflow_id, [], (run_id, 1, head)
 
 
-def native_handoff_state():
-    """Restore only the independently accepted genuine native successor."""
-    handoff = NATIVE_HANDOFF
+def owned_native_state(handoff, branch, workflow, conclusion):
+    """Restore one exact independently reviewed native owner, including failures."""
     if not isinstance(handoff, dict) or set(handoff) != {
-            "run_id", "workflow_id", "head_sha", "artifact_id", "state_sha256"
+            "run_id", "workflow_id", "head_sha", "job_id", "artifact_id",
+            "archive_sha256", "state_sha256"
     }:
         raise AdapterError(
             "Qualcomm native successor is not yet accepted for production",
@@ -1001,11 +1010,11 @@ def native_handoff_state():
                 "id": handoff["run_id"],
                 "workflow_id": handoff["workflow_id"],
                 "head_sha": handoff["head_sha"],
-                "head_branch": NATIVE_BRANCH,
-                "path": NATIVE_WORKFLOW,
+                "head_branch": branch,
+                "path": workflow,
                 "run_attempt": 1,
                 "status": "completed",
-                "conclusion": "success"
+                "conclusion": conclusion
             }.items()):
         raise AdapterError("Accepted Qualcomm native successor changed", "access")
     definition = github(f"/actions/workflows/{handoff['workflow_id']}",
@@ -1014,7 +1023,7 @@ def native_handoff_state():
         f"/actions/workflows/{handoff['workflow_id']}/runs?per_page=2",
         NATIVE_REPOSITORY)
     if (definition.get("state") != "disabled_manually" or
-            definition.get("path") != NATIVE_WORKFLOW or
+            definition.get("path") != workflow or
             runs.get("total_count") != 1 or
         [item.get("id") for item in runs.get("workflow_runs", [])
         ] != [handoff["run_id"]]):
@@ -1027,13 +1036,14 @@ def native_handoff_state():
         raise AdapterError("Incomplete Qualcomm native successor job", "access")
     if any(
             jobs["jobs"][0].get(key) != value for key, value in {
+                "id": handoff["job_id"],
                 "run_id": handoff["run_id"],
                 "head_sha": handoff["head_sha"],
-                "head_branch": NATIVE_BRANCH,
+                "head_branch": branch,
                 "run_attempt": 1,
                 "name": "collect",
                 "status": "completed",
-                "conclusion": "success"
+                "conclusion": conclusion
             }.items()):
         raise AdapterError("Qualcomm native successor job identity changed",
                            "access")
@@ -1049,7 +1059,8 @@ def native_handoff_state():
         if item.get("id") == handoff["artifact_id"] and
         item.get("name") == ARTIFACT_NAME + "-1"
     ]
-    if len(selected) != 1:
+    if len(selected) != 1 or selected[0].get(
+            "digest") != "sha256:" + handoff["archive_sha256"]:
         raise AdapterError("Accepted Qualcomm native state artifact missing",
                            "access")
     state = download_state(
@@ -1062,6 +1073,18 @@ def native_handoff_state():
         raise AdapterError("Qualcomm native successor state digest differs",
                            "access")
     return state
+
+
+def native_predecessor_state():
+    return owned_native_state(
+        NATIVE_PREDECESSOR, "qa/qualcomm-native-235-dec05",
+        ".github/workflows/qa-qualcomm-native-235-dec05.yml", "failure")
+
+
+def native_handoff_state():
+    """A failed native run supplies continuity, never production qualification."""
+    return owned_native_state(NATIVE_HANDOFF, NATIVE_BRANCH, NATIVE_WORKFLOW,
+                              "success")
 
 
 def history():
@@ -1261,9 +1284,7 @@ def restored_state():
         if _PUBLISHING:
             incoming = native_handoff_state()
         else:
-            verify_research_owners()
-            verify_research_seed()
-            incoming = copy.deepcopy(validate_state(BOOTSTRAP_STATE))
+            incoming = native_predecessor_state()
     incoming = copy.deepcopy(incoming)
     if boundary:
         incoming["not_before"] = max(
@@ -1926,6 +1947,25 @@ def posting_countries(posting):
     return countries
 
 
+def detail_identity(url):
+    """Match one exact path segment across UTF-8 URI and IRI representations."""
+    native_id, _ = canonical_job(url)
+    slug = JOB_PATH.fullmatch(urllib.parse.urlsplit(url).path)[2]
+    if re.search(r"%(?![0-9A-Fa-f]{2})", slug):
+        raise AdapterError("Malformed percent escape in Qualcomm job slug")
+    # Only non-ASCII UTF-8 encoding can differ. Reserved ASCII delimiters,
+    # other percent escapes, query parameters, and native IDs stay distinct.
+    def decode_non_ascii(matched):
+        raw = bytes.fromhex(matched[0].replace("%", ""))
+        try:
+            return raw.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as error:
+            raise AdapterError("Invalid UTF-8 in Qualcomm job slug") from error
+
+    normalized = re.sub(r"(?:%[89A-Fa-f][0-9A-Fa-f])+", decode_non_ascii, slug)
+    return native_id, normalized
+
+
 def classify_detail(native_id, original_url, document):
     """Classify a literal sitemap opportunity using publisher structured facts and intake terms."""
     parser = JobPostingMarkup()
@@ -1934,7 +1974,8 @@ def classify_detail(native_id, original_url, document):
     if len(parser.postings) != 1:
         raise AdapterError("Missing or ambiguous job detail")
     job = parser.postings[0]
-    if job.get("url") != original_url or not urlsplit(original_url).path.startswith("/careers/job/" + native_id + "-"):
+    if (not isinstance(job.get("url"), str) or detail_identity(job["url"]) != detail_identity(original_url)
+            or detail_identity(original_url)[0] != native_id):
         raise AdapterError("Detail and sitemap job identities differ")
     if job.get("hiringOrganization", {}).get("name") != "Qualcomm":
         raise AdapterError("Unexpected employer")
