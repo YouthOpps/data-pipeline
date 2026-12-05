@@ -49,11 +49,13 @@ REPOSITORY = "YouthOpps/data-pipeline"
 WORKFLOW_PATH = ".github/workflows/fetch-qualcomm.yml"
 ARTIFACT_NAME = "qualcomm-pacing-state"
 DATA_REPOSITORY = "YouthOpps/data-source"
-RUN_SECONDS = 6900
-COLLECTION_SECONDS = 6300
+NATIVE_RUN_SECONDS = 6900
+NATIVE_COLLECTION_SECONDS = 6300
+PRODUCTION_RUN_SECONDS = 3000
+PRODUCTION_COLLECTION_SECONDS = 2550
 MAX_STATE_BYTES = 4 * 1024 * 1024
 MAX_BODY_BYTES = 8 * 1024 * 1024
-WORKFLOW_SHA256 = "443cb87456e48655e003b03acda24548f3dd72f70e9ca20b78bc5a7f038c7f51"
+WORKFLOW_SHA256 = "5bf0c1629236bbb36945430d0cb477d7028c7ead935f91721ca33969c863a022"
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
 NATIVE_BRANCH = "qa/qualcomm-native-235-dec05"
 NATIVE_WORKFLOW = ".github/workflows/qa-qualcomm-native-235-dec05.yml"
@@ -1327,7 +1329,7 @@ def execution():
         raise AdapterError("Nested or failed Qualcomm execution refused", "access")
     if signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0):
         raise AdapterError("Existing process alarm refused", "access")
-    _END = time.monotonic() + RUN_SECONDS
+    _END = time.monotonic() + (PRODUCTION_RUN_SECONDS if _PUBLISHING else NATIVE_RUN_SECONDS)
     _FIRST_WIRE = False
     _ROBOTS.clear()
     previous = signal.getsignal(signal.SIGALRM)
@@ -2091,7 +2093,7 @@ def collect():
     if _END is None:
         with execution():
             return collect()
-    _COLLECTION_END = min(_END - 240, time.monotonic() + COLLECTION_SECONDS)
+    _COLLECTION_END = min(_END - 240, time.monotonic() + (PRODUCTION_COLLECTION_SECONDS if _PUBLISHING else NATIVE_COLLECTION_SECONDS))
     try:
         cards, inventory, partitions = collect_catalog()
         records = []
