@@ -1,0 +1,106 @@
+# Cisco US early-career vacancies
+
+This standalone source reads Cisco's complete advertised global-English sitemap
+index and every advertised child partition. It selects job URLs with explicit
+whole-word internship, graduate, apprenticeship or co-op titles, retrieves every
+selected detail, and includes only actual US locations from the publisher's
+JobPosting data. It does not claim coverage of youth-eligible jobs lacking those
+explicit title signals or of a separate regional inventory.
+
+## Access and source evidence
+
+The official entry-level hub is
+<https://careers.cisco.com/global/en/entry-level-careers>. The directly retrieved
+robots document advertises <https://careers.cisco.com/global/en/sitemap_index.xml>
+and separately a Canadian-French index. The selected English inventory's three
+actual partitions contained 1474 unique locations on December 5, 2026. All 31
+whole-token youth job candidates must receive detail classification; these are
+observed counts, not runtime limits. Discovery evidence and exact owned-state
+provenance are recorded in [issue 236](https://github.com/YouthOpps/data-pipeline/issues/236).
+
+The declared identity is `YouthOppsBot/1.0 (+https://youthopps.org/bot/)` with normal
+TLS. Current robots excludes application, authentication and tracking routes;
+none is needed. The actually captured programme and job pages contained no
+terms-link anchors or express automation prohibition. This is a limited factual
+catalogue assessment, not legal clearance or a copied-description licence.
+Only titles, minimal factual fields, original summaries and official links are
+published. Full descriptions, images, applications and applicant data are not
+republished. Genuine new refusals or challenges stop collection and persist.
+
+## Scope and factual interpretation
+
+Native numeric job identifiers are verified against the URL and the structured
+employer identifier; final IDs are `cisco-<native-id>`. Mutable titles do not set
+identity. Duplicate locations, conflicting native IDs, changed sitemap types,
+missing detail schemas or inconsistent inventory fail without partial output.
+A complete closing sitemap reconciliation is required. No publisher-backed
+change feed or safe early-stop boundary is established, so collection is full.
+
+Potential-only registration advertisements are excluded. Both inspected PhD
+internship and hardware co-op samples explicitly said the exact role might not
+be open; accepting registrations does not turn them into confirmed vacancies.
+For remaining candidates, the captured current `phApp.ddo.jobDetail` must agree
+with the structured identity and report `postingStatus: OPEN`, with an exact
+native-ID application action. The advertised Workday action is inspected as
+text only; the collector does not request it. This check does not override the
+potential-only exclusion.
+
+US location comes from actual `jobLocation`, never a title or company-address
+assumption. Unknown nationality or visa eligibility remains unknown; the source
+does not advertise sponsorship. Non-US roles and unrelated senior jobs are
+excluded. Explicit `datePosted` and timezone-qualified `validThrough` are retained;
+missing deadlines are not invented. Collection fails if no genuine in-scope
+vacancy remains, rather than fabricating a successful empty refresh.
+
+## Continuity and execution
+
+The original Cisco publisher family remains unchanged. The reviewed research
+projection retains the entire original acknowledged journal, both unknown-history
+flags, all request reservations and actual physical starts, all limits and MAX
+embargoes. The 11 actual research requests contribute 22 conservative start
+observations, not 22 physical requests. The latest actual archive must be decoded
+and its owned final journal verified before the one explicitly approved native
+handoff. A new runner is never a new allowance.
+
+The source-local journal and owned artifact enforce at least 12.2 seconds after
+physical completion, at most five starts per rolling minute, and a separate
+30-second inventory completion gap. Details use the physical guard. Received 429s
+double retained physical/page gaps and retain strikes plus the maximum embargo
+before body reading; ordinary limits remain timed while real challenges remain
+held. Pending or missing state cannot fall back to an older healthy snapshot.
+Native collection has no publication credential and must execute on the exact
+independently approved GitHub Actions branch. Production remains closed until
+its genuine accepted native successor is bound in the source.
+
+The production schedule is daily at 14:47 UTC, source-filtered main pushes and
+manual dispatch, serialized within its publisher family. The 55-minute job and
+55-minute adapter limit include a 45-minute full-collection phase, leaving time
+for state export and atomic publication. State is retained for 90 days.
+
+## Validation and publication
+
+Run the sole genuine nonpublishing test from the approved hosted context:
+
+```sh
+python -B adapters/cisco/test_adapter.py
+```
+
+The test emits the complete actual nonempty collection as one JSON document;
+diagnostics stay on stderr. Independent native QA must verify all candidate
+classification, actual website-consumer compatibility, original response and
+state evidence, and timing before production handoff. Research success is not
+native-test or indexing success.
+
+Authorized production uses only:
+
+```sh
+python -B adapters/cisco/adapter.py --publish
+```
+
+After complete validated retrieval, expired records are removed from the next
+atomic source data/metadata pair. Known creation/first-seen timestamps survive;
+unchanged material keeps its update timestamp. Unknown deadlines remain current.
+A genuinely nonempty raw collection whose records all expired may produce a
+validated empty replacement. Any failure preserves last-good data and success
+timestamps; it is not an expiry-only publication. No direct data-source edits
+are part of this adapter.
