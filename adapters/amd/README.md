@@ -18,7 +18,7 @@ Every source request uses `YouthOppsBot/1.0 (+https://youthopps.org/bot/)`. Fres
 
 Requests share the retained AMD family budget: at most five physical starts per rolling minute, at least 12.2 seconds after physical completion, plus 30 seconds after inventory completion. Every API page—including first pages and closing reconciliation—is an inventory request. A 429 doubles the current gaps, durably records the strike and maximum embargo before body processing, and stops collection. Unknown legacy history and all actual starts/MAX/holds/pending information are preserved across the exact research-to-native-to-production handoff and owned artifacts.
 
-Daily schedule: 06:53 UTC, one serialized source workflow. Startup and restoration run before publisher access. A missing or mismatched latest owned state fails closed. Normal collection uses full reconciliation because the publisher has not supplied a proven change cursor or older-update coverage. Run/collection ceilings are 55/45 minutes, within the publication token lifetime; completeness is never relaxed to fit a ceiling.
+Daily schedule: 06:53 UTC, one serialized source workflow. Startup and restoration run before publisher access. A missing or mismatched latest owned state fails closed. Normal collection uses full reconciliation because the publisher has not supplied a proven change cursor or older-update coverage. Run/collection ceilings are 50/42.5 minutes, inside a 60-minute job and the publication token lifetime; completeness is never relaxed to fit a ceiling.
 
 ## Native test and publication
 
