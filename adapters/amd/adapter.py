@@ -1,8 +1,8 @@
-"""AMD US open youth vacancies from its complete advertised English sitemaps.
+"""AMD US opportunities from complete publisher-filtered JSON inventories.
 
-Explicit youth titles are checked against actual detail facts. Potential-only
-registration pools, unrelated senior roles and non-US locations are excluded.
-Only minimal attributed facts and original summaries are published.
+Student and new-graduate classifications, public application status and actual
+job countries are validated. Only minimal attributed facts and original
+summaries are published; full descriptions remain on the publisher site.
 """
 
 import argparse
@@ -12,7 +12,6 @@ import copy
 from datetime import datetime, timedelta, timezone
 import email.utils
 import html
-import xml.etree.ElementTree as ET
 import fcntl
 import hashlib
 from html.parser import HTMLParser
@@ -38,7 +37,7 @@ import uuid
 import zipfile
 
 SOURCE_ID = "amd"
-SOURCE_URL = "https://careers.amd.com/students"
+SOURCE_URL = "https://careers.amd.com/students/"
 WEBSITE_URL = SOURCE_URL
 HOST = "careers.amd.com"
 FAMILY = "youthopps-amd-careers-publisher-v1"
@@ -2011,7 +2010,7 @@ def parse_inventory_record(item):
         "url":
             job["meta_data"]["canonical_url"],
         "category":
-            "internships" if "student" in item["kinds"] else "training",
+            "internships" if "student" in item["kinds"] else "jobs",
         "summary":
             "AMD lists this US vacancy in its student/internship or new-graduate inventory. Check the original listing for qualifications and work-authorization requirements.",
         "status":
@@ -2061,8 +2060,8 @@ def validate_records(records, allow_empty=False):
                 record["id"].lower() in seen or
                 canonical_job(record.get("url", ""))[0] != record["id"][4:] or
                 not isinstance(record.get("title"), str) or
-                not record["title"].strip() or record.get("category")
-                not in {"internships", "training", "other"} or
+                not record["title"].strip() or
+                record.get("category") not in {"internships", "jobs"} or
                 not isinstance(record.get("summary"), str) or
                 len(record["summary"]) > 600 or
                 record.get("status") not in {"open", "expired", "unknown"} or
@@ -2113,6 +2112,42 @@ def remove_expired_records(records, checked):
     return current
 
 
+def admitted_snapshot(cards):
+    """Reconcile US facts and eligibility without treating foreign churn as loss."""
+    records, excluded, material = [], {}, {}
+    temporal = {
+        "created_at", "updated_at", "first_seen_at", "last_seen_at",
+        "last_checked_at"
+    }
+    for item in cards.values():
+        record, reason = parse_inventory_record(item)
+        if record is None:
+            excluded[reason] = excluded.get(reason, 0) + 1
+            continue
+        records.append(record)
+        job = item["job"]
+        material[record["id"]] = {
+            "record": {
+                key: value
+                for key, value in record.items()
+                if key not in temporal
+            },
+            "description":
+                Document(html.unescape(job["description"])).root.text(),
+            "qualifications":
+                job.get("qualifications"),
+            "responsibilities":
+                job.get("responsibilities"),
+            "application":
+                job["apply_url"],
+            "employment_type":
+                job.get("employment_type"),
+            "publisher_classification":
+                sorted(item["kinds"]),
+        }
+    return records, excluded, material
+
+
 def collect():
     global _COLLECTION_END
     if not _PUBLISHING and "DATA_SOURCE_TOKEN" in os.environ:
@@ -2124,22 +2159,22 @@ def collect():
     _COLLECTION_END = min(_END - 240, time.monotonic() + COLLECTION_SECONDS)
     try:
         cards, totals = collect_catalog()
-        records, excluded = [], {}
-        for item in cards.values():
-            record, reason = parse_inventory_record(item)
-            if record is None:
-                excluded[reason] = excluded.get(reason, 0) + 1
-            else:
-                records.append(record)
+        records, excluded, material = admitted_snapshot(cards)
         closing, closing_totals = collect_catalog()
-        if cards != closing or totals != closing_totals:
+        _, closing_excluded, closing_material = admitted_snapshot(closing)
+        if material != closing_material:
             raise AdapterError(
-                "AMD complete inventory changed during collection")
+                "AMD admitted US inventory or eligibility changed during collection"
+            )
         print(json.dumps({
             "source": SOURCE_ID,
             "inventory_totals": totals,
+            "closing_inventory_totals": closing_totals,
             "included_us_vacancies": len(records),
-            "excluded": excluded
+            "excluded": excluded,
+            "closing_excluded": closing_excluded,
+            "global_ids_added": len(set(closing) - set(cards)),
+            "global_ids_removed": len(set(cards) - set(closing)),
         }),
               file=sys.stderr)
         validate_records(records)
