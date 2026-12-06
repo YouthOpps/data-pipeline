@@ -54,7 +54,18 @@ WORKFLOW_SHA256 = "82f98a65e12793e597c787813a4cc570a0cb1dae8ed608ad2d16cecfb7e99
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
 NATIVE_BRANCH = 'qa/cloudflare-native-566-dec06'
 NATIVE_WORKFLOW = '.github/workflows/qa-cloudflare-native-566-dec06.yml'
-NATIVE_HANDOFF = None
+NATIVE_HANDOFF = {
+    'run_id':
+        47587894856,
+    'workflow_id':
+        442514197,
+    'head_sha':
+        'e6a25ed3ec0d6071fefa82a0a52e649b1a30b0f9',
+    'artifact_id':
+        15961084947,
+    'state_sha256':
+        'febdf475f5090a0d69caffdfba37e63de5b4e8922d0073fb547dccf5e556196c'
+}
 BOOTSTRAP_EVIDENCE = 'https://github.com/YouthOpps/data-pipeline/issues/566#issuecomment-7448072770'
 RESEARCH_JOURNAL_SHA256 = '9c5fb56f8150ee7a8fc82c27bce76fdda25e0475d50976a1394be2a5e30631df'
 RESEARCH_OWNERS = [{
