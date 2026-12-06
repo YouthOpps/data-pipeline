@@ -60,8 +60,8 @@ NATIVE_HANDOFF = None
 NATIVE_ANCESTORS = []
 CONTROL_OWNERS = []
 NATIVE_PREDECESSOR = None
-BOOTSTRAP_EVIDENCE = 'https://github.com/YouthOpps/ai-workspace/actions/runs/47587595440'
-RESEARCH_JOURNAL_SHA256 = 'a3e29dcc6288788a84488bdf47d2fad63926bdc534ef4804adc62658aed44489'
+BOOTSTRAP_EVIDENCE = 'https://github.com/YouthOpps/ai-workspace/actions/runs/47588155165'
+RESEARCH_JOURNAL_SHA256 = 'd04533fa3ce7cb4ab8ddd4188513b1eefb31507ced580ea5343de07b5c144cc0'
 RESEARCH_OWNERS = [{
     'run_id': 44918979867,
     'workflow_id': 426071160,
@@ -95,24 +95,32 @@ RESEARCH_OWNERS = [{
     'workflow': '.github/workflows/qa-unilever-detail-260-dec06.yml',
     'conclusion': 'success'
 }, {
+    'run_id': 47587595440,
+    'workflow_id': 442511832,
+    'head_sha': '559ab64945750f5a4c1153e8802bfd2b7b8cca24',
+    'job_id': 145886183118,
+    'ref': 'refs/heads/qa/unilever-legal-260-dec06',
+    'workflow': '.github/workflows/qa-unilever-legal-260-dec06.yml',
+    'conclusion': 'success'
+}, {
     'run_id':
-        47587595440,
+        47588155165,
     'workflow_id':
-        442511832,
+        442516325,
     'head_sha':
-        '559ab64945750f5a4c1153e8802bfd2b7b8cca24',
+        'ce52227a3a624c1c73916eef548a9c570601aa19',
     'job_id':
-        145886183118,
+        145887974249,
     'ref':
-        'refs/heads/qa/unilever-legal-260-dec06',
+        'refs/heads/qa/unilever-notice-260-dec06',
     'workflow':
-        '.github/workflows/qa-unilever-legal-260-dec06.yml',
+        '.github/workflows/qa-unilever-notice-260-dec06.yml',
     'conclusion':
-        'success',
+        'failure',
     'artifact_id':
-        15961073490,
+        15961521144,
     'archive_sha256':
-        'fe4c33d50dae6b678a77f212276f6cbab0ed57759b1ed0d49a317dfc4c4440ce'
+        '29955086e0a1d682836dbd3bad3e5dca8cf9d4dfab8687efb128cbfb23d49505'
 }]
 BOOTSTRAP_STATE = {
     'schema': 1,
@@ -122,13 +130,14 @@ BOOTSTRAP_STATE = {
         1795274737.2364576, 1795275364.9670236, 1795275390.5567389,
         1796515314.8717175, 1796515327.4279902, 1796515954.491284,
         1796515966.9438245, 1796515997.6554613, 1796516750.817701,
-        1796516750.8213308, 1796516763.151602, 1796516763.1553159
+        1796516763.151602, 1796517126.4605095, 1796517126.463591,
+        1796517138.7556255, 1796517138.7578962
     ],
-    'completed': 1796516763.2628226,
-    'inventory_completed': 1796516763.2628226,
+    'completed': 1796517138.79868,
+    'inventory_completed': 1796517138.79868,
     'interval': 12.2,
     'page_interval': 30,
-    'not_before': 1796516775.4628227,
+    'not_before': 1796517150.99868,
     'strikes': 0,
     'blocked': False,
     'pending': None,
@@ -145,37 +154,37 @@ BOOTSTRAP_STATE = {
     },
     'generation': 0,
     'legacy_research': {
-        'blocked': False,
-        'completed': 1796516763.2628226,
-        'completed_logical_id': '2d20fb36268a45e48c7f8fe6ab7aee2c',
-        'completed_physical_id': '3ce2593233fb4ab286b0ad71a4c7a619',
+        'blocked': True,
+        'completed': 1796517126.5518994,
+        'completed_logical_id': '4096471aee59491ab32d496dab1df45c',
+        'completed_physical_id': '3918b0851fdc4e099f3154996313f941',
         'family': 'youthopps-unilever-careers-publisher-v1',
-        'in_flight': False,
+        'in_flight': True,
         'interval': 12.2,
         'inventory_completed': 1796516763.2628226,
         'legacy_policy_history_unknown': True,
         'legacy_rate_history_unknown': True,
-        'logical_id': '2d20fb36268a45e48c7f8fe6ab7aee2c',
-        'not_before': 1796516775.4628227,
-        'observed_at': 1796516763.2628226,
-        'outcome': 'response_assessed',
+        'logical_id': '11d514f095284d5e9e9f36e588d8e963',
+        'not_before': 1796517138.7518995,
+        'observed_at': 1796517138.7556255,
+        'outcome': 'reserved',
         'page_interval': 30,
-        'physical_id': '3ce2593233fb4ab286b0ad71a4c7a619',
-        'physical_pending': False,
-        'physical_started': 1796516763.151602,
+        'physical_id': 'e7ab74347e0641d6a5262902c1d02f6b',
+        'physical_pending': True,
+        'physical_started': 1796517138.7556255,
         'policy': {
             'body_sha256':
-                'ec23d75d4379fc1226f6ef6d925165e7438fb40261265b6be428f5a28c91ee03',
+                '1b5b100c7cbd08bed9d0223b7a18059ac08bbc7203980bcff8bea80b60f8c4bd',
             'legacy_allowed':
                 True,
             'new_allowed':
                 True,
             'status':
-                200,
+                403,
             'unavailable':
-                False,
+                True,
             'url':
-                'https://careers.unilever.com/robots.txt'
+                'https://www.unilever.com/robots.txt'
         },
         'rate_limit_strikes': 0,
         'rate_limit_until': 0,
@@ -186,9 +195,133 @@ BOOTSTRAP_STATE = {
             1795274737.2364576, 1795275364.9670236, 1795275390.5567389,
             1796515314.8717175, 1796515327.4279902, 1796515954.491284,
             1796515966.9438245, 1796515997.6554613, 1796516750.817701,
-            1796516763.151602
+            1796516763.151602, 1796517126.4605095, 1796517138.7556255
         ],
-        'target': 'https://careers.unilever.com/en/legal'
+        'target': 'https://www.unilever.com/legal-notice/'
+    },
+    'retained_refusal': {
+        'schema':
+            1,
+        'assessment':
+            'The fully closed corporate legal-notice denial is permanently '
+            'retained. Only the previously established distinct careers '
+            'catalogue may be assessed; this is not terms permission or an '
+            'alternate route to the refused notice.',
+        'denied_hosts': ['unilever.com', 'www.unilever.com'],
+        'substitute_notice_routes_allowed':
+            False,
+        'original_held_state': {
+            'blocked': True,
+            'completed': 1796517126.5518994,
+            'completed_logical_id': '4096471aee59491ab32d496dab1df45c',
+            'completed_physical_id': '3918b0851fdc4e099f3154996313f941',
+            'family': 'youthopps-unilever-careers-publisher-v1',
+            'in_flight': True,
+            'interval': 12.2,
+            'inventory_completed': 1796516763.2628226,
+            'legacy_policy_history_unknown': True,
+            'legacy_rate_history_unknown': True,
+            'logical_id': '11d514f095284d5e9e9f36e588d8e963',
+            'not_before': 1796517138.7518995,
+            'observed_at': 1796517138.7556255,
+            'outcome': 'reserved',
+            'page_interval': 30,
+            'physical_id': 'e7ab74347e0641d6a5262902c1d02f6b',
+            'physical_pending': True,
+            'physical_started': 1796517138.7556255,
+            'policy': {
+                'body_sha256':
+                    '1b5b100c7cbd08bed9d0223b7a18059ac08bbc7203980bcff8bea80b60f8c4bd',
+                'legacy_allowed':
+                    True,
+                'new_allowed':
+                    True,
+                'status':
+                    403,
+                'unavailable':
+                    True,
+                'url':
+                    'https://www.unilever.com/robots.txt'
+            },
+            'rate_limit_strikes': 0,
+            'rate_limit_until': 0,
+            'rates': [],
+            'schema': 1,
+            'starts': [
+                1794849395.6389034, 1794849433.8236053, 1795274718.159231,
+                1795274737.2364576, 1795275364.9670236, 1795275390.5567389,
+                1796515314.8717175, 1796515327.4279902, 1796515954.491284,
+                1796515966.9438245, 1796515997.6554613, 1796516750.817701,
+                1796516763.151602, 1796517126.4605095, 1796517138.7556255
+            ],
+            'target': 'https://www.unilever.com/legal-notice/'
+        },
+        'original_state_sha256':
+            'd04533fa3ce7cb4ab8ddd4188513b1eefb31507ced580ea5343de07b5c144cc0',
+        'original_archive_sha256':
+            '29955086e0a1d682836dbd3bad3e5dca8cf9d4dfab8687efb128cbfb23d49505',
+        'encrypted_capture_sha256':
+            'd3ccb64b9215a8f8ff3b1e2850dd3bc74953a61a6c7a6b3f3cf6056ec58be92d',
+        'closed_receipts': [{
+            'completion': 115.073019498,
+            'headers': [['Mime-Version', '1.0'], ['Content-Type', 'text/html'],
+                        ['Content-Length', '384'],
+                        ['Expires', 'Sun, 06 Dec 2026 00:32:06 GMT'],
+                        ['Cache-Control', 'max-age=0, no-cache, no-store'],
+                        ['Pragma', 'no-cache'],
+                        ['Date', 'Sun, 06 Dec 2026 00:32:06 GMT'],
+                        ['Connection', 'close']],
+            'request_headers': [[
+                'User-agent', 'YouthOppsBot/1.0 '
+                '(+https://youthopps.org/bot/)'
+            ], ['Accept-encoding', 'identity']],
+            'request_id': '3918b0851fdc4e099f3154996313f941',
+            'segments': [{
+                'base64':
+                    'PEhUTUw+PEhFQUQ+CjxUSVRMRT5BY2Nlc3MgRGVuaWVkPC9USVRMRT4KPC9IRUFEPjxCT0RZPgo8SDE+QWNjZXNzIERlbmllZDwvSDE+CiAKWW91IGRvbid0IGhhdmUgcGVybWlzc2lvbiB0byBhY2Nlc3MgImh0dHAmIzU4OyYjNDc7JiM0Nzt3d3cmIzQ2O3VuaWxldmVyJiM0Njtjb20mIzQ3O3JvYm90cyYjNDY7dHh0IiBvbiB0aGlzIHNlcnZlci48UD4KUmVmZXJlbmNlJiMzMjsmIzM1OzE4JiM0NjtkYTIzZDUxNyYjNDY7MTc5NjUxNzEyNiYjNDY7MmVlMzk1YTIKPFA+aHR0cHMmIzU4OyYjNDc7JiM0NztlcnJvcnMmIzQ2O2VkZ2VzdWl0ZSYjNDY7bmV0JiM0NzsxOCYjNDY7ZGEyM2Q1MTcmIzQ2OzE3OTY1MTcxMjYmIzQ2OzJlZTM5NWEyPC9QPgo8L0JPRFk+CjwvSFRNTD4K'
+            }, {
+                'base64': ''
+            }],
+            'start': 114.985198397,
+            'status': 403,
+            'url': 'https://www.unilever.com/robots.txt',
+            'wall_completion': 1796517126.551413,
+            'wall_start': 1796517126.463591
+        }, {
+            'completion': 127.320287187,
+            'error': 'Stop',
+            'headers': [['Mime-Version', '1.0'], ['Content-Type', 'text/html'],
+                        ['Content-Length', '391'],
+                        ['Expires', 'Sun, 06 Dec 2026 00:32:18 GMT'],
+                        ['Cache-Control', 'max-age=0, no-cache, no-store'],
+                        ['Pragma', 'no-cache'],
+                        ['Date', 'Sun, 06 Dec 2026 00:32:18 GMT'],
+                        ['Connection', 'close']],
+            'request_headers': [[
+                'User-agent', 'YouthOppsBot/1.0 '
+                '(+https://youthopps.org/bot/)'
+            ], ['Accept-encoding', 'identity']],
+            'request_id': 'e7ab74347e0641d6a5262902c1d02f6b',
+            'segments': [{
+                'base64':
+                    'PEhUTUw+PEhFQUQ+CjxUSVRMRT5BY2Nlc3MgRGVuaWVkPC9USVRMRT4KPC9IRUFEPjxCT0RZPgo8SDE+QWNjZXNzIERlbmllZDwvSDE+CiAKWW91IGRvbid0IGhhdmUgcGVybWlzc2lvbiB0byBhY2Nlc3MgImh0dHAmIzU4OyYjNDc7JiM0Nzt3d3cmIzQ2O3VuaWxldmVyJiM0Njtjb20mIzQ3O2xlZ2FsJiM0NTtub3RpY2UmIzQ3OyIgb24gdGhpcyBzZXJ2ZXIuPFA+ClJlZmVyZW5jZSYjMzI7JiMzNTsxOCYjNDY7ZGEyM2Q1MTcmIzQ2OzE3OTY1MTcxMzgmIzQ2OzJlZTQxMDlhCjxQPmh0dHBzJiM1ODsmIzQ3OyYjNDc7ZXJyb3JzJiM0NjtlZGdlc3VpdGUmIzQ2O25ldCYjNDc7MTgmIzQ2O2RhMjNkNTE3JiM0NjsxNzk2NTE3MTM4JiM0NjsyZWU0MTA5YTwvUD4KPC9CT0RZPgo8L0hUTUw+Cg=='
+            }, {
+                'base64': ''
+            }],
+            'start': 127.279503478,
+            'status': 403,
+            'url': 'https://www.unilever.com/legal-notice/',
+            'wall_completion': 1796517138.79868,
+            'wall_start': 1796517138.7578962
+        }],
+        'settlement': {
+            'outcome': 'closed_corporate_refusal_retained',
+            'physical_id': 'e7ab74347e0641d6a5262902c1d02f6b',
+            'logical_id': '11d514f095284d5e9e9f36e588d8e963',
+            'completion': 1796517138.79868
+        },
+        'permitted_service_origin':
+            'https://careers.unilever.com'
     }
 }
 
@@ -256,7 +389,7 @@ def validate_state(value):
         "schema", "family", "starts", "completed", "inventory_completed",
         "interval", "page_interval", "not_before", "strikes", "blocked",
         "pending", "unknown_history", "policies", "generation",
-        "legacy_research"
+        "legacy_research", "retained_refusal"
     }
     if (not isinstance(value, dict) or set(value) != keys or
             type(value["schema"]) is not int or value["schema"] != 1 or
@@ -269,6 +402,20 @@ def validate_state(value):
     if value["legacy_research"] != BOOTSTRAP_STATE["legacy_research"]:
         raise AdapterError("Original Unilever research provenance changed",
                            "access")
+    event = value['retained_refusal']
+    if hashlib.sha256(
+            json.dumps(event, sort_keys=True, separators=(',', ':')).encode()
+    ).hexdigest(
+    ) != 'b8cae001b92dabb44f3faaffef405b1990a67fbbbce2b745fd6fe2bebb910346':
+        raise AdapterError('Permanent corporate refusal evidence changed',
+                           'access')
+    if (not set(BOOTSTRAP_STATE['starts']).issubset(value['starts']) or
+            any(value[k] < BOOTSTRAP_STATE[k]
+                for k in ('completed', 'inventory_completed', 'interval',
+                          'page_interval', 'not_before', 'strikes'))):
+        raise AdapterError(
+            'Retained corporate settlement history or MAX was weakened',
+            'access')
     for key in ("completed", "inventory_completed", "interval", "page_interval",
                 "not_before"):
         if not numeric(value[key]):
@@ -878,8 +1025,10 @@ def verify_research_seed():
     if (hashlib.sha256(state_raw).hexdigest() != RESEARCH_JOURNAL_SHA256 or
             json.loads(state_raw) != BOOTSTRAP_STATE["legacy_research"] or
             outcome.get("state_sha256") != RESEARCH_JOURNAL_SHA256 or
-            outcome.get("pending") is not False or
-            outcome.get("blocked") is not False or
+            outcome.get("encrypted_capture_sha256")
+            != BOOTSTRAP_STATE["retained_refusal"]["encrypted_capture_sha256"]
+            or outcome.get("pending") is not True or
+            outcome.get("blocked") is not True or
             outcome.get("scope", {}).get("run_id") != owner["run_id"] or
             outcome.get("scope", {}).get("head_sha") != owner["head_sha"]):
         raise AdapterError("Original Unilever acknowledged state differs",
@@ -1537,6 +1686,7 @@ class Document(HTMLParser):
     def handle_endtag(self, tag):
         for index in range(len(self.stack) - 1, 0, -1):
             if self.stack[index].tag == tag:
+                self.stack[index].closed = True
                 del self.stack[index:]
                 return
 
@@ -1819,7 +1969,7 @@ def parse_inventory(text, requested):
     sections = visible_nodes(
         document.root,
         lambda n: n.tag == 'section' and n.attrs.get('id') == 'search-results')
-    if len(sections) != 1 or sections[0] in document.stack:
+    if len(sections) != 1 or not getattr(sections[0], 'closed', False):
         raise AdapterError(
             'Unilever inventory section missing, hidden or unclosed')
     section = sections[0]
