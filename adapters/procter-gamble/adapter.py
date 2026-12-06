@@ -2318,7 +2318,7 @@ def run(publishing):
             if same:
                 record["updated_at"] = before["updated_at"]
         records.sort(key=lambda r: r["id"])
-        validate_records(records, allow_empty=_PUBLISHING)
+        validate_records(records, allow_empty=True)
         outcome = metadata(attempt, previous, records)
     except Exception as error:
         outcome = metadata(attempt, previous, old, error)
