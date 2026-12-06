@@ -54,7 +54,18 @@ WORKFLOW_SHA256 = "b91d98628ccb7b67d3017ede3151acbbb20249e886e66d6b04f16107f5dac
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
 NATIVE_BRANCH = 'qa/dell-native-560-dec06'
 NATIVE_WORKFLOW = '.github/workflows/qa-dell-native-560-dec06.yml'
-NATIVE_HANDOFF = None
+NATIVE_HANDOFF = {
+    "run_id":
+        47591338326,
+    "workflow_id":
+        442538107,
+    "head_sha":
+        "66bba019043319b8741b65c5a1ef27e3daaafaac",
+    "artifact_id":
+        15963421542,
+    "state_sha256":
+        "76661c1392f3573e2039123934abaef24fe8443472c59f996ac33988e2bf5c09"
+}
 BOOTSTRAP_EVIDENCE = 'https://github.com/YouthOpps/data-pipeline/issues/560#issuecomment-7448569197'
 RESEARCH_JOURNAL_SHA256 = '1a250552beb36c571ecdd7b2005ff9342da02331e1bf993d73859fd04b311fe8'
 RESEARCH_OWNERS = [{
