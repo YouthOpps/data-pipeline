@@ -2001,8 +2001,14 @@ def title_category(title):
             r'talent (?:community|pool|network)|future opportunities|expression of interest',
             title, re.I):
         return None
-    if re.search(r'\b(?:manager|director|head|recruiter|coordinator)\b', title,
-                 re.I):
+    audience = r'(?:internships?|interns?|graduates?|early[ -]career|university)'
+    owner = r'(?:manager|director|head|recruiter|coordinator)'
+    programme_owner = (r'\b' + audience + r'\s+(?:program(?:me)?s?\s+)?' +
+                       owner + r'\b|' + r'\b' + owner +
+                       r'\W+(?:(?:of|for)\s+)?' + audience +
+                       r'\s+(?:program(?:me)?s?|recruitment)\b|' +
+                       r'\b(?:director|head)\s+of\s+' + audience + r'\b')
+    if re.search(programme_owner, title, re.I):
         return None
     if INTERNSHIP_TITLE.search(title):
         return 'internships'
