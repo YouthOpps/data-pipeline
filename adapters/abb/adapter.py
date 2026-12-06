@@ -58,7 +58,22 @@ WORKFLOW_SHA256 = "bac208f2b3afd5a372dba7afe1c37090810d6a25102e5368ef0c39bea000a
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
 NATIVE_BRANCH = "qa/abb-native-259-dec06"
 NATIVE_WORKFLOW = ".github/workflows/qa-abb-native-259-dec06.yml"
-NATIVE_HANDOFF = None
+NATIVE_HANDOFF = {
+    'run_id':
+        47588328904,
+    'workflow_id':
+        442517436,
+    'head_sha':
+        'b33da58435b3ee40160980df78884e2436536e38',
+    'job_id':
+        145888529704,
+    'artifact_id':
+        15962041364,
+    'archive_sha256':
+        '748adf2592e00866f953174c995813a8e84df5f40c9b532fea131efa27a2ce92',
+    'state_sha256':
+        'fd515338ab04ffd75e14261626c2cae215064a72ff64db80ed5654d776e192ff'
+}
 BOOTSTRAP_EVIDENCE = 'https://github.com/YouthOpps/data-pipeline/issues/259#issuecomment-7448297787'
 RESEARCH_JOURNAL_SHA256 = '42affefb145d1faa3144150510594a69fdde23d7e48023b5dd5d388789df23bf'
 RESEARCH_OWNERS = [{
