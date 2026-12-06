@@ -57,209 +57,269 @@ NATIVE_WORKFLOW = '.github/workflows/qa-cloudflare-native-566-dec06.yml'
 NATIVE_HANDOFF = None
 BOOTSTRAP_EVIDENCE = 'https://github.com/YouthOpps/data-pipeline/issues/566#issuecomment-7448072770'
 RESEARCH_JOURNAL_SHA256 = '9c5fb56f8150ee7a8fc82c27bce76fdda25e0475d50976a1394be2a5e30631df'
-RESEARCH_OWNERS = [{'workflow_id': 442477137,
-  'run_id': 47582156962,
-  'job_id': 145868844531,
-  'head_sha': 'b872027a599cffe4ee5ba21181186bb83b417202',
-  'ref': 'refs/heads/qa/cloudflare-first-contact-566-dec05',
-  'workflow': '.github/workflows/qa-cloudflare-first-contact-566-dec05.yml',
-  'conclusion': 'success',
-  'job_name': 'First contact cloudflare566',
-  'artifact_id': 15958549558,
-  'archive_sha256': '37e71920d08ae6b2a88e4dd2a904023d27d5e23b5d5ea39fc4c2e136d1bcf96a'},
- {'workflow_id': 442483039,
-  'run_id': 47583028706,
-  'job_id': 145871620529,
-  'head_sha': 'db434fcca4378030c09a2210b661c437c8472da9',
-  'ref': 'refs/heads/qa/cloudflare-jobs-566-dec05',
-  'workflow': '.github/workflows/qa-cloudflare-jobs-566-dec05.yml',
-  'conclusion': 'success',
-  'job_name': 'First contact cloudflare566',
-  'artifact_id': 15959915059,
-  'archive_sha256': '9da78ccd147234e746d4a36efecfc708f7144325ba9b3dd554bf0a3eb1cb0cea'},
- {'workflow_id': 442491164,
-  'run_id': 47584290762,
-  'job_id': 145875605682,
-  'head_sha': 'fbb8e88d0ea2f8f3b818eca26a5cdb46b48d6c7b',
-  'ref': 'refs/heads/qa/cloudflare-component-566-dec05',
-  'workflow': '.github/workflows/qa-cloudflare-component-566-dec05.yml',
-  'conclusion': 'success',
-  'job_name': 'First contact cloudflare566',
-  'artifact_id': 15958904240,
-  'archive_sha256': '0e41dfd1b19f19de1f83b0bf3c0fcab4dd2fc880d15ccab2afa1ddfb740161da'},
- {'workflow_id': 442501851,
-  'run_id': 47585924135,
-  'job_id': 145880790916,
-  'head_sha': '4912d396531559d6f1b2ead65cd69f491457b51d',
-  'ref': 'refs/heads/qa/cloudflare-inventory-566-dec05',
-  'workflow': '.github/workflows/qa-cloudflare-inventory-566-dec05.yml',
-  'conclusion': 'success',
-  'job_name': 'First contact cloudflare566',
-  'artifact_id': 15960985913,
-  'archive_sha256': 'd987e7df78774d4a168f2cb98a70c6b4cfc08fb0c5eb8f0d3c7591674855884c'}]
-SITE_VERIFIERS = [{'attempt': 1,
-  'conclusion': 'success',
-  'head': '89e4328aaa62cc6fa5067db35ae46d1179d44503',
-  'path': '.github/workflows/qa-anu-coimbra-live-cloudflare.yml',
-  'run': 44188364225,
-  'status': 'completed',
-  'workflow_id': 421935376},
- {'attempt': 1,
-  'conclusion': 'success',
-  'head': '0a20a49d8eed1cbc8ef3946ced7224871beb9769',
-  'path': '.github/workflows/qa-eu-admissions-live-cloudflare.yml',
-  'run': 44185536018,
-  'status': 'completed',
-  'workflow_id': 421922002},
- {'attempt': 1,
-  'conclusion': 'failure',
-  'head': '17fdea28bd1bfd72589f328f0d484a3c565812d9',
-  'path': '.github/workflows/qa-flanders-live-cloudflare.yml',
-  'run': 44194511725,
-  'status': 'completed',
-  'workflow_id': 421965249},
- {'attempt': 1,
-  'conclusion': 'success',
-  'head': '7d97e715330a9798905f6a5a8c0d07e702d141e1',
-  'path': '.github/workflows/qa-uc3m-live-cloudflare.yml',
-  'run': 44183805608,
-  'status': 'completed',
-  'workflow_id': 421912659}]
-BOOTSTRAP_STATE = {'schema': 1,
- 'family': 'youthopps-cloudflare-careers-publisher-v1',
- 'starts': [1796513071.5900054,
-            1796513071.5918689,
-            1796513083.9034805,
-            1796513083.9050272,
-            1796513659.178409,
-            1796513659.1807814,
-            1796513671.449078,
-            1796513671.451273,
-            1796513701.7146766,
-            1796513701.7165906,
-            1796514521.1035683,
-            1796514521.106945,
-            1796514533.3705657,
-            1796514533.3740084,
-            1796515632.3017104,
-            1796515632.3046818,
-            1796515644.559769,
-            1796515644.5624955],
- 'completed': 1796515644.6431851,
- 'inventory_completed': 1796515644.6431851,
- 'interval': 12.2,
- 'page_interval': 30,
- 'not_before': 1796515656.8431852,
- 'strikes': 0,
- 'blocked': False,
- 'pending': None,
- 'unknown_history': True,
- 'policies': {'www.cloudflare.com': [{'status': 200,
-                                      'sha256': 'c6e360cc6e931ea35c33ae917ff9e2194eb55f79f68e949ec54bcd4533324d98',
-                                      'rules': '# Robots.txt for www.cloudflare.com\n'
-                                               '\n'
-                                               'User-agent: *\n'
-                                               'Allow: /\n'
-                                               '\n'
-                                               '# Sitemap\n'
-                                               'Sitemap: https://www.cloudflare.com/sitemap.xml\n'
-                                               '\n'
-                                               '# AI/LLM friendly content\n'
-                                               '# See https://llmstxt.org for the llms.txt '
-                                               'specification\n'
-                                               '# llms.txt provides curated content for AI '
-                                               'assistants and LLMs\n'
-                                               '\n'
-                                               '# Allow AI crawlers to access markdown versions of '
-                                               'pages\n'
-                                               'User-agent: GPTBot\n'
-                                               'Allow: /\n'
-                                               '\n'
-                                               'User-agent: ChatGPT-User\n'
-                                               'Allow: /\n'
-                                               '\n'
-                                               'User-agent: Google-Extended\n'
-                                               'Allow: /\n'
-                                               '\n'
-                                               'User-agent: Anthropic-AI\n'
-                                               'Allow: /\n'
-                                               '\n'
-                                               'User-agent: Claude-Web\n'
-                                               'Allow: /\n'
-                                               '\n'
-                                               'User-agent: CCBot\n'
-                                               'Allow: /\n'
-                                               '\n'
-                                               'User-agent: PerplexityBot\n'
-                                               'Allow: /\n'
-                                               '\n'
-                                               'User-agent: Cohere-ai\n'
-                                               'Allow: /\n'
-                                               '\n'
-                                               '# Content Signals — declare AI content usage '
-                                               'preferences\n'
-                                               '# See https://contentsignals.org/ and '
-                                               'https://datatracker.ietf.org/doc/draft-romm-aipref-contentsignals/\n'
-                                               'Content-Signal: ai-train=yes, search=yes, '
-                                               'ai-input=yes\n'
-                                               '\n'
-                                               '# AI-friendly content locations\n'
-                                               '# - /llms.txt - Curated overview for AI/LLMs '
-                                               '(markdown)\n'
-                                               '# - /llms-full.txt - Full expanded content for '
-                                               'larger context windows\n'
-                                               '# - /*.md - Markdown versions of all pages (append '
-                                               '.md to any URL)\n'
-                                               '# - /.well-known/agents.json - Agent discovery and '
-                                               'capabilities\n'}],
-              'boards-api.greenhouse.io': [{'status': 200,
-                                            'sha256': '0bc35a3bc59e53b4932c848ba1f33890320d2de73fa0c1357555dd79c5629be9',
-                                            'rules': '# See '
-                                                     'http://www.robotstxt.org/robotstxt.html for '
-                                                     'documentation on how to use the robots.txt '
-                                                     'file\n'
-                                                     '\n'
-                                                     'User-agent: *\n'
-                                                     'Disallow: /embed/\n'}]},
- 'generation': 0,
- 'legacy_research': {'blocked': False,
-                     'completed': 1796515644.6431851,
-                     'completed_logical_id': 'de2d372abfb74bd2a97496d1f0e62cf3',
-                     'completed_physical_id': 'd17c1c50ade14837b285b85d021d8541',
-                     'family': 'youthopps-cloudflare-careers-publisher-v1',
-                     'in_flight': False,
-                     'interval': 12.2,
-                     'inventory_completed': 1796515644.6431851,
-                     'legacy_policy_history_unknown': True,
-                     'legacy_rate_history_unknown': True,
-                     'logical_id': 'de2d372abfb74bd2a97496d1f0e62cf3',
-                     'not_before': 1796515656.8431852,
-                     'observed_at': 1796515644.6431851,
-                     'outcome': 'response_assessed',
-                     'page_interval': 30,
-                     'physical_id': 'd17c1c50ade14837b285b85d021d8541',
-                     'physical_pending': False,
-                     'physical_started': 1796515644.559769,
-                     'policy': {'body_sha256': '0bc35a3bc59e53b4932c848ba1f33890320d2de73fa0c1357555dd79c5629be9',
-                                'legacy_allowed': True,
-                                'new_allowed': True,
-                                'status': 200,
-                                'unavailable': False,
-                                'url': 'https://boards-api.greenhouse.io/robots.txt'},
-                     'rate_limit_strikes': 0,
-                     'rate_limit_until': 0,
-                     'rates': [],
-                     'schema': 1,
-                     'starts': [1796513071.5900054,
-                                1796513083.9034805,
-                                1796513659.178409,
-                                1796513671.449078,
-                                1796513701.7146766,
-                                1796514521.1035683,
-                                1796514533.3705657,
-                                1796515632.3017104,
-                                1796515644.559769],
-                     'target': 'https://boards-api.greenhouse.io/v1/boards/cloudflare/jobs'}}
+RESEARCH_OWNERS = [{
+    'workflow_id':
+        442477137,
+    'run_id':
+        47582156962,
+    'job_id':
+        145868844531,
+    'head_sha':
+        'b872027a599cffe4ee5ba21181186bb83b417202',
+    'ref':
+        'refs/heads/qa/cloudflare-first-contact-566-dec05',
+    'workflow':
+        '.github/workflows/qa-cloudflare-first-contact-566-dec05.yml',
+    'conclusion':
+        'success',
+    'job_name':
+        'First contact cloudflare566',
+    'artifact_id':
+        15958549558,
+    'archive_sha256':
+        '37e71920d08ae6b2a88e4dd2a904023d27d5e23b5d5ea39fc4c2e136d1bcf96a'
+}, {
+    'workflow_id':
+        442483039,
+    'run_id':
+        47583028706,
+    'job_id':
+        145871620529,
+    'head_sha':
+        'db434fcca4378030c09a2210b661c437c8472da9',
+    'ref':
+        'refs/heads/qa/cloudflare-jobs-566-dec05',
+    'workflow':
+        '.github/workflows/qa-cloudflare-jobs-566-dec05.yml',
+    'conclusion':
+        'success',
+    'job_name':
+        'First contact cloudflare566',
+    'artifact_id':
+        15959915059,
+    'archive_sha256':
+        '9da78ccd147234e746d4a36efecfc708f7144325ba9b3dd554bf0a3eb1cb0cea'
+}, {
+    'workflow_id':
+        442491164,
+    'run_id':
+        47584290762,
+    'job_id':
+        145875605682,
+    'head_sha':
+        'fbb8e88d0ea2f8f3b818eca26a5cdb46b48d6c7b',
+    'ref':
+        'refs/heads/qa/cloudflare-component-566-dec05',
+    'workflow':
+        '.github/workflows/qa-cloudflare-component-566-dec05.yml',
+    'conclusion':
+        'success',
+    'job_name':
+        'First contact cloudflare566',
+    'artifact_id':
+        15958904240,
+    'archive_sha256':
+        '0e41dfd1b19f19de1f83b0bf3c0fcab4dd2fc880d15ccab2afa1ddfb740161da'
+}, {
+    'workflow_id':
+        442501851,
+    'run_id':
+        47585924135,
+    'job_id':
+        145880790916,
+    'head_sha':
+        '4912d396531559d6f1b2ead65cd69f491457b51d',
+    'ref':
+        'refs/heads/qa/cloudflare-inventory-566-dec05',
+    'workflow':
+        '.github/workflows/qa-cloudflare-inventory-566-dec05.yml',
+    'conclusion':
+        'success',
+    'job_name':
+        'First contact cloudflare566',
+    'artifact_id':
+        15960985913,
+    'archive_sha256':
+        'd987e7df78774d4a168f2cb98a70c6b4cfc08fb0c5eb8f0d3c7591674855884c'
+}]
+SITE_VERIFIERS = [{
+    'attempt': 1,
+    'conclusion': 'success',
+    'head': '89e4328aaa62cc6fa5067db35ae46d1179d44503',
+    'path': '.github/workflows/qa-anu-coimbra-live-cloudflare.yml',
+    'run': 44188364225,
+    'status': 'completed',
+    'workflow_id': 421935376
+}, {
+    'attempt': 1,
+    'conclusion': 'success',
+    'head': '0a20a49d8eed1cbc8ef3946ced7224871beb9769',
+    'path': '.github/workflows/qa-eu-admissions-live-cloudflare.yml',
+    'run': 44185536018,
+    'status': 'completed',
+    'workflow_id': 421922002
+}, {
+    'attempt': 1,
+    'conclusion': 'failure',
+    'head': '17fdea28bd1bfd72589f328f0d484a3c565812d9',
+    'path': '.github/workflows/qa-flanders-live-cloudflare.yml',
+    'run': 44194511725,
+    'status': 'completed',
+    'workflow_id': 421965249
+}, {
+    'attempt': 1,
+    'conclusion': 'success',
+    'head': '7d97e715330a9798905f6a5a8c0d07e702d141e1',
+    'path': '.github/workflows/qa-uc3m-live-cloudflare.yml',
+    'run': 44183805608,
+    'status': 'completed',
+    'workflow_id': 421912659
+}]
+BOOTSTRAP_STATE = {
+    'schema': 1,
+    'family': 'youthopps-cloudflare-careers-publisher-v1',
+    'starts': [
+        1796513071.5900054, 1796513071.5918689, 1796513083.9034805,
+        1796513083.9050272, 1796513659.178409, 1796513659.1807814,
+        1796513671.449078, 1796513671.451273, 1796513701.7146766,
+        1796513701.7165906, 1796514521.1035683, 1796514521.106945,
+        1796514533.3705657, 1796514533.3740084, 1796515632.3017104,
+        1796515632.3046818, 1796515644.559769, 1796515644.5624955
+    ],
+    'completed': 1796515644.6431851,
+    'inventory_completed': 1796515644.6431851,
+    'interval': 12.2,
+    'page_interval': 30,
+    'not_before': 1796515656.8431852,
+    'strikes': 0,
+    'blocked': False,
+    'pending': None,
+    'unknown_history': True,
+    'policies': {
+        'www.cloudflare.com': [{
+            'status':
+                200,
+            'sha256':
+                'c6e360cc6e931ea35c33ae917ff9e2194eb55f79f68e949ec54bcd4533324d98',
+            'rules':
+                '# Robots.txt for www.cloudflare.com\n'
+                '\n'
+                'User-agent: *\n'
+                'Allow: /\n'
+                '\n'
+                '# Sitemap\n'
+                'Sitemap: https://www.cloudflare.com/sitemap.xml\n'
+                '\n'
+                '# AI/LLM friendly content\n'
+                '# See https://llmstxt.org for the llms.txt '
+                'specification\n'
+                '# llms.txt provides curated content for AI '
+                'assistants and LLMs\n'
+                '\n'
+                '# Allow AI crawlers to access markdown versions of '
+                'pages\n'
+                'User-agent: GPTBot\n'
+                'Allow: /\n'
+                '\n'
+                'User-agent: ChatGPT-User\n'
+                'Allow: /\n'
+                '\n'
+                'User-agent: Google-Extended\n'
+                'Allow: /\n'
+                '\n'
+                'User-agent: Anthropic-AI\n'
+                'Allow: /\n'
+                '\n'
+                'User-agent: Claude-Web\n'
+                'Allow: /\n'
+                '\n'
+                'User-agent: CCBot\n'
+                'Allow: /\n'
+                '\n'
+                'User-agent: PerplexityBot\n'
+                'Allow: /\n'
+                '\n'
+                'User-agent: Cohere-ai\n'
+                'Allow: /\n'
+                '\n'
+                '# Content Signals — declare AI content usage '
+                'preferences\n'
+                '# See https://contentsignals.org/ and '
+                'https://datatracker.ietf.org/doc/draft-romm-aipref-contentsignals/\n'
+                'Content-Signal: ai-train=yes, search=yes, '
+                'ai-input=yes\n'
+                '\n'
+                '# AI-friendly content locations\n'
+                '# - /llms.txt - Curated overview for AI/LLMs '
+                '(markdown)\n'
+                '# - /llms-full.txt - Full expanded content for '
+                'larger context windows\n'
+                '# - /*.md - Markdown versions of all pages (append '
+                '.md to any URL)\n'
+                '# - /.well-known/agents.json - Agent discovery and '
+                'capabilities\n'
+        }],
+        'boards-api.greenhouse.io': [{
+            'status':
+                200,
+            'sha256':
+                '0bc35a3bc59e53b4932c848ba1f33890320d2de73fa0c1357555dd79c5629be9',
+            'rules':
+                '# See '
+                'http://www.robotstxt.org/robotstxt.html for '
+                'documentation on how to use the robots.txt '
+                'file\n'
+                '\n'
+                'User-agent: *\n'
+                'Disallow: /embed/\n'
+        }]
+    },
+    'generation': 0,
+    'legacy_research': {
+        'blocked': False,
+        'completed': 1796515644.6431851,
+        'completed_logical_id': 'de2d372abfb74bd2a97496d1f0e62cf3',
+        'completed_physical_id': 'd17c1c50ade14837b285b85d021d8541',
+        'family': 'youthopps-cloudflare-careers-publisher-v1',
+        'in_flight': False,
+        'interval': 12.2,
+        'inventory_completed': 1796515644.6431851,
+        'legacy_policy_history_unknown': True,
+        'legacy_rate_history_unknown': True,
+        'logical_id': 'de2d372abfb74bd2a97496d1f0e62cf3',
+        'not_before': 1796515656.8431852,
+        'observed_at': 1796515644.6431851,
+        'outcome': 'response_assessed',
+        'page_interval': 30,
+        'physical_id': 'd17c1c50ade14837b285b85d021d8541',
+        'physical_pending': False,
+        'physical_started': 1796515644.559769,
+        'policy': {
+            'body_sha256':
+                '0bc35a3bc59e53b4932c848ba1f33890320d2de73fa0c1357555dd79c5629be9',
+            'legacy_allowed':
+                True,
+            'new_allowed':
+                True,
+            'status':
+                200,
+            'unavailable':
+                False,
+            'url':
+                'https://boards-api.greenhouse.io/robots.txt'
+        },
+        'rate_limit_strikes': 0,
+        'rate_limit_until': 0,
+        'rates': [],
+        'schema': 1,
+        'starts': [
+            1796513071.5900054, 1796513083.9034805, 1796513659.178409,
+            1796513671.449078, 1796513701.7146766, 1796514521.1035683,
+            1796514533.3705657, 1796515632.3017104, 1796515644.559769
+        ],
+        'target': 'https://boards-api.greenhouse.io/v1/boards/cloudflare/jobs'
+    }
+}
 
 _JOURNAL = None
 _END = None
@@ -336,7 +396,8 @@ def validate_state(value):
             type(value["generation"]) is not int or value["generation"] < 0):
         raise AdapterError("Untrusted Cloudflare state identity", "access")
     if value["legacy_research"] != BOOTSTRAP_STATE["legacy_research"]:
-        raise AdapterError("Original Cloudflare research provenance changed", "access")
+        raise AdapterError("Original Cloudflare research provenance changed",
+                           "access")
     for key in ("completed", "inventory_completed", "interval", "page_interval",
                 "not_before"):
         if not numeric(value[key]):
@@ -358,7 +419,8 @@ def validate_state(value):
     if not isinstance(value["policies"], dict):
         raise AdapterError("Invalid retained robots history", "access")
     for host, policies in value["policies"].items():
-        if host not in {HOST, "www.cloudflare.com"} or not isinstance(policies, list):
+        if host not in {HOST, "www.cloudflare.com"
+                       } or not isinstance(policies, list):
             raise AdapterError("Untrusted robots origin", "access")
         for policy in policies:
             if (not isinstance(policy, dict) or
@@ -426,8 +488,8 @@ class Journal:
         except FileNotFoundError:
             pass
         else:
-            raise AdapterError("Cloudflare journal has a retained failure marker",
-                               "access")
+            raise AdapterError(
+                "Cloudflare journal has a retained failure marker", "access")
         created = False
         try:
             self.fd = os.open("state.json",
@@ -435,7 +497,8 @@ class Journal:
                               dir_fd=self.parent)
         except FileNotFoundError:
             if not new_directory:
-                raise AdapterError("Mature Cloudflare journal is missing", "access")
+                raise AdapterError("Mature Cloudflare journal is missing",
+                                   "access")
             self.fd = os.open("state.json",
                               os.O_RDWR | os.O_CREAT | os.O_EXCL |
                               os.O_NOFOLLOW,
@@ -472,7 +535,8 @@ class Journal:
             parts.append(part)
             offset += len(part)
         if offset > MAX_STATE_BYTES:
-            raise AdapterError("Cloudflare state exceeds safe byte bound", "access")
+            raise AdapterError("Cloudflare state exceeds safe byte bound",
+                               "access")
         return b"".join(parts)
 
     def verify(self, check_bytes=True):
@@ -506,19 +570,22 @@ class Journal:
         finally:
             os.close(probe)
         if check_bytes and self.ack is not None and self.read() != self.ack:
-            raise AdapterError("Cloudflare journal generation changed", "access")
+            raise AdapterError("Cloudflare journal generation changed",
+                               "access")
 
     def save(self):
         try:
             if self.fatal:
-                raise AdapterError("Cloudflare journal failure is sticky", "access")
+                raise AdapterError("Cloudflare journal failure is sticky",
+                                   "access")
             validate_state(self.state)
             self.verify()
             self.state["generation"] += 1
             raw = json.dumps(self.state, sort_keys=True,
                              separators=(",", ":")).encode()
             if len(raw) > MAX_STATE_BYTES:
-                raise AdapterError("Cloudflare state capacity exceeded", "access")
+                raise AdapterError("Cloudflare state capacity exceeded",
+                                   "access")
             os.ftruncate(self.fd, 0)
             self.ack = b""
             self.verify()
@@ -553,7 +620,8 @@ class Journal:
                                  0o600,
                                  dir_fd=self.parent)
                 try:
-                    os.write(marker, b"Unacknowledged Cloudflare journal mutation\n")
+                    os.write(marker,
+                             b"Unacknowledged Cloudflare journal mutation\n")
                     os.fsync(marker)
                 finally:
                     os.close(marker)
@@ -772,7 +840,8 @@ def verify_research_owners():
                             NATIVE_REPOSITORY)
         if (definition.get("state") != "disabled_manually" or
                 definition.get("path") != owner["workflow"]):
-            raise AdapterError("Cloudflare research owner is not retired", "access")
+            raise AdapterError("Cloudflare research owner is not retired",
+                               "access")
         run = github(f"/actions/runs/{owner['run_id']}", NATIVE_REPOSITORY)
         expected = {
             "id": owner["run_id"],
@@ -792,12 +861,14 @@ def verify_research_owners():
         if runs.get("total_count") != 1 or [
                 r.get("id") for r in runs.get("workflow_runs", [])
         ] != [owner["run_id"]]:
-            raise AdapterError("Unreviewed Cloudflare predecessor attempt", "access")
+            raise AdapterError("Unreviewed Cloudflare predecessor attempt",
+                               "access")
         jobs = github(
             f"/actions/runs/{owner['run_id']}/attempts/1/jobs?per_page=2",
             NATIVE_REPOSITORY)
         if jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1:
-            raise AdapterError("Unresolved Cloudflare predecessor jobs", "access")
+            raise AdapterError("Unresolved Cloudflare predecessor jobs",
+                               "access")
         job = jobs["jobs"][0]
         if any(
                 job.get(k) != v for k, v in {
@@ -810,7 +881,8 @@ def verify_research_owners():
                     "status": "completed",
                     "conclusion": owner["conclusion"]
                 }.items()):
-            raise AdapterError("Cloudflare predecessor job identity changed", "access")
+            raise AdapterError("Cloudflare predecessor job identity changed",
+                               "access")
 
 
 def verify_research_seed():
@@ -821,7 +893,8 @@ def verify_research_seed():
     artifacts = result.get("artifacts")
     if result.get("total_count") != 1 or not isinstance(
             artifacts, list) or len(artifacts) != 1:
-        raise AdapterError("Latest Cloudflare research state is unavailable", "access")
+        raise AdapterError("Latest Cloudflare research state is unavailable",
+                           "access")
     artifact = artifacts[0]
     if (artifact.get("id") != owner["artifact_id"] or
             artifact.get("expired") is not False or
@@ -829,8 +902,8 @@ def verify_research_seed():
             artifact.get("workflow_run", {}).get("id") != owner["run_id"] or
             artifact.get("workflow_run",
                          {}).get("head_sha") != owner["head_sha"]):
-        raise AdapterError("Latest Cloudflare research artifact ownership differs",
-                           "access")
+        raise AdapterError(
+            "Latest Cloudflare research artifact ownership differs", "access")
     status, headers, _ = infrastructure(
         f"https://api.github.com/repos/{NATIVE_REPOSITORY}/actions/artifacts/{artifact['id']}/zip",
         token=os.environ.get("GITHUB_TOKEN"),
@@ -842,11 +915,13 @@ def verify_research_seed():
             parsed.username or parsed.password or parsed.port or
             not parsed.hostname.endswith(
                 (".blob.core.windows.net", ".actions.githubusercontent.com"))):
-        raise AdapterError("Unsafe Cloudflare research artifact redirect", "access")
+        raise AdapterError("Unsafe Cloudflare research artifact redirect",
+                           "access")
     status, _, raw = infrastructure(location, limit=MAX_STATE_BYTES)
     if status != 200 or hashlib.sha256(
             raw).hexdigest() != owner["archive_sha256"]:
-        raise AdapterError("Cloudflare research archive digest differs", "access")
+        raise AdapterError("Cloudflare research archive digest differs",
+                           "access")
     with zipfile.ZipFile(io.BytesIO(raw)) as archive:
         entries = archive.infolist()
         if (len({item.filename for item in entries}) != len(entries) or
@@ -863,24 +938,39 @@ def verify_research_seed():
             outcome.get("blocked") is not False or
             outcome.get("scope", {}).get("run_id") != owner["run_id"] or
             outcome.get("scope", {}).get("head_sha") != owner["head_sha"]):
-        raise AdapterError("Original Cloudflare acknowledged state differs", "access")
+        raise AdapterError("Original Cloudflare acknowledged state differs",
+                           "access")
 
 
 def verify_site_verifiers():
     """Bound exceptions are retired YouthOpps live checks, not employer access."""
     for owner in SITE_VERIFIERS:
-        workflow = github(f"/actions/workflows/{owner['workflow_id']}", NATIVE_REPOSITORY)
-        if workflow.get("path") != owner["path"] or workflow.get("state") != "disabled_manually":
-            raise AdapterError("Cloudflare-labelled site verifier changed", "access")
-        rows = github(f"/actions/workflows/{owner['workflow_id']}/runs?per_page=2", NATIVE_REPOSITORY)
-        if rows.get("total_count") != 1 or len(rows.get("workflow_runs", [])) != 1:
-            raise AdapterError("Unreviewed Cloudflare-labelled site verifier run", "access")
+        workflow = github(f"/actions/workflows/{owner['workflow_id']}",
+                          NATIVE_REPOSITORY)
+        if workflow.get("path") != owner["path"] or workflow.get(
+                "state") != "disabled_manually":
+            raise AdapterError("Cloudflare-labelled site verifier changed",
+                               "access")
+        rows = github(
+            f"/actions/workflows/{owner['workflow_id']}/runs?per_page=2",
+            NATIVE_REPOSITORY)
+        if rows.get("total_count") != 1 or len(rows.get("workflow_runs",
+                                                        [])) != 1:
+            raise AdapterError(
+                "Unreviewed Cloudflare-labelled site verifier run", "access")
         run = rows["workflow_runs"][0]
-        expected = {"id": owner["run"], "workflow_id": owner["workflow_id"],
-                    "head_sha": owner["head"], "path": owner["path"],
-                    "run_attempt": 1, "status": "completed", "conclusion": owner["conclusion"]}
+        expected = {
+            "id": owner["run"],
+            "workflow_id": owner["workflow_id"],
+            "head_sha": owner["head"],
+            "path": owner["path"],
+            "run_attempt": 1,
+            "status": "completed",
+            "conclusion": owner["conclusion"]
+        }
         if any(run.get(key) != value for key, value in expected.items()):
-            raise AdapterError("Cloudflare-labelled site verifier identity differs", "access")
+            raise AdapterError(
+                "Cloudflare-labelled site verifier identity differs", "access")
 
 
 def native_history():
@@ -892,7 +982,8 @@ def native_history():
             os.environ.get("GITHUB_RUN_ATTEMPT") != "1" or
             os.environ.get("GITHUB_JOB") != "collect" or
             os.environ.get("GITHUB_EVENT_NAME") != "push"):
-        raise AdapterError("Cloudflare native execution is not authorized", "access")
+        raise AdapterError("Cloudflare native execution is not authorized",
+                           "access")
     run_text, head = os.environ.get("GITHUB_RUN_ID",
                                     ""), os.environ.get("GITHUB_SHA", "")
     if not re.fullmatch(r"[1-9][0-9]*", run_text) or not re.fullmatch(
@@ -902,7 +993,8 @@ def native_history():
             os.environ.get("GITHUB_WORKFLOW_REF") != NATIVE_REPOSITORY + "/" +
             NATIVE_WORKFLOW + "@refs/heads/" + NATIVE_BRANCH or
             os.environ.get("GITHUB_ACTOR_ID") != "12278069"):
-        raise AdapterError("Cloudflare native workflow environment differs", "access")
+        raise AdapterError("Cloudflare native workflow environment differs",
+                           "access")
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
     if (event.get("created") is not True or event.get("deleted") is not False or
             event.get("before") != "0" * 40 or event.get("after") != head or
@@ -910,8 +1002,9 @@ def native_history():
             event.get("repository", {}).get("full_name") != NATIVE_REPOSITORY or
             event.get("sender", {}).get("id") != 12278069 or
             event.get("sender", {}).get("type") != "User"):
-        raise AdapterError("Cloudflare native requires an exact first branch creation",
-                           "access")
+        raise AdapterError(
+            "Cloudflare native requires an exact first branch creation",
+            "access")
     run_id = int(run_text)
     run = github(f"/actions/runs/{run_id}", NATIVE_REPOSITORY)
     expected = {
@@ -957,7 +1050,8 @@ def native_history():
     if runs.get("total_count") != 1 or [
             r.get("id") for r in runs.get("workflow_runs", [])
     ] != [run_id]:
-        raise AdapterError("Cloudflare native run is not the sole attempt", "access")
+        raise AdapterError("Cloudflare native run is not the sole attempt",
+                           "access")
     wanted = {
         f"Approved Cloudflare native run head {head}",
         "Approved Cloudflare native adapter SHA256 " +
@@ -981,12 +1075,12 @@ def native_history():
     else:
         raise AdapterError("Incomplete Cloudflare grant inventory", "access")
     if len(grants) != 1:
-        raise AdapterError("Exact independent Cloudflare native approval missing",
-                           "access")
+        raise AdapterError(
+            "Exact independent Cloudflare native approval missing", "access")
     expected_research = {o["workflow_id"] for o in RESEARCH_OWNERS}
-    for repository, expected_ids in ((NATIVE_REPOSITORY,
-                                      expected_research | {workflow_id} | {v["workflow_id"] for v in SITE_VERIFIERS}),
-                                     (REPOSITORY, set())):
+    for repository, expected_ids in (
+        (NATIVE_REPOSITORY, expected_research | {workflow_id} |
+         {v["workflow_id"] for v in SITE_VERIFIERS}), (REPOSITORY, set())):
         ids, source_ids, total = set(), set(), None
         for page in range(1, 101):
             inventory = github(f"/actions/workflows?per_page=100&page={page}",
@@ -996,15 +1090,17 @@ def native_history():
             if (type(count) is not int or count < 0 or
                     not isinstance(rows, list) or
                     total is not None and count != total):
-                raise AdapterError("Cloudflare owner inventory changed", "access")
+                raise AdapterError("Cloudflare owner inventory changed",
+                                   "access")
             total = count
             for item in rows:
                 identifier = item.get("id")
                 if type(identifier) is not int or identifier in ids:
-                    raise AdapterError("Ambiguous Cloudflare owner identity", "access")
+                    raise AdapterError("Ambiguous Cloudflare owner identity",
+                                       "access")
                 ids.add(identifier)
                 if "cloudflare" in (str(item.get("name", "")) +
-                             str(item.get("path", ""))).lower():
+                                    str(item.get("path", ""))).lower():
                     source_ids.add(identifier)
             if len(rows) < 100:
                 break
@@ -1023,7 +1119,8 @@ def native_handoff_state():
             "run_id", "workflow_id", "head_sha", "artifact_id", "state_sha256"
     }:
         raise AdapterError(
-            "Cloudflare native successor is not yet accepted for production", "access")
+            "Cloudflare native successor is not yet accepted for production",
+            "access")
     verify_research_owners()
     run = github(f"/actions/runs/{handoff['run_id']}", NATIVE_REPOSITORY)
     if any(
@@ -1037,7 +1134,8 @@ def native_handoff_state():
                 "status": "completed",
                 "conclusion": "success"
             }.items()):
-        raise AdapterError("Accepted Cloudflare native successor changed", "access")
+        raise AdapterError("Accepted Cloudflare native successor changed",
+                           "access")
     definition = github(f"/actions/workflows/{handoff['workflow_id']}",
                         NATIVE_REPOSITORY)
     runs = github(
@@ -1048,13 +1146,14 @@ def native_handoff_state():
             runs.get("total_count") != 1 or
         [item.get("id") for item in runs.get("workflow_runs", [])
         ] != [handoff["run_id"]]):
-        raise AdapterError("Cloudflare native producer is not exclusively retired",
-                           "access")
+        raise AdapterError(
+            "Cloudflare native producer is not exclusively retired", "access")
     jobs = github(
         f"/actions/runs/{handoff['run_id']}/attempts/1/jobs?per_page=2",
         NATIVE_REPOSITORY)
     if jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1:
-        raise AdapterError("Incomplete Cloudflare native successor job", "access")
+        raise AdapterError("Incomplete Cloudflare native successor job",
+                           "access")
     if any(
             jobs["jobs"][0].get(key) != value for key, value in {
                 "run_id": handoff["run_id"],
@@ -1072,7 +1171,8 @@ def native_handoff_state():
     artifacts = result.get("artifacts")
     if not isinstance(artifacts,
                       list) or result.get("total_count") != len(artifacts):
-        raise AdapterError("Incomplete Cloudflare native artifact inventory", "access")
+        raise AdapterError("Incomplete Cloudflare native artifact inventory",
+                           "access")
     selected = [
         item for item in artifacts
         if item.get("id") == handoff["artifact_id"] and
@@ -1107,8 +1207,8 @@ def history():
     if (type(definition.get("id")) is not int or definition["id"] <= 0 or
             definition.get("path") != WORKFLOW_PATH or definition.get("state")
             != ("active" if hosted else "disabled_manually")):
-        raise AdapterError("Cloudflare workflow is not serialized for this mode",
-                           "access")
+        raise AdapterError(
+            "Cloudflare workflow is not serialized for this mode", "access")
     current = None
     if hosted:
         try:
@@ -1123,7 +1223,8 @@ def history():
                 os.environ.get("GITHUB_REF") != "refs/heads/main" or
                 os.environ.get("GITHUB_WORKFLOW_REF")
                 != REPOSITORY + "/" + WORKFLOW_PATH + "@refs/heads/main"):
-            raise AdapterError("Unexpected hosted Cloudflare execution", "access")
+            raise AdapterError("Unexpected hosted Cloudflare execution",
+                               "access")
     rows, seen, total, found = [], set(), None, False
     page = 1
     while True:
@@ -1135,17 +1236,19 @@ def history():
         if type(count) is not int or count < 0 or not isinstance(
                 runs, list) or len(
                     runs) > 100 or total is not None and count != total:
-            raise AdapterError("Unstable Cloudflare workflow inventory", "access")
+            raise AdapterError("Unstable Cloudflare workflow inventory",
+                               "access")
         total = count
         for run in runs:
             identity = run_identity(run, definition)
             if identity[0] in seen:
-                raise AdapterError("Duplicate Cloudflare workflow run", "access")
+                raise AdapterError("Duplicate Cloudflare workflow run",
+                                   "access")
             seen.add(identity[0])
             if identity == current:
                 if run.get("status") != "in_progress":
-                    raise AdapterError("Current Cloudflare source is not running",
-                                       "access")
+                    raise AdapterError(
+                        "Current Cloudflare source is not running", "access")
                 job_identity(run, definition, True)
                 found = True
                 last = identity[1] - 1
@@ -1160,19 +1263,23 @@ def history():
                 if run_identity(exact, definition) != (
                         identity[0], attempt,
                         identity[2]) or exact.get("status") != "completed":
-                    raise AdapterError("Untrusted exact Cloudflare attempt", "access")
+                    raise AdapterError("Untrusted exact Cloudflare attempt",
+                                       "access")
                 rows.append(job_identity(exact, definition))
         if len(seen) == total:
             break
         if len(seen) > total or len(runs) != 100:
-            raise AdapterError("Incomplete Cloudflare workflow history", "access")
+            raise AdapterError("Incomplete Cloudflare workflow history",
+                               "access")
         page += 1
         check_time()
     if hosted and not found:
-        raise AdapterError("Current Cloudflare run is absent from history", "access")
+        raise AdapterError("Current Cloudflare run is absent from history",
+                           "access")
     rows.sort(key=lambda row: row["end"], reverse=True)
     if any(a["end"] == b["end"] for a, b in zip(rows, rows[1:])):
-        raise AdapterError("Ambiguous Cloudflare job completion chronology", "access")
+        raise AdapterError("Ambiguous Cloudflare job completion chronology",
+                           "access")
     return definition["id"], rows, current
 
 
@@ -1266,7 +1373,8 @@ def restored_state():
         artifacts = result.get("artifacts")
         if type(result.get("total_count")) is not int or not isinstance(
                 artifacts, list) or result["total_count"] != len(artifacts):
-            raise AdapterError("Incomplete Cloudflare artifact inventory", "access")
+            raise AdapterError("Incomplete Cloudflare artifact inventory",
+                               "access")
         matches = [
             a for a in artifacts
             if a.get("name") == ARTIFACT_NAME + "-" + str(attempt)
@@ -1276,14 +1384,16 @@ def restored_state():
             break
         if artifacts or not no_publisher_attempt(row):
             raise AdapterError(
-                "Newest Cloudflare state missing without a no-access proof", "access")
+                "Newest Cloudflare state missing without a no-access proof",
+                "access")
         boundary = max(boundary, row["end"])
     else:
         if github("/contents/datas/cloudflare?ref=main",
                   repository=DATA_REPOSITORY,
                   missing=True) is not None:
             raise AdapterError(
-                "Published Cloudflare source has lost its owned history", "access")
+                "Published Cloudflare source has lost its owned history",
+                "access")
         if _PUBLISHING:
             incoming = native_handoff_state()
         else:
@@ -1352,7 +1462,8 @@ def export_state():
 def execution():
     global _JOURNAL, _END, _QUIET_UNTIL, _FIRST_WIRE, _COLLECTION_END, _EXPORT_PIN
     if _END is not None or _FAILED:
-        raise AdapterError("Nested or failed Cloudflare execution refused", "access")
+        raise AdapterError("Nested or failed Cloudflare execution refused",
+                           "access")
     if signal.getitimer(signal.ITIMER_REAL) != (0.0, 0.0):
         raise AdapterError("Existing process alarm refused", "access")
     _END = time.monotonic() + RUN_SECONDS
@@ -1370,7 +1481,8 @@ def execution():
         incoming = restored_state()
         _JOURNAL = Journal(incoming)
         if _JOURNAL.state["pending"] is not None or _JOURNAL.state["blocked"]:
-            raise AdapterError("Cloudflare retains unresolved source access", "access")
+            raise AdapterError("Cloudflare retains unresolved source access",
+                               "access")
         _QUIET_UNTIL = time.monotonic() + 60
         yield
     finally:
@@ -1392,13 +1504,13 @@ def execution():
 
 def publisher_url(url, robots=False):
     parsed = urllib.parse.urlsplit(url)
-    allowed = (parsed.path == "/robots.txt" if robots else
-               parsed.path == "/v1/boards/cloudflare/jobs") and not parsed.query
+    allowed = (parsed.path == "/robots.txt" if robots else parsed.path
+               == "/v1/boards/cloudflare/jobs") and not parsed.query
     if (parsed.scheme != "https" or parsed.hostname != HOST or
             parsed.username or parsed.password or parsed.port or
             parsed.fragment or not allowed):
-        raise AdapterError("Outside reviewed Cloudflare public inventory routes",
-                           "access")
+        raise AdapterError(
+            "Outside reviewed Cloudflare public inventory routes", "access")
     return url
 
 
@@ -1429,8 +1541,8 @@ def pace(inventory):
         if wait <= 0:
             return
         if wait + 30 >= check_time():
-            raise AdapterError("Retained Cloudflare delay exceeds collection budget",
-                               "access")
+            raise AdapterError(
+                "Retained Cloudflare delay exceeds collection budget", "access")
         time.sleep(min(wait, 1))
 
 
@@ -1581,8 +1693,9 @@ def fetch_source(url, inventory=False, robots=False):
             pace(inventory)
             if not _FIRST_WIRE:
                 if history() != _HISTORY:
-                    raise AdapterError("Cloudflare coordination changed before access",
-                                       "access")
+                    raise AdapterError(
+                        "Cloudflare coordination changed before access",
+                        "access")
                 _FIRST_WIRE = True
             state = _JOURNAL.state
             state["pending"] = {
@@ -1594,12 +1707,13 @@ def fetch_source(url, inventory=False, robots=False):
             state["starts"].append(state["pending"]["started"])
             state["starts"] = sorted(set(state["starts"]))
             _JOURNAL.save()
-            request = urllib.request.Request(url,
-                                             headers={
-                                                 "User-Agent": USER_AGENT,
-                                                 "Accept-Encoding": "identity",
-                                                 "Accept": "text/plain" if robots else "application/json"
-                                             })
+            request = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": USER_AGENT,
+                    "Accept-Encoding": "identity",
+                    "Accept": "text/plain" if robots else "application/json"
+                })
             assert request.get_header("User-agent") == USER_AGENT
             response = None
             received = False
@@ -1609,7 +1723,8 @@ def fetch_source(url, inventory=False, robots=False):
                 _JOURNAL.verify()
                 if time.monotonic() < _QUIET_UNTIL:
                     raise AdapterError(
-                        "Monotonic Cloudflare startup floor has not passed", "access")
+                        "Monotonic Cloudflare startup floor has not passed",
+                        "access")
                 try:
                     response = _OPENER.open(request,
                                             timeout=min(30, check_time()))
@@ -1633,7 +1748,8 @@ def fetch_source(url, inventory=False, robots=False):
                     body = response.read(MAX_BODY_BYTES + 1)
                     if len(body) > MAX_BODY_BYTES:
                         raise AdapterError(
-                            "Cloudflare response exceeds safe byte bound", "fetch")
+                            "Cloudflare response exceeds safe byte bound",
+                            "fetch")
                     lengths = response.headers.get_all("Content-Length", [])
                     if lengths:
                         values = [
@@ -1658,7 +1774,8 @@ def fetch_source(url, inventory=False, robots=False):
                             re.I) or not re.search(
                                 r"(?im)^\s*(?:user-agent|sitemap)\s*:", text)):
                         raise AdapterError(
-                            "Cloudflare returned ambiguous robots content", "access")
+                            "Cloudflare returned ambiguous robots content",
+                            "access")
                     if refused or not robots and status in {401, 403}:
                         state["blocked"] = True
                     if robots and status == 200:
@@ -1699,15 +1816,16 @@ def fetch_source(url, inventory=False, robots=False):
                 _JOURNAL.save()
                 if status == 429 or refused or state["blocked"]:
                     raise AdapterError(
-                        "Retained Cloudflare publisher refusal or cooldown", "access")
+                        "Retained Cloudflare publisher refusal or cooldown",
+                        "access")
                 if redirect_to:
                     url = redirect_to
                     break
                 if robots and 400 <= status < 500:
                     return ""
                 if status != 200:
-                    raise AdapterError("Cloudflare returned HTTP " + str(status),
-                                       "fetch")
+                    raise AdapterError(
+                        "Cloudflare returned HTTP " + str(status), "fetch")
                 return text
             except (urllib.error.URLError, OSError, TimeoutError) as error:
                 cause = getattr(error, "reason", error)
@@ -1730,8 +1848,9 @@ def fetch_source(url, inventory=False, robots=False):
                         "fetch") from None
                 _FAILED = True
                 invalidate_export()
-                raise AdapterError("Unassessed Cloudflare transport failure retained",
-                                   "access") from None
+                raise AdapterError(
+                    "Unassessed Cloudflare transport failure retained",
+                    "access") from None
             except BaseException:
                 if state[
                         "pending"] is not None or _JOURNAL.fatal or received and not assessed:
@@ -1750,7 +1869,8 @@ def canonical_job(url):
     match = re.fullmatch(r"/cloudflare/jobs/([1-9][0-9]*)", parsed.path)
     if (parsed.scheme != "https" or parsed.hostname != "boards.greenhouse.io" or
             not match or parsed.query != "gh_jid=" + match[1] or
-            parsed.fragment or parsed.port or parsed.username or parsed.password):
+            parsed.fragment or parsed.port or parsed.username or
+            parsed.password):
         raise AdapterError("Unreviewed Cloudflare canonical job identity")
     return match[1], url
 
@@ -1763,7 +1883,8 @@ def posting_date(value):
         if parsed.utcoffset() is None:
             raise ValueError()
     except (ValueError, TypeError) as error:
-        raise AdapterError("Cloudflare posting date has no valid timezone") from error
+        raise AdapterError(
+            "Cloudflare posting date has no valid timezone") from error
     return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
@@ -1771,9 +1892,11 @@ def metadata_values(job, name):
     matches = [v for v in job["metadata"] if v.get("name") == name]
     if (len(matches) != 1 or matches[0].get("value_type") != "multi_select" or
             not isinstance(matches[0].get("value"), list) or
-            any(not isinstance(v, str) or not v.strip() for v in matches[0]["value"]) or
+            any(not isinstance(v, str) or not v.strip()
+                for v in matches[0]["value"]) or
             len(set(matches[0]["value"])) != len(matches[0]["value"])):
-        raise AdapterError("Cloudflare publisher metadata is ambiguous: " + name)
+        raise AdapterError("Cloudflare publisher metadata is ambiguous: " +
+                           name)
     return matches[0]["value"]
 
 
@@ -1802,8 +1925,10 @@ def collect_catalog():
     try:
         document = json.loads(text)
     except (TypeError, ValueError) as error:
-        raise AdapterError("Cloudflare inventory is not complete JSON") from error
-    if not isinstance(document, dict) or not isinstance(document.get("meta"), dict):
+        raise AdapterError(
+            "Cloudflare inventory is not complete JSON") from error
+    if not isinstance(document, dict) or not isinstance(document.get("meta"),
+                                                        dict):
         raise AdapterError("Cloudflare inventory envelope changed")
     rows, total = document.get("jobs"), document["meta"].get("total")
     if (not isinstance(rows, list) or type(total) is not int or total < 0 or
@@ -1828,31 +1953,52 @@ def parse_inventory_record(job):
     if not us_locations:
         return None, "outside-explicit-united-states"
     title = job["title"].strip()
-    if re.search(r"\b(?:talent pool|talent community|register interest)\b", title, re.I):
+    if re.search(r"\b(?:talent pool|talent community|register interest)\b",
+                 title, re.I):
         return None, "potential-only-registration"
     checked = utc_now()
     record = {
-        "id": SOURCE_ID + "-" + str(job["id"]),
-        "source": SOURCE_ID,
-        "source_url": SOURCE_URL,
-        "title": title,
-        "url": job["absolute_url"],
-        "category": "internships" if re.search(r"\bintern(?:ship)?\b", title, re.I) else "jobs",
-        "summary": "Cloudflare lists this role in its Early Talent department with a United States location. Check the original listing for qualifications, application details and work-authorization requirements.",
-        "status": "open",
-        "deadline": None,
-        "published_at": posting_date(job["first_published"]),
+        "id":
+            SOURCE_ID + "-" + str(job["id"]),
+        "source":
+            SOURCE_ID,
+        "source_url":
+            SOURCE_URL,
+        "title":
+            title,
+        "url":
+            job["absolute_url"],
+        "category":
+            "internships"
+            if re.search(r"\bintern(?:ship)?\b", title, re.I) else "jobs",
+        "summary":
+            "Cloudflare lists this role in its Early Talent department with a United States location. Check the original listing for qualifications, application details and work-authorization requirements.",
+        "status":
+            "open",
+        "deadline":
+            None,
+        "published_at":
+            posting_date(job["first_published"]),
         "host_countries": ["US"],
         "eligible_countries": [],
-        "location": "; ".join(us_locations),
-        "employer": "Cloudflare",
-        "publisher_country": "US",
-        "attribution": ATTRIBUTION,
-        "created_at": checked,
-        "updated_at": checked,
-        "first_seen_at": checked,
-        "last_seen_at": checked,
-        "last_checked_at": checked,
+        "location":
+            "; ".join(us_locations),
+        "employer":
+            "Cloudflare",
+        "publisher_country":
+            "US",
+        "attribution":
+            ATTRIBUTION,
+        "created_at":
+            checked,
+        "updated_at":
+            checked,
+        "first_seen_at":
+            checked,
+        "last_seen_at":
+            checked,
+        "last_checked_at":
+            checked,
         "source_documents": [SOURCE_URL, job["absolute_url"]],
     }
     validate_records([record])
@@ -1869,10 +2015,11 @@ def validate_records(records, allow_empty=False):
                 record.get("source_url") != SOURCE_URL or
                 record.get("host_countries") != ["US"] or
                 record.get("publisher_country") != "US" or
-                record.get("employer") != "Cloudflare" or
-                not re.fullmatch(r"cloudflare-[1-9][0-9]*", record.get("id", "")) or
+                record.get("employer") != "Cloudflare" or not re.fullmatch(
+                    r"cloudflare-[1-9][0-9]*", record.get("id", "")) or
                 record["id"].lower() in seen or
-                canonical_job(record.get("url", ""))[0] != record["id"][len(SOURCE_ID) + 1:] or
+                canonical_job(record.get(
+                    "url", ""))[0] != record["id"][len(SOURCE_ID) + 1:] or
                 not isinstance(record.get("title"), str) or
                 not record["title"].strip() or
                 record.get("category") not in {"internships", "jobs"} or
@@ -1889,7 +2036,8 @@ def validate_records(records, allow_empty=False):
                     set(values)) or any(not isinstance(v, str) or
                                         not re.fullmatch(r"[A-Z]{2}", v)
                                         for v in values):
-                raise AdapterError("Invalid Cloudflare country facts", "validate")
+                raise AdapterError("Invalid Cloudflare country facts",
+                                   "validate")
         for field in ("deadline", "published_at", "created_at", "updated_at",
                       "first_seen_at", "last_seen_at", "last_checked_at"):
             value = record.get(field)
@@ -1940,9 +2088,15 @@ def admitted_snapshot(cards):
             continue
         records.append(record)
         material[record["id"]] = {
-            "record": {key: value for key, value in record.items() if key not in temporal},
-            "publisher_departments": sorted(metadata_values(item, "Career Site Department")),
-            "publisher_locations": sorted(metadata_values(item, "Job Posting Location")),
+            "record": {
+                key: value
+                for key, value in record.items()
+                if key not in temporal
+            },
+            "publisher_departments":
+                sorted(metadata_values(item, "Career Site Department")),
+            "publisher_locations":
+                sorted(metadata_values(item, "Job Posting Location")),
         }
     return records, excluded, material
 
@@ -1950,8 +2104,8 @@ def admitted_snapshot(cards):
 def collect():
     global _COLLECTION_END
     if not _PUBLISHING and "DATA_SOURCE_TOKEN" in os.environ:
-        raise AdapterError("Native Cloudflare test refuses publication credentials",
-                           "access")
+        raise AdapterError(
+            "Native Cloudflare test refuses publication credentials", "access")
     if _END is None:
         with execution():
             return collect()
@@ -2050,8 +2204,8 @@ def publish(snapshot, files, token):
     for _ in range(3):
         current = read_snapshot(token)
         if current["files"] != snapshot["files"]:
-            raise AdapterError("Newer Cloudflare source pair exists; no overwrite",
-                               "publish")
+            raise AdapterError(
+                "Newer Cloudflare source pair exists; no overwrite", "publish")
         tree = github("/git/trees", DATA_REPOSITORY, "POST", {
             "base_tree": current["tree"],
             "tree": entries
@@ -2071,8 +2225,10 @@ def publish(snapshot, files, token):
         if status == 200:
             return
         if status not in {409, 422}:
-            raise AdapterError("Cloudflare atomic publication failed", "publish")
-    raise AdapterError("Cloudflare publication conflicts exceeded bound", "publish")
+            raise AdapterError("Cloudflare atomic publication failed",
+                               "publish")
+    raise AdapterError("Cloudflare publication conflicts exceeded bound",
+                       "publish")
 
 
 def run(publishing):
@@ -2088,7 +2244,8 @@ def run(publishing):
     ) if snapshot and snapshot["files"]["metadata.json"] is not None else {}
     validate_records(old, allow_empty=True)
     if previous and previous.get("source") != SOURCE_ID:
-        raise AdapterError("Prior Cloudflare metadata identity mismatch", "publish")
+        raise AdapterError("Prior Cloudflare metadata identity mismatch",
+                           "publish")
     attempt = utc_now()
     try:
         records = remove_expired_records(collect(), utc_now())

@@ -16,8 +16,9 @@ class LiveCollectionTest(unittest.TestCase):
         adapter.validate_records(records)
         self.assertTrue(records)
         for record in records:
-            self.assertEqual(record["id"],
-                             "cloudflare-" + adapter.canonical_job(record["url"])[0])
+            self.assertEqual(
+                record["id"],
+                "cloudflare-" + adapter.canonical_job(record["url"])[0])
             self.assertEqual(record["source"], "cloudflare")
             self.assertEqual(record["eligible_countries"], [])
             self.assertTrue(record["source_documents"])
