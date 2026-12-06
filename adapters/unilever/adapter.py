@@ -53,8 +53,8 @@ MAX_STATE_BYTES = 2 * 1024 * 1024
 MAX_BODY_BYTES = 8 * 1024 * 1024
 WORKFLOW_SHA256 = '0f7b23fd987132b66a03c94193148a15400f77e789554b66267683bd78a5c71d'
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
-NATIVE_BRANCH = 'qa/unilever-native2-260-dec06'
-NATIVE_WORKFLOW = '.github/workflows/qa-unilever-native2-260-dec06.yml'
+NATIVE_BRANCH = 'qa/unilever-native3-260-dec06'
+NATIVE_WORKFLOW = '.github/workflows/qa-unilever-native3-260-dec06.yml'
 NATIVE_READY = True
 NATIVE_HANDOFF = None
 NATIVE_ANCESTORS = [{
@@ -65,23 +65,31 @@ NATIVE_ANCESTORS = [{
     'conclusion': 'failure',
     'ref': 'refs/heads/qa/unilever-native-260-dec06',
     'workflow': '.github/workflows/qa-unilever-native-260-dec06.yml'
+}, {
+    'run_id': 47590438346,
+    'workflow_id': 442532122,
+    'head_sha': 'eecd793794fc1ef6ba11d6e68b00748ac3814483',
+    'job_id': 145895307517,
+    'conclusion': 'failure',
+    'ref': 'refs/heads/qa/unilever-native2-260-dec06',
+    'workflow': '.github/workflows/qa-unilever-native2-260-dec06.yml'
 }]
 CONTROL_OWNERS = []
 NATIVE_PREDECESSOR = {
     'run_id':
-        47589206877,
+        47590438346,
     'workflow_id':
-        442523571,
+        442532122,
     'head_sha':
-        '23d48d375b4933fdb44ba9a35b1f54c49ea1344f',
+        'eecd793794fc1ef6ba11d6e68b00748ac3814483',
     'job_id':
-        145891342712,
+        145895307517,
     'artifact_id':
-        15962036956,
+        15962597606,
     'archive_sha256':
-        '6f9378e8d8f2842bef349693b5f6cf6c522a5ae1fe198a7935d70ac9100832d8',
+        'bd7f791577180383cc3a249c6fb4774c8588fd04eff440e2fd9ed80797b2a871',
     'state_sha256':
-        '3b99b74b81444470b635cc06506e7532084a9e1f2ccfa7a792cc80b2501af99e'
+        'c5134d094a1b0a0c954d603c2fcf1189f43110bdcd31a25ff4615393ddc0cbe0'
 }
 BOOTSTRAP_EVIDENCE = 'https://github.com/YouthOpps/ai-workspace/actions/runs/47588155165'
 RESEARCH_JOURNAL_SHA256 = 'd04533fa3ce7cb4ab8ddd4188513b1eefb31507ced580ea5343de07b5c144cc0'
@@ -1289,8 +1297,8 @@ def owned_native_state(handoff, branch, workflow, conclusion):
 def native_predecessor_state():
     """Restore only the exact latest failed native owner, never an older seed."""
     return owned_native_state(
-        NATIVE_PREDECESSOR, 'qa/unilever-native-260-dec06',
-        '.github/workflows/qa-unilever-native-260-dec06.yml', 'failure')
+        NATIVE_PREDECESSOR, 'qa/unilever-native2-260-dec06',
+        '.github/workflows/qa-unilever-native2-260-dec06.yml', 'failure')
 
 
 def native_handoff_state():
@@ -2135,6 +2143,54 @@ def structured_description_whitespace(raw):
     return ''.join(result)
 
 
+def current_detail_hero(root, card):
+    """Bind the visible job hero, excluding headings in the ATS description."""
+    heroes = visible_nodes(
+        root, lambda n: n.tag == 'section' and has_class(n, 'job-description')
+        and not has_class(n, 'main-jd-body') and n.attrs.get(
+            'data-selector-name') == 'jobdetails' and any(
+                isinstance(c, Node) and c.tag == 'h1' for c in n.children))
+    if (len(heroes) != 1 or heroes[0].attrs.get('data-org-id') != '34155' or
+            heroes[0].attrs.get('data-job-id') != card['id']):
+        raise AdapterError('Unilever current job hero identity differs')
+    headings = visible_nodes(heroes[0], lambda n: n.tag == 'h1')
+    if len(headings) != 1 or headings[0].text() != card['title']:
+        raise AdapterError('Unilever visible current title differs')
+
+
+SCHEMA_QUALITY_ERRORS = frozenset({
+    'Invalid Unilever structured data',
+    'Unilever detail lacks one exact JobPosting',
+    'Unilever structured employer is missing or malformed',
+    'Unilever structured employer is empty or oversized',
+    'Unilever application identifier is unassessed',
+    'Unilever qualification facts are missing',
+    'Unilever locality is malformed',
+    'Unilever country is unassessed',
+    'Unsupported Unilever posting date',
+    'Unsupported Unilever closing date',
+    'Invalid Unilever calendar date',
+})
+
+
+def assess_schema_failure(text, card, error):
+    """Allow diagnostics only for a settled, positively identified vacancy."""
+    if error.stage != 'parse' or str(error) not in SCHEMA_QUALITY_ERRORS:
+        raise error
+    if (_JOURNAL is None or _JOURNAL.fatal or _FAILED or
+            _JOURNAL.state['pending'] is not None or _JOURNAL.state['blocked']):
+        raise error
+    _JOURNAL.verify()
+    root = Document(text).root
+    current_detail_hero(root, card)
+    links = root.nodes(
+        lambda n: n.tag == 'link' and n.attrs.get('rel') == 'canonical')
+    if len(links) != 1 or canonical_job(links[0].attrs.get(
+            'href', '')) != (card['id'], card['url']):
+        raise AdapterError(
+            'Unilever schema failure has ambiguous vacancy context', 'access')
+
+
 def parse_detail(text, card):
     root = Document(text).root
     jobs = []
@@ -2160,9 +2216,7 @@ def parse_detail(text, card):
         raise AdapterError(
             "Unilever detail title differs from current inventory")
     title = " ".join(title.split())
-    headings = visible_nodes(root, lambda n: n.tag == 'h1')
-    if len(headings) != 1 or headings[0].text() != title:
-        raise AdapterError('Unilever visible current title differs')
+    current_detail_hero(root, card)
     locations = job.get("jobLocation")
     locations = locations if isinstance(locations, list) else [locations]
     if not locations:
@@ -2399,8 +2453,16 @@ def collect():
         cards, inventory, partitions = collect_catalog()
         records = []
         excluded = {}
+        schema_errors = []
         for card in cards.values():
-            record, reason = parse_detail(fetch_source(card["url"]), card)
+            # Transport, REP, protection and custody failures are never caught.
+            text = fetch_source(card['url'])
+            try:
+                record, reason = parse_detail(text, card)
+            except AdapterError as error:
+                assess_schema_failure(text, card, error)
+                schema_errors.append({'id': card['id'], 'error': str(error)})
+                continue
             if record is None:
                 excluded[reason] = excluded.get(reason, 0) + 1
             else:
@@ -2410,6 +2472,9 @@ def collect():
             raise AdapterError(
                 "Unilever complete advertised inventory changed during collection"
             )
+        if schema_errors:
+            raise AdapterError('Unilever identified vacancy schema failures: ' +
+                               json.dumps(schema_errors, sort_keys=True))
         print(json.dumps({
             "source": SOURCE_ID,
             "inventory_urls": len(partitions),
