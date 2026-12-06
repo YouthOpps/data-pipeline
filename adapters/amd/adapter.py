@@ -1747,6 +1747,11 @@ def fetch_source(url, inventory=False, robots=False):
                 received = True
                 with response:
                     status = response.status
+                    challenge = any(
+                        value.strip().casefold() == "challenge"
+                        for value in response.headers.get_all("Cf-Mitigated", []))
+                    if challenge:
+                        state["blocked"] = True
                     now = time.time()
                     state["not_before"] = max(
                         state["not_before"],
@@ -1781,8 +1786,8 @@ def fetch_source(url, inventory=False, robots=False):
                     ) or "utf-8"
                     text = body.decode(encoding)
                     unavailable_rep = robots and 400 <= status < 500 and status != 429
-                    refused = not unavailable_rep and visible_refusal(text)
-                    if robots and status == 200 and (re.search(
+                    refused = challenge or (not unavailable_rep and visible_refusal(text))
+                    if robots and status == 200 and not challenge and (re.search(
                             r"<\s*(?:!doctype|html|head|body)\b", text,
                             re.I) or not re.search(
                                 r"(?im)^\s*(?:user-agent|sitemap)\s*:", text)):
@@ -1790,7 +1795,7 @@ def fetch_source(url, inventory=False, robots=False):
                             "AMD returned ambiguous robots content", "access")
                     if refused or not robots and status in {401, 403}:
                         state["blocked"] = True
-                    if robots and status == 200:
+                    if robots and status == 200 and not challenge:
                         policy = {
                             "status": status,
                             "sha256": hashlib.sha256(text.encode()).hexdigest(),
@@ -1802,7 +1807,7 @@ def fetch_source(url, inventory=False, robots=False):
                         # Persist all newly observed restrictions while pending.
                         robots_decision(SOURCE_URL)
                         _ROBOTS[HOST] = True
-                    elif robots and 400 <= status < 500 and status != 429:
+                    elif robots and 400 <= status < 500 and status != 429 and not challenge:
                         policy = {
                             "status": status,
                             "sha256": hashlib.sha256(body).hexdigest(),
@@ -1811,7 +1816,7 @@ def fetch_source(url, inventory=False, robots=False):
                         if policy not in state["policies"].setdefault(HOST, []):
                             state["policies"][HOST].append(policy)
                         _ROBOTS[HOST] = True
-                    if status in {301, 302, 303, 307, 308}:
+                    if not challenge and status in {301, 302, 303, 307, 308}:
                         redirect_to = urllib.parse.urljoin(
                             url, response.headers.get("Location", ""))
                         publisher_url(redirect_to, robots)

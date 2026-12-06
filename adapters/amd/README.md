@@ -27,3 +27,5 @@ Daily schedule: 06:53 UTC, one serialized source workflow. Startup and restorati
 Production command: `python -B adapters/amd/adapter.py --publish`.
 
 After a successful validated refresh, publication replaces only `datas/amd/data.json` and its metadata atomically. Previous expired records disappear with the complete replacement; supported deadlines are filtered, while missing deadlines are not inferred expired from age or absence. An empty retrieval is a failure; a valid nonempty raw set filtered to empty can publish success. Failed retrieval/validation preserves last-good data and success time, and reports failure metadata when an earlier snapshot exists. Before first success, failure creates no published source folder.
+
+An explicit `Cf-Mitigated: challenge` response header places this source on hold before the adapter reads the body, including on a robots response. A simultaneous HTTP 429 also retains the source’s cooldown. An ordinary robots 403 still follows the existing unavailable-robots policy.
