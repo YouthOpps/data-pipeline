@@ -2082,7 +2082,7 @@ def validate_records(records, allow_empty=False):
 
 
 def remove_expired_records(records, checked):
-    validate_records(records)
+    validate_records(records, allow_empty=_PUBLISHING)
     now = datetime.fromisoformat(checked.replace("Z", "+00:00"))
     if now.utcoffset() is None:
         raise AdapterError("Expiry clock requires timezone", "validate")
@@ -2135,6 +2135,10 @@ def collect():
         records, excluded, material = admitted_snapshot(cards)
         closing, closing_totals = collect_catalog()
         _, closing_excluded, closing_material = admitted_snapshot(closing)
+        if _PUBLISHING and not records and (
+                not cards or cards != closing or totals != closing_totals):
+            raise AdapterError(
+                "An empty US result requires a stable, nonempty source inventory")
         if material != closing_material:
             raise AdapterError(
                 "Cloudflare admitted US inventory or eligibility changed during collection"
@@ -2150,7 +2154,7 @@ def collect():
             "global_ids_removed": len(set(cards) - set(closing)),
         }),
               file=sys.stderr)
-        validate_records(records)
+        validate_records(records, allow_empty=_PUBLISHING)
         return records
     finally:
         _COLLECTION_END = None

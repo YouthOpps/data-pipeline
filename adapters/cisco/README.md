@@ -120,3 +120,7 @@ A genuinely nonempty raw collection whose records all expired may produce a
 validated empty replacement. Any failure preserves last-good data and success
 timestamps; it is not an expiry-only publication. No direct data-source edits
 are part of this adapter.
+
+An explicit `Cf-Mitigated: challenge` response header places this source on hold before the adapter reads the body, including on a robots response. A simultaneous HTTP 429 also retains the source’s cooldown. An ordinary robots 403 still follows the existing unavailable-robots policy.
+
+Production clears stale records when the complete job inventory stays nonempty and stable across the opening and closing reads, and every candidate falls outside the US early-career scope. Missing, malformed or changing inventory preserves the last successful data. The original nonpublishing qualification test still requires an eligible opportunity.
