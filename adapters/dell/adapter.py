@@ -1718,6 +1718,11 @@ def fetch_source(url, inventory=False, robots=False):
                 received = True
                 with response:
                     status = response.status
+                    challenge = any(value.strip().lower() == "challenge"
+                                    for value in response.headers.get_all(
+                                        "Cf-Mitigated", []))
+                    if challenge:
+                        state["blocked"] = True
                     now = time.time()
                     state["not_before"] = max(
                         state["not_before"],
@@ -1752,7 +1757,8 @@ def fetch_source(url, inventory=False, robots=False):
                     ) or "utf-8"
                     text = body.decode(encoding)
                     unavailable_rep = robots and 400 <= status < 500 and status != 429
-                    refused = not unavailable_rep and visible_refusal(text)
+                    refused = challenge or not unavailable_rep and visible_refusal(
+                        text)
                     if robots and status == 200 and (re.search(
                             r"<\s*(?:!doctype|html|head|body)\b", text,
                             re.I) or not re.search(
@@ -1771,9 +1777,10 @@ def fetch_source(url, inventory=False, robots=False):
                         if policy not in policies:
                             policies.append(policy)
                         # Persist all newly observed restrictions while pending.
-                        robots_decision(SOURCE_URL)
+                        for keyword in KEYWORDS:
+                            robots_decision(inventory_url(keyword, 1))
                         _ROBOTS[HOST] = True
-                    elif robots and 400 <= status < 500 and status != 429:
+                    elif robots and 400 <= status < 500 and status != 429 and not challenge:
                         policy = {
                             "status": status,
                             "sha256": hashlib.sha256(body).hexdigest(),
@@ -1886,7 +1893,7 @@ def posting_date(value, closing=False):
             datetime.strptime(value, '%Y-%m-%d')
         except ValueError as error:
             raise AdapterError('Invalid Dell date') from error
-        return value + 'T23:59:59Z' if closing else value
+        return None if closing else value
     try:
         stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
         if stamp.utcoffset() is None:
@@ -1994,6 +2001,9 @@ def title_category(title):
             r'talent (?:community|pool|network)|future opportunities|expression of interest',
             title, re.I):
         return None
+    if re.search(r'\b(?:manager|director|head|recruiter|coordinator)\b', title,
+                 re.I):
+        return None
     if INTERNSHIP_TITLE.search(title):
         return 'internships'
     if GRADUATE_TITLE.search(title) and not SENIOR_TITLE.search(title):
@@ -2042,6 +2052,11 @@ def parse_inventory_record(item):
         'last_checked_at': checked,
         'source_documents': [SOURCE_URL, SOURCE_URL + '/job/' + job['req_id']],
     }
+    if isinstance(job['PostingEndDate'], str) and re.fullmatch(
+            r'[0-9]{4}-[0-9]{2}-[0-9]{2}', job['PostingEndDate']):
+        record['summary'] += (' Publisher closing date: ' +
+                              job['PostingEndDate'] +
+                              '; exact time and timezone are unspecified.')
     validate_records([record])
     return record, 'included-us-explicit-early-career-vacancy'
 
