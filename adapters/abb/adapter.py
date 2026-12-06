@@ -1175,7 +1175,8 @@ def native_handoff_state():
     """Restore only the independently accepted genuine native successor."""
     handoff = NATIVE_HANDOFF
     if not isinstance(handoff, dict) or set(handoff) != {
-            "run_id", "workflow_id", "head_sha", "artifact_id", "state_sha256"
+            "run_id", "workflow_id", "head_sha", "job_id", "artifact_id",
+            "archive_sha256", "state_sha256"
     }:
         raise AdapterError(
             "ABB native successor is not yet accepted for production", "access")
@@ -1212,6 +1213,7 @@ def native_handoff_state():
         raise AdapterError("Incomplete ABB native successor job", "access")
     if any(
             jobs["jobs"][0].get(key) != value for key, value in {
+                "id": handoff["job_id"],
                 "run_id": handoff["run_id"],
                 "head_sha": handoff["head_sha"],
                 "head_branch": NATIVE_BRANCH,
@@ -1235,6 +1237,9 @@ def native_handoff_state():
     ]
     if len(selected) != 1:
         raise AdapterError("Accepted ABB native state artifact missing",
+                           "access")
+    if selected[0].get("digest") != "sha256:" + handoff["archive_sha256"]:
+        raise AdapterError("Accepted ABB native archive digest changed",
                            "access")
     state = download_state(
         {"identity": (handoff["run_id"], 1, handoff["head_sha"])}, selected[0],
@@ -2095,8 +2100,9 @@ def collect_catalog():
             jobs[native_id] = address
         cards.update(selected)
         inventory.update(urls)
-    if not jobs or not cards:
-        raise AdapterError("Complete ABB inventory has no Discovery candidates")
+    if not jobs:
+        raise AdapterError(
+            "Complete ABB inventory has no identifiable requisitions")
     return cards, inventory, partitions
 
 
@@ -2336,7 +2342,7 @@ def validate_records(records, allow_empty=False):
 
 
 def remove_expired_records(records, checked):
-    validate_records(records)
+    validate_records(records, allow_empty=True)
     now = datetime.fromisoformat(checked.replace("Z", "+00:00"))
     if now.utcoffset() is None:
         raise AdapterError("Expiry clock requires timezone", "validate")
@@ -2383,7 +2389,7 @@ def collect():
             "excluded": excluded
         }),
               file=sys.stderr)
-        validate_records(records)
+        validate_records(records, allow_empty=True)
         return records
     finally:
         _COLLECTION_END = None
@@ -2415,7 +2421,7 @@ def metadata(attempt, previous, records, error=None):
             len(records),
         "message":
             "Collection failed; last-good data preserved" if error else
-            f"Validated complete US early-career inventory retains {len(records)} opportunities",
+            f"Validated complete ABB US Discovery inventory retains {len(records)} opportunities",
         "error":
             safe_error(error) if error else None,
         **({
