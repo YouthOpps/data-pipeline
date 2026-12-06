@@ -2353,7 +2353,8 @@ def collect():
             )
         print(json.dumps({
             "source": SOURCE_ID,
-            "inventory_urls": len(inventory),
+            "inventory_urls": len(partitions),
+            "inventory_records": len(inventory),
             "partitions": len(partitions),
             "candidate_details": len(cards),
             "included_us_vacancies": len(records),
