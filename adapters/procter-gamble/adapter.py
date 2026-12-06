@@ -59,7 +59,13 @@ WORKFLOW_SHA256 = "2f789cc8e0ea176be5a2692282c934d56ae4662ed58eaa2873af0fc387e20
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
 NATIVE_BRANCH = "qa/pg-native2-565-dec05"
 NATIVE_WORKFLOW = ".github/workflows/qa-pg-native2-565-dec05.yml"
-NATIVE_HANDOFF = None
+NATIVE_HANDOFF = {'run_id': 47585751478,
+ 'workflow_id': 442500771,
+ 'head_sha': '3e1d832f5848d3ca180678f8038210d3c9c29d1f',
+ 'job_id': 145880238510,
+ 'artifact_id': 15960348930,
+ 'archive_sha256': '38daef3a24e8fcf8e3c09e17a15286de15fe29ef79cdd90f476e978e62c78c30',
+ 'state_sha256': 'f4ce8404c2101de1f4fdd6d3c9a3850ec5347b483a39c605dfedb72d1793deb5'}
 NATIVE_PREDECESSOR = {
     "run_id": 47583174695,
     "workflow_id": 442483836,
