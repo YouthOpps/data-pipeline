@@ -2001,7 +2001,7 @@ def canonical_job(url):
 def collect_catalog():
     xml = fetch_source(SOURCE_URL, inventory=True)
     cards, urls, jobs = sitemap_inventory(xml)
-    if not cards:
+    if not _PUBLISHING and not cards:
         raise AdapterError("Complete P&G US job inventory has no explicit student or early-career candidates")
     return cards, urls, [SOURCE_URL]
 
@@ -2147,7 +2147,7 @@ def validate_records(records, allow_empty=False):
 
 
 def remove_expired_records(records, checked):
-    validate_records(records)
+    validate_records(records, allow_empty=_PUBLISHING)
     now = datetime.fromisoformat(checked.replace("Z", "+00:00"))
     if now.utcoffset() is None:
         raise AdapterError("Expiry clock requires timezone", "validate")
@@ -2179,11 +2179,11 @@ def collect():
             else:
                 records.append(record)
         closing = collect_catalog()
-        if cards != closing[0]:
+        if cards != closing[0] or (not cards and partitions != closing[2]):
             raise AdapterError("P&G complete youth candidate inventory changed during collection")
         print(json.dumps({"source": SOURCE_ID, "inventory_urls": len(inventory), "candidate_details": len(cards), "included": len(records),
                           "excluded": excluded}), file=sys.stderr)
-        validate_records(records)
+        validate_records(records, allow_empty=_PUBLISHING)
         return records
     finally:
         _COLLECTION_END = None
