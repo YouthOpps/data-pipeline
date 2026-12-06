@@ -2335,7 +2335,7 @@ def validate_records(records, allow_empty=False):
 
 
 def remove_expired_records(records, checked):
-    validate_records(records)
+    validate_records(records, allow_empty=_PUBLISHING)
     now = datetime.fromisoformat(checked.replace("Z", "+00:00"))
     if now.utcoffset() is None:
         raise AdapterError("Expiry clock requires timezone", "validate")
@@ -2379,7 +2379,7 @@ def collect():
             "excluded": excluded
         }),
               file=sys.stderr)
-        validate_records(records)
+        validate_records(records, allow_empty=_PUBLISHING)
         return records
     finally:
         _COLLECTION_END = None
