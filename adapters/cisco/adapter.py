@@ -1820,7 +1820,8 @@ def sitemap_job_frontier(inventory):
         if urllib.parse.urlsplit(url).path.startswith("/global/en/job/"):
             identifier, canonical = canonical_job(url)
             if identifier in jobs:
-                raise AdapterError("Cisco sitemap has conflicting requisition URLs")
+                raise AdapterError(
+                    "Cisco sitemap has conflicting requisition URLs")
             jobs[identifier] = canonical
     return jobs
 
@@ -1858,9 +1859,11 @@ def collect_catalog():
             candidates[identifier] = {"id": identifier, "url": canonical}
     if not candidates:
         if not _PUBLISHING:
-            raise AdapterError("Cisco advertised inventory contains no youth candidates")
+            raise AdapterError(
+                "Cisco advertised inventory contains no youth candidates")
         if not sitemap_job_frontier(all_urls):
-            raise AdapterError("Cisco sitemap has no identifiable requisitions")
+            raise AdapterError(
+                "Cisco sitemap has no identifiable requisitions")
     return candidates, tuple(sorted(all_urls)), tuple(partitions)
 
 
@@ -2103,8 +2106,10 @@ def collect():
         if _PUBLISHING and not records:
             opening_jobs = sitemap_job_frontier(inventory)
             closing_jobs = sitemap_job_frontier(closing[1])
-            if not opening_jobs or opening_jobs != closing_jobs or partitions != closing[2]:
-                raise AdapterError("An empty US result requires stable Cisco job sitemaps")
+            if (not opening_jobs or opening_jobs != closing_jobs or
+                    partitions != closing[2]):
+                raise AdapterError(
+                    "An empty US result requires stable Cisco job sitemaps")
         if cards != closing[0]:
             raise AdapterError(
                 "Cisco complete youth candidate inventory changed during collection"
