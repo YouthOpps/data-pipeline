@@ -1892,6 +1892,7 @@ def metadata_values(job, name):
     matches = [v for v in job["metadata"] if v.get("name") == name]
     if (len(matches) != 1 or matches[0].get("value_type") != "multi_select" or
             not isinstance(matches[0].get("value"), list) or
+            not matches[0]["value"] or
             any(not isinstance(v, str) or not v.strip()
                 for v in matches[0]["value"]) or
             len(set(matches[0]["value"])) != len(matches[0]["value"])):
