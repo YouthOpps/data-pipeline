@@ -2052,6 +2052,8 @@ def collect_catalog():
     job_partition = job_sitemap(index)
     body = fetch_source(job_partition, inventory=True)
     candidates = youth_candidates(body)
+    if not _PUBLISHING and not candidates:
+        raise AdapterError("The complete Qualcomm frontier has no youth candidates")
     inventory = {node.text.strip() for node in ET.fromstring(body).findall("./{*}url/{*}loc")}
     return {key: {"id": key, "url": url} for key, url in candidates.items()}, inventory, [job_partition]
 
@@ -2151,7 +2153,7 @@ def validate_records(records, allow_empty=False):
 
 
 def remove_expired_records(records, checked):
-    validate_records(records, allow_empty=True)
+    validate_records(records, allow_empty=_PUBLISHING)
     now = datetime.fromisoformat(checked.replace("Z", "+00:00"))
     if now.utcoffset() is None:
         raise AdapterError("Expiry clock requires timezone", "validate")
@@ -2183,11 +2185,11 @@ def collect():
             else:
                 records.append(record)
         closing = collect_catalog()
-        if cards != closing[0] or partitions != closing[2]:
+        if cards != closing[0] or (not cards and partitions != closing[2]):
             raise AdapterError("Qualcomm complete youth candidate inventory changed during collection")
         print(json.dumps({"source": SOURCE_ID, "inventory_urls": len(inventory), "candidate_details": len(cards), "included": len(records),
                           "excluded": excluded}), file=sys.stderr)
-        validate_records(records, allow_empty=True)
+        validate_records(records, allow_empty=_PUBLISHING)
         return records
     finally:
         _COLLECTION_END = None
@@ -2322,7 +2324,7 @@ def run(publishing):
             if same:
                 record["updated_at"] = before["updated_at"]
         records.sort(key=lambda r: r["id"])
-        validate_records(records, allow_empty=True)
+        validate_records(records, allow_empty=_PUBLISHING)
         outcome = metadata(attempt, previous, records)
     except Exception as error:
         outcome = metadata(attempt, previous, old, error)
