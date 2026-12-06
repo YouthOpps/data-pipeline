@@ -53,13 +53,36 @@ MAX_STATE_BYTES = 2 * 1024 * 1024
 MAX_BODY_BYTES = 8 * 1024 * 1024
 WORKFLOW_SHA256 = '0f7b23fd987132b66a03c94193148a15400f77e789554b66267683bd78a5c71d'
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
-NATIVE_BRANCH = 'qa/unilever-native-260-dec06'
-NATIVE_WORKFLOW = '.github/workflows/qa-unilever-native-260-dec06.yml'
+NATIVE_BRANCH = 'qa/unilever-native2-260-dec06'
+NATIVE_WORKFLOW = '.github/workflows/qa-unilever-native2-260-dec06.yml'
 NATIVE_READY = True
 NATIVE_HANDOFF = None
-NATIVE_ANCESTORS = []
+NATIVE_ANCESTORS = [{
+    'run_id': 47589206877,
+    'workflow_id': 442523571,
+    'head_sha': '23d48d375b4933fdb44ba9a35b1f54c49ea1344f',
+    'job_id': 145891342712,
+    'conclusion': 'failure',
+    'ref': 'refs/heads/qa/unilever-native-260-dec06',
+    'workflow': '.github/workflows/qa-unilever-native-260-dec06.yml'
+}]
 CONTROL_OWNERS = []
-NATIVE_PREDECESSOR = None
+NATIVE_PREDECESSOR = {
+    'run_id':
+        47589206877,
+    'workflow_id':
+        442523571,
+    'head_sha':
+        '23d48d375b4933fdb44ba9a35b1f54c49ea1344f',
+    'job_id':
+        145891342712,
+    'artifact_id':
+        15962036956,
+    'archive_sha256':
+        '6f9378e8d8f2842bef349693b5f6cf6c522a5ae1fe198a7935d70ac9100832d8',
+    'state_sha256':
+        '3b99b74b81444470b635cc06506e7532084a9e1f2ccfa7a792cc80b2501af99e'
+}
 BOOTSTRAP_EVIDENCE = 'https://github.com/YouthOpps/ai-workspace/actions/runs/47588155165'
 RESEARCH_JOURNAL_SHA256 = 'd04533fa3ce7cb4ab8ddd4188513b1eefb31507ced580ea5343de07b5c144cc0'
 RESEARCH_OWNERS = [{
@@ -1120,7 +1143,9 @@ def native_history():
         f"Approved Unilever native run head {head}",
         "Approved Unilever native adapter SHA256 " +
         hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "Approved Unilever native research state " + RESEARCH_JOURNAL_SHA256
+        "Approved Unilever native research state " + RESEARCH_JOURNAL_SHA256,
+        "Approved Unilever native predecessor state " +
+        NATIVE_PREDECESSOR["state_sha256"]
     }
     grants = []
     for page in range(1, 21):
@@ -1175,6 +1200,7 @@ def native_history():
                                "access")
     verify_research_owners()
     verify_research_seed()
+    native_predecessor_state()
     return workflow_id, [], (run_id, 1, head)
 
 
@@ -1258,6 +1284,13 @@ def owned_native_state(handoff, branch, workflow, conclusion):
         raise AdapterError("Unilever native successor state digest differs",
                            "access")
     return state
+
+
+def native_predecessor_state():
+    """Restore only the exact latest failed native owner, never an older seed."""
+    return owned_native_state(
+        NATIVE_PREDECESSOR, 'qa/unilever-native-260-dec06',
+        '.github/workflows/qa-unilever-native-260-dec06.yml', 'failure')
 
 
 def native_handoff_state():
@@ -1468,8 +1501,7 @@ def restored_state():
             incoming = native_handoff_state()
         else:
             verify_research_owners()
-            verify_research_seed()
-            incoming = copy.deepcopy(BOOTSTRAP_STATE)
+            incoming = native_predecessor_state()
     incoming = copy.deepcopy(incoming)
     if boundary:
         incoming["not_before"] = max(
@@ -2076,6 +2108,33 @@ def timestamp(value, field):
     return stamp.isoformat().replace("+00:00", "Z")
 
 
+def structured_description_whitespace(raw):
+    """Escape raw JSON whitespace only inside description strings.
+
+    This preserves the publisher's decoded whitespace. Other malformed JSON,
+    controls in identity fields, and non-whitespace controls still fail strict JSON.
+    """
+    result, inside, escaped, start = [], False, False, 0
+    for index, character in enumerate(raw):
+        if inside:
+            if escaped:
+                escaped = False
+            elif character == "\\":
+                escaped = True
+            elif character == '"':
+                inside = False
+            elif character in "\t\r\n":
+                if not re.search(r'"description"\s*:\s*$', raw[:start]):
+                    raise AdapterError(
+                        'Unilever raw whitespace outside description')
+                result.append(json.dumps(character)[1:-1])
+                continue
+        elif character == '"':
+            inside, start = True, index
+        result.append(character)
+    return ''.join(result)
+
+
 def parse_detail(text, card):
     root = Document(text).root
     jobs = []
@@ -2083,7 +2142,7 @@ def parse_detail(text, card):
                            == "application/ld+json"):
         raw = "".join(c for c in node.children if isinstance(c, str))
         try:
-            item = json.loads(raw)
+            item = json.loads(structured_description_whitespace(raw))
         except (ValueError, TypeError) as error:
             raise AdapterError("Invalid Unilever structured data") from error
         for candidate in item if isinstance(item, list) else [item]:
