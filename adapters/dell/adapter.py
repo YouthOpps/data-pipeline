@@ -1893,7 +1893,9 @@ def posting_date(value, closing=False):
             datetime.strptime(value, '%Y-%m-%d')
         except ValueError as error:
             raise AdapterError('Invalid Dell date') from error
-        return None if closing else value
+        if closing:
+            raise AdapterError('Dell date-only closing timezone is unassessed')
+        return value
     try:
         stamp = datetime.fromisoformat(value.replace('Z', '+00:00'))
         if stamp.utcoffset() is None:
@@ -2058,11 +2060,6 @@ def parse_inventory_record(item):
         'last_checked_at': checked,
         'source_documents': [SOURCE_URL, SOURCE_URL + '/job/' + job['req_id']],
     }
-    if isinstance(job['PostingEndDate'], str) and re.fullmatch(
-            r'[0-9]{4}-[0-9]{2}-[0-9]{2}', job['PostingEndDate']):
-        record['summary'] += (' Publisher closing date: ' +
-                              job['PostingEndDate'] +
-                              '; exact time and timezone are unspecified.')
     validate_records([record])
     return record, 'included-us-explicit-early-career-vacancy'
 
