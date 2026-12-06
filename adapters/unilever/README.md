@@ -1,0 +1,11 @@
+# Unilever US student and early-career vacancies
+
+This standalone adapter traverses the official United States country listing, follows each next-page link actually returned by the publisher, and inspects every current detail before selecting explicit student, internship, apprenticeship or graduate programme vacancies. It does not claim coverage of all global Unilever programmes. Senior roles, recruitment administration and standing talent pools are excluded.
+
+The opening and closing complete inventories must agree on every native ID, canonical URL and title. Counts and pagination must reconcile; missing pages, ambiguous identity, changed inventories and transport failures fail collection. A completely reconciled catalogue with no qualifying youth opportunities is a valid empty result. It is not replaced with invented opportunities. The search pages themselves are not indexed or republished; records contain original summaries and links to the official vacancy.
+
+Country, employer, dates, current application action and eligibility are validated from the actual detail. Employer names are preserved. US work authorization is not interpreted as citizenship, and visa sponsorship is never inferred. Application routes are checked as advertised facts but never fetched.
+
+`test_adapter.py` is the sole complete live nonpublishing test. Live execution is restricted to GitHub Actions. Native readiness and the exact latest research archive must be accepted before the first native run; production additionally requires the accepted real native handoff. The source-owned pacing journal preserves existing research history, conservative observations, MAX delays, pending transactions and access holds. Missing, stale, malformed or differently owned state fails closed. Requests remain serial and paced, with fresh robots assessment, no content redirects, no access-protection retries and full response closure.
+
+The daily workflow publishes only `datas/unilever/data.json` and its metadata atomically. Collection failures retain the previous data and truthfully report failure. Successful empty collections publish an empty list. Actual research, native, production and index evidence is tracked in [issue 260](https://github.com/YouthOpps/data-pipeline/issues/260); none of those stages is implied by this implementation draft.
