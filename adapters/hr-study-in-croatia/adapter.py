@@ -3062,7 +3062,7 @@ def news_document(body):
     return root
 
 
-def news_inventory(body, key):
+def news_inventory(body, key, *, static_only=False):
     """Return a verified archive page with each current card classified."""
     root = news_document(body)
     url = INPUTS[key]["url"]
@@ -3121,6 +3121,8 @@ def news_inventory(body, key):
             if not NEWS_EDITORIAL.search(headline):
                 if not NEWS_INSTITUTIONAL_MEETING.fullmatch(headline):
                     raise AdapterError("Unreviewed news article: " + route, "parse")
+                if static_only:
+                    raise AdapterError("Meeting review deferred after changed input", "parse")
                 verify_institutional_meeting(route, headline)
         rows.append((route, date))
     if not rows:
@@ -3181,7 +3183,37 @@ def validate_news_inventory(pages):
         raise AdapterError("News archive duplication or chronology differs", "parse")
 
 
-def read_input(key):
+POLICY_PAGES = ("cookies", "disclaimer", "privacy")
+
+
+class ChangedArticle(AdapterError):
+    """Only an already assessed, non-policy article has changed."""
+
+
+def report_article_change(body, key, digest):
+    """Emit structural facts only. Never accept a digest observed in this run."""
+    root = news_document(body)
+    main = one(nodes(root, "main"), "changed article main")
+    text = main.text()
+    print("Changed Croatia article:", json.dumps({
+        "key": key,
+        "digest": digest,
+        "article_length": len(text),
+        "years": sorted(set(re.findall(r"\b20[0-9]{2}\b", text)))[:12],
+        "call_signal": bool(NEWS_CALL_SIGNAL.search(text)),
+        "main_links": len(nodes(main, "a")),
+        "link_roles": sorted({
+            role for link in nodes(root, "link")
+            if re.fullmatch(r"[a-z -]{1,48}", role := link.attrs.get("rel", ""))
+        })[:16],
+        "canonical_match": [
+            node.attrs.get("href") for node in nodes(root, "link")
+            if node.attrs.get("rel") == "canonical"
+        ] == [INPUTS[key]["url"]],
+    }), file=sys.stderr)
+
+
+def read_input(key, *, static_only=False):
     info = INPUTS[key]
     try:
         status, headers, body = (
@@ -3198,7 +3230,7 @@ def read_input(key):
     if key == "home":
         return home_frontier(body)
     if key in NEWS_INVENTORY:
-        return news_inventory(body, key)
+        return news_inventory(body, key, static_only=static_only)
     if info["format"] == "html":
         digest = html_fingerprint(body, key)
     else:
@@ -3208,6 +3240,10 @@ def read_input(key):
     if key == "about" and digest == (info["url"], "institutional-identity"):
         return digest
     if digest != info["sha256"]:
+        if info["format"] == "html":
+            report_article_change(body, key, digest)
+            if key not in POLICY_PAGES and key != "about":
+                raise ChangedArticle("Changed Croatia article: " + key, "parse")
         raise AdapterError(
             "Reviewed source facts/frontier changed: " + key, "parse"
         )
@@ -3215,8 +3251,20 @@ def read_input(key):
 
 
 def read_pages():
-    """Exhaust the twenty reviewed own inputs once in their declared order."""
-    return {key: read_input(key) for key in INPUTS}
+    """Check policy first and reconcile the existing routes at most once."""
+    required = ("about", *POLICY_PAGES, "home")
+    pages = {key: read_input(key) for key in required}
+    changed = []
+    for key in INPUTS:
+        if key in required:
+            continue
+        try:
+            pages[key] = read_input(key, static_only=bool(changed))
+        except ChangedArticle:
+            changed.append(key)
+    if changed:
+        raise AdapterError("Changed Croatia articles: " + ", ".join(changed), "parse")
+    return pages
 
 
 def parse_inventory(pages):
