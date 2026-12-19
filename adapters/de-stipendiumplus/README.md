@@ -60,6 +60,15 @@ common amounts or a central application do not erase this real framework.
 
 ## Access and bounded source completeness
 
+[Run 50501671073](https://github.com/YouthOpps/data-pipeline/actions/runs/50501671073)
+failed while checking completed GitHub jobs. Its three-second collection
+step ended before the required 60-second pre-request delay. No publisher
+start or artifact was recorded. Recovery checks the exact job and steps,
+immutable workflow and source blobs, empty artifact inventory and adjacent
+[producer 50500745556](https://github.com/YouthOpps/data-pipeline/actions/runs/50500745556).
+Only the latter's pinned artifact can enter ordinary authenticated restore
+and MAX merging. An unrelated gap, changed attempt or missing receipt fails.
+
 [Run 50433242485](https://github.com/YouthOpps/data-pipeline/actions/runs/50433242485)
 flagged the schools outreach page. An equivalent article can now match the
 same reviewed fingerprint after Unicode composition and removal of spaces
