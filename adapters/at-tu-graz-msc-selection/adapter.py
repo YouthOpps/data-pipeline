@@ -213,6 +213,13 @@ def extract_facts(document):
                 if tag == "cohort" and canonical_text(text).casefold().startswith("academic year")]
     items = [canonical_text(text) for tag, text in calendars[0] if tag == "item"]
     registration = [text for text in items if text.casefold().startswith("registration and upload of documents:")]
+    section = None
+    for tag, fragments in calendars[0]:
+        label = canonical_text(fragments)
+        if tag in {"heading", "cohort"}:
+            section = label if tag == "cohort" else None
+        elif tag == "item" and label in registration and section not in headings:
+            raise AdmissionError("Registration does not belong to the academic year heading")
     year = ACADEMIC_YEAR.fullmatch(headings[0]) if len(headings) == 1 else None
     window = WINDOW.fullmatch(registration[0]) if len(registration) == 1 else None
     if year is None or window is None or year[2] not in {
