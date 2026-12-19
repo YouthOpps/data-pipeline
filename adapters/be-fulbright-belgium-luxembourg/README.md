@@ -358,3 +358,29 @@ undated closure are represented without inventing a timezone or deadline.
 The final source handback retains this accepted native terminal state and all
 previous diagnostic constraints. The first observer failure remains separate
 from this passing collection; no state was reset between attempts.
+
+## December 19 pre-collection interruption
+
+[Attempt 50501658747/1](https://github.com/YouthOpps/data-pipeline/actions/runs/50501658747/job/155826151458)
+at `4eebe423db6b4cf51b6d00919eb150666799d261` ran for 19 seconds and returned
+`Workflow pacing state unavailable`. That message originated exclusively in
+`workflow_api` during history or archive inventory reads in
+`restore_publisher_state`, before snapshot access and collection. No publisher
+request was possible on this path. The original error did not expose a status.
+The original checkout has these SHA-256 evidence digests:
+
+- Adapter `3bf9300d825d5dfcfa4b3b041b1b82ae4ee7940adbc7552aaac781b2218c536c`
+- Workflow `434fc7aff003c03dff39bdbfd024a142e4e3d90cbde346fdfae247d6d2ec3145`
+- GitHub connector job log (UTF-8 including BOM, one final LF) `dccb5e17feb605ccf982d18caa83ec4b1868a1db8188748c04a80733def84d86`
+
+Only this exact newest interruption with zero artifacts can use the immediately
+preceding [attempt 50500553365/1](https://github.com/YouthOpps/data-pipeline/actions/runs/50500553365/job/155822727828).
+The adapter verifies both exact jobs and binds the previous archive ID
+17315345705 and digest. Its original owner, history, limits and holds remain
+intact. A new 60-second quiet floor is applied. Any further missing state
+remains a failure. Only this recovery checks the additional job metadata.
+
+GitHub metadata reads report sanitized HTTP status and explicit quota exhaustion.
+One bounded retry handles connection resets, timeouts, transient server responses
+or a documented primary quota reset within 90 seconds. Explicit Retry-After
+responses stop the current attempt. Publisher requests are unchanged.
