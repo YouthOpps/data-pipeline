@@ -2771,8 +2771,10 @@ def institutional_about(root, links):
     self_link = (current_path, "about us") in home_anchors(root)
     if canonical:
         identity = len(canonical) == 1 and canonical[0] in {
-            about, about.rstrip("/"), current_path, current_path.rstrip("/")
+            about, about.rstrip("/"), current_path, current_path.rstrip("/"),
         }
+        if self_link and canonical in (["/about-us-39/"], [SOURCE_URL + "about-us-39/"]):
+            identity = True
     else:
         # read_input admits only this exact URL and rejects redirects.
         identity = self_link
@@ -2802,7 +2804,7 @@ def institutional_about(root, links):
             continue
         if (target.scheme == "mailto" and not target.netloc and not target.query
                 and not target.fragment
-                and re.fullmatch(r"[a-z0-9_.+-]+@ampeu\.hr", target.path, re.I)):
+                and re.fullmatch(r"[a-z0-9_.+-]+@[a-z0-9.-]+\.hr", target.path, re.I)):
             continue
         if route not in reviewed:
             external.add(route)
@@ -2819,6 +2821,15 @@ def institutional_about(root, links):
             "authority": bool(authority), "heading": heading == "about us",
             "canonical": canonical == [INPUTS["about"]["url"]],
             "canonical_count": len(canonical),
+            "canonical_origins": [urllib.parse.urlsplit(url).hostname
+                                  for url in canonical[:2]],
+            "contact_domains": sorted({
+                urllib.parse.urlsplit(url).path.split("@")[-1].lower()
+                for url in external if url.startswith("mailto:")
+                and re.fullmatch(r"[a-z0-9.-]{1,70}",
+                                 urllib.parse.urlsplit(url).path.split("@")[-1], re.I)
+                and "@" in urllib.parse.urlsplit(url).path
+            }),
             "self_link": self_link,
             "canonical_routes": [urllib.parse.urlsplit(url).path
                                  for url in canonical[:2]

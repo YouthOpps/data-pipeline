@@ -31,6 +31,12 @@ Conflicting canonicals still fail. HTTPS origin hints, agency homepage links
 and agency email references are never followed. The funding and access
 checks remain mandatory.
 
+[Run 50504359228](https://github.com/YouthOpps/data-pipeline/actions/runs/50504359228)
+identified the shorter canonical path `/about-us-39/` and the existing
+full About navigation link on the same agency article. Recognize the short
+path only on the official portal. A plain Croatian mail link is inert and
+must carry no query or fragment. No link is followed to verify either fact.
+
 Twenty fixed public HTML inputs, plus complete bodies of newly discovered institutional meeting recaps, cover the funding/exchange/learning pages, five terminal news pages with their complete distinct card inventory, six material news leaves, source identity and legal/FAQ pages. Twelve distinct identities comprise five calls and seven programme overviews:
 
 - Incoming Erasmus+, CEEPUS and bilateral scholarship frameworks, with their stated institutional/country conditions and unknown current closing/amounts.
