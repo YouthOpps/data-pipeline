@@ -19,12 +19,12 @@ no imported modules are retrieved and no new service route is admitted.
 The reviewed configuration, taxonomy and terms remain mandatory before
 catalogue access. Off-site scripts, conflicting attributes,
 non-root bases, query strings and unreviewed route changes stop collection.
-The adapter reads the script as text only. Its literal `iwConfig`
+The adapter reads the script as text only. The legacy client's literal `iwConfig`
 names `https://bourses-api.campusfrance.org/`; `programWS.getPrograms` retrieves
-`sgetgrants/en` anonymously. The public client's share function constructs
+`sgetgrants/en` anonymously. The legacy share function constructs
 `https://campusbourses.campusfrance.org/ws/cfgrant.php?id=<bourseId>_en`.
-A real share page confirms its programme title and native canonical programme
-link. No private endpoint, authentication, browser impersonation or bypass is
+A real share page confirmed its programme title and native canonical programme
+link in October. No private endpoint, authentication, browser impersonation or bypass is
 used. The adapter checks the reviewed application script and support taxonomy
 before collection.
 
@@ -198,9 +198,9 @@ incident is classified only as a proven pre-request failure, not as a proven
 HTTP status or network error.
 
 Only a missing or ambiguous public bundle, a new main bundle awaiting route
-review and the two explicit
-financial-support taxonomy guards may settle an otherwise clean semantic
-deferral. Their exact homepage or script-response receipt,
+review, explicit financial-support taxonomy guards and a fully assessed
+programme-page identity mismatch may settle a clean semantic deferral.
+Their exact homepage, script or programme-page receipt,
 logical/physical owners, durable generation, locks, constraints and close must
 all be verified. Generic parser errors, changed routes/legal scope/frontiers,
 retained holds, pending physical work and IO failures remain conservative.
@@ -263,6 +263,25 @@ bounded allowlisted field sequences, template placeholders, query key usage
 and adjacent category IDs in memory. A nearby field is a review clue only.
 The diagnostic discards literal parameter values and never follows routes.
 A changed client cannot supply a new published link by inference.
+
+[Run 50504752024](https://github.com/YouthOpps/data-pipeline/actions/runs/50504752024)
+confirmed the new public application, original API origin, catalogue route,
+native ID fields and six support labels. Its search-sharing control is not
+evidence of an individual programme link. For this exact application revision
+(`d95525b67c4e9078df7bae26868d07572a280ca40787fedbee3a606ca6a21ee5`),
+each ID and English label must occur together in one unambiguous object.
+Only the existing English catalogue endpoint is admitted, subject to the same
+terms and publisher access checks. No replacement service is inferred.
+
+Between the two full inventories, the smallest and largest native programme
+IDs are checked against the previously reviewed public share route. Each must
+return an HTML page with the catalogue title and its exact canonical or
+Open Graph URL. These checks verify route continuity, not every detail page.
+No redirect is followed for this check. A mismatch fails the refresh without
+replacing earlier records. A settled programme response must have an exact
+owned detail receipt. A refusal, cooldown or incomplete response cannot be
+released by that receipt. The two additional detail requests remain subject
+to the existing family budget and do not change the inventory floor.
 
 ## Run and publication
 
