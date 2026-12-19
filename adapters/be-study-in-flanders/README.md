@@ -309,3 +309,9 @@ public native evidence retains its original revision and date; no new publisher
 requests, original expired raw-body replay, publication or production run are
 claimed. Collection, facts, identifiers, deadlines, expiry, state schema,
 pending transactions, MAX constraints and workflow behavior are unchanged.
+
+Read the reviewed Master Mind parent directly after the hub. Its previous
+eligibility child returned HTTP 404. On a changed parent the Action emits only
+bounded same-origin scholarship paths and programme indicators for review.
+No new link is automatically requested. Existing fingerprints and the complete
+four-record validation remain required before publication.
