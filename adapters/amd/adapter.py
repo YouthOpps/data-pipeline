@@ -1683,6 +1683,19 @@ def robots_decision(url):
                                              rate.seconds / rate.requests)
 
 
+def transport_reason(cause):
+    """Expose only the failure category, never an exception or request headers."""
+    if isinstance(cause, socket.gaierror):
+        return "DNS resolution"
+    if isinstance(cause, TimeoutError):
+        return "timeout"
+    if isinstance(cause, ConnectionResetError):
+        return "connection reset"
+    if isinstance(cause, ConnectionRefusedError):
+        return "connection refused"
+    return "network error"
+
+
 def fetch_source(url, inventory=False, robots=False):
     global _FAILED, _FIRST_WIRE, _LAST_COMPLETION, _LAST_INVENTORY_COMPLETION
     publisher_url(url, robots)
@@ -1856,12 +1869,16 @@ def fetch_source(url, inventory=False, robots=False):
                             state["inventory_completed"], completed)
                         _LAST_INVENTORY_COMPLETION = _LAST_COMPLETION
                     state["pending"] = None
+                    # Keep increasing transport backoff across the three attempts.
+                    state["not_before"] = max(
+                        state["not_before"], completed + 30 * (2 ** attempt))
                     _JOURNAL.save()
                     if attempt < 2:
                         continue
+                    endpoint = "robots" if robots else "jobs inventory"
                     raise AdapterError(
-                        "AMD connection failed without a response",
-                        "fetch") from None
+                        f"AMD {endpoint} unavailable after three attempts: "
+                        + transport_reason(cause), "fetch") from None
                 _FAILED = True
                 invalidate_export()
                 raise AdapterError("Unassessed AMD transport failure retained",
