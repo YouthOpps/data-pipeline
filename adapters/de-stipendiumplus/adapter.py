@@ -15,6 +15,7 @@ import ipaddress
 import json
 import math
 import os
+import random
 import re
 import signal
 import stat
@@ -1338,6 +1339,9 @@ def github(method, path, payload=None, missing_ok=False):
     }
     if payload is not None:
         headers["Content-Type"] = "application/json"
+    if method == "GET" and path == "/git/ref/heads/main":
+        headers["Cache-Control"] = "no-cache, no-store"
+        path += "?state_read=" + str(time.time_ns())
     try:
         status, _, body = request_bytes(
             _GITHUB + path,
@@ -1356,6 +1360,11 @@ def github(method, path, payload=None, missing_ok=False):
     if status == 404 and missing_ok:
         return None
     if status not in (200, 201):
+        if method == "PATCH" and path == "/git/refs/heads/main" and status in (409, 422):
+            with contextlib.suppress(ValueError, UnicodeError):
+                detail = json.loads(body)
+                if isinstance(detail, dict) and detail.get("message") == "Update is not a fast forward":
+                    raise BranchAdvanced("GitHub rejected a non-fast-forward update", "publish", status)
         raise AdapterError(
             f"{github_error_context(method, path)} returned HTTP {status}",
             "publish",
@@ -1390,10 +1399,22 @@ def read_snapshot_body():
     return {"head": head, "tree": tree, "files": files}
 
 
+class BranchAdvanced(AdapterError):
+    """The data repository rejected an out-of-date, non-forced update."""
+
+
+_PUBLICATION_ATTEMPTS = 6
+
+
 def publish_files_body(snapshot, files):
     expected = snapshot["files"].copy()
     desired = {**expected, **files}
-    for attempt in range(3):
+    snapshot = read_snapshot()
+    if snapshot["files"] == desired:
+        return
+    if snapshot["files"] != expected:
+        raise AdapterError("Source changed during collection", "publish")
+    for attempt in range(_PUBLICATION_ATTEMPTS):
         candidate = None
         try:
             tree = github(
@@ -1428,6 +1449,9 @@ def publish_files_body(snapshot, files):
             )
             return
         except AdapterError as error:
+            if isinstance(error, BranchAdvanced) and attempt + 1 < _PUBLICATION_ATTEMPTS:
+                # Wait before reading the shared head, never after selecting it.
+                time.sleep(random.uniform(0.5, min(8.0, 2 ** attempt)))
             try:
                 latest = read_snapshot()
             except Exception as verification:
@@ -1437,14 +1461,12 @@ def publish_files_body(snapshot, files):
                     else type(verification).__name__
                 )
                 raise AdapterError(
-                    f"Publication attempt {attempt + 1}/3 failed: "
+                    f"Publication attempt {attempt + 1}/{_PUBLICATION_ATTEMPTS} failed: "
                     f"{safe_error(error)}; outcome verification failed: {detail}",
                     "publish",
                     getattr(verification, "status", None),
                 ) from verification
-            if candidate and (
-                latest["head"] == candidate or latest["files"] == desired
-            ):
+            if candidate and latest["files"] == desired:
                 return
             if latest["files"] != expected:
                 raise AdapterError(
@@ -1452,14 +1474,15 @@ def publish_files_body(snapshot, files):
                     "newer remote data was not overwritten",
                     "publish",
                 )
-            snapshot = latest
-            if attempt == 2:
+            if (not isinstance(error, BranchAdvanced) or latest["head"] == snapshot["head"]
+                    or attempt + 1 == _PUBLICATION_ATTEMPTS):
                 raise AdapterError(
                     f"Publication failed after {attempt + 1} attempts; "
                     f"last failure: {safe_error(error)}",
                     "publish",
                     error.status,
                 ) from error
+            snapshot = latest
 
 
 def metadata(attempt, previous, records, error=None, checked_at=None):
