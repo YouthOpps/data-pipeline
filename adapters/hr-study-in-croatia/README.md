@@ -4,6 +4,13 @@ Collects the official Agency for Mobility and EU Programmes portal's bounded pub
 
 ## Reviewed inventory
 
+[Run 50510861483](https://github.com/YouthOpps/data-pipeline/actions/runs/50510861483)
+verified the cookie statement. Its next input was the existing missing
+disclaimer. The short page has a not-found notice, 52 recognized navigation
+links, a matching canonical and policy footer, and only the official site as
+a main destination. Accept this exact normalized page only with those checks
+and no substantive disclaimer or restriction. An actual disclaimer needs review.
+
 [Run 50510397218](https://github.com/YouthOpps/data-pipeline/actions/runs/50510397218)
 confirmed the cookie notice heading, canonical, footer and browser guidance.
 The word "refuse" matched an overbroad reuse expression. Match only reuse,

@@ -3259,11 +3259,22 @@ def policy_identity(body, key, digest):
     aliases |= {url.rstrip("/") for url in aliases}
     denied = sorted(set(match[0].lower() for match in POLICY_RISK.finditer(root.text())))
     errors = re.compile(r"\b(?:404|page not found|page (?:does not|doesn.t) exist)\b")
+    missing_notice = (
+        key == "disclaimer"
+        and digest == "f9ada4419de6d2960835aba82353f496d926229d63e68e7eddb28f3363395b76"
+        and "not found" in text and "disclaimer" not in text
+        and len(text) <= 500 and public_hosts(main) == ["www.studyincroatia.hr"]
+        and len(HOME_ANCHORS & home_anchors(root)) == 52
+    )
     if key == "disclaimer":
         # A real disclaimer replacing the observed missing page requires review.
-        subject = bool(errors.search(heading + " " + portal)
-                       and errors.search(text) and len(text) <= 1000
-                       and not re.search(r"\b(?:disclaims?|liability|copyright|rights reserved)\b", text))
+        subject = bool(
+            (missing_notice or (
+                errors.search(heading + " " + portal)
+                and errors.search(text) and len(text) <= 1000
+            ))
+            and not re.search(r"\b(?:disclaims?|liability|copyright|rights reserved)\b", text)
+        )
     elif key == "cookies":
         subject = ("cookie" in heading and text.count("cookie") >= 5
                    and "browser" in text and len(text) >= 500)
@@ -3277,7 +3288,7 @@ def policy_identity(body, key, digest):
     role_title = {
         "cookies": "cookie" in portal,
         "privacy": "privacy" in portal,
-        "disclaimer": bool(errors.search(portal)) or "disclaimer" in portal,
+        "disclaimer": missing_notice or bool(errors.search(portal)) or "disclaimer" in portal,
     }[key]
     verified_links = HOME_ANCHORS & home_anchors(root)
     checks = {
