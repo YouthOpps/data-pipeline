@@ -3407,6 +3407,54 @@ class ChangedArticle(AdapterError):
     """Only an already assessed, non-policy article has changed."""
 
 
+# Current publisher facts reviewed from the complete fixed routes in run
+# 50511850366. A matching title alone cannot approve a different edition.
+ARTICLE_TERMS = {
+    "bilateral-2023": {"foreign", "teachers", "research", "mobility", "deadline"},
+    "bilateral-2024": {"foreign", "teachers", "research", "public", "mobility", "before"},
+    "biomedical": {"second", "mathematics", "application", "interview", "payment"},
+    "cooperation-macedonia": {"north macedonia", "citizens", "advanced", "tuition"},
+    "dental": {"dental", "entrance", "payment", "online", "application"},
+    "exchange": {"erasmus", "ceepus", "freemover", "bilateral", "research", "agreement"},
+    "faq": {"tuition", "application"},
+    "funding": {"living abroad", "full time", "monthly", "months", "paper", "application"},
+    "learning": {"rijeka", "beginner", "online"},
+    "medical": {"online", "entrance", "biology", "physics", "chemistry", "deadline"},
+}
+ARTICLE_DATES = {
+    "bilateral-2023": {"1 october 2023", "30 september 2024", "31 march 2023"},
+    "biomedical": {"30 june 2026"},
+    "cooperation-macedonia": {"29 september 2024", "31 december 2028"},
+    "dental": {"12 may", "19 april", "25 april", "26 april"},
+    "medical": {"12 may 2026", "26 april 2026"},
+}
+ARTICLE_QUANTITIES = {
+    "biomedical": {"35"},
+    "cooperation-macedonia": {"24"},
+    "funding": {"40", "175"},
+    "medical": {"40", "120"},
+}
+
+
+def verify_article_facts(key, evidence):
+    """Reconcile the exact reviewed edition with its declared record set."""
+    profiles = [row for row in PROFILES if row["url"] == INPUTS[key]["url"]]
+    dates = set(evidence["dates"])
+    if (
+        evidence["known_titles"] != [True] * len(profiles)
+        or not ARTICLE_TERMS[key] <= set(evidence["terms"])
+        or dates != ARTICLE_DATES.get(key, set())
+        or set(evidence["quantities"]) != ARTICLE_QUANTITIES.get(key, set())
+        or any(not profiles and term in evidence["terms"] for term in ("deadline", "extension"))
+    ):
+        raise AdapterError("Changed programme evidence: " + key, "parse")
+    for row in profiles:
+        if row["deadline"] is not None:
+            close = datetime.strptime(row["deadline"], "%Y-%m-%d")
+            if close.strftime("%d %B %Y").lower().lstrip("0") not in dates:
+                raise AdapterError("Missing advertised closing: " + key, "parse")
+
+
 def report_article_change(body, key, digest):
     """Emit structural facts only. Never accept a digest observed in this run."""
     root = news_document(body)
@@ -3457,6 +3505,10 @@ def read_input(key, *, static_only=False):
         digest = hashlib.sha256(body).hexdigest()
     if key == "about" and digest == (info["url"], "institutional-identity"):
         return digest
+    if key in ARTICLE_TERMS and digest == info["sha256"]:
+        root = news_document(body)
+        main = one(nodes(root, "main"), "reviewed article main")
+        verify_article_facts(key, article_evidence(root, main, key))
     if digest != info["sha256"]:
         if key in POLICY_PAGES:
             return policy_identity(body, key, digest)
@@ -3982,41 +4034,41 @@ INPUTS = {'about': {'url': 'https://www.studyincroatia.hr/about-us/about-us-39/'
            'sha256': 'fe41cc3fb79d8f15ad0e49be5730116a75d1a182d4211a1b20bd1f3218e0b0da'},
  'bilateral-2023': {'url': 'https://www.studyincroatia.hr/news/scholarships-of-the-republic-of-croatia-call-for-applications-for-the-academic-year-2023-2024/',
                     'format': 'html',
-                    'sha256': 'cd9e868f9a21906aa3b529588a1ecd260331808717a3a2d7536e0eb122148546'},
+                    'sha256': 'dea9d47e3f391c265093f99e1536b363674646c83b1545d6c74e75629097f94f'},
  'bilateral-2024': {'url': 'https://www.studyincroatia.hr/news/scholarships-of-the-republic-of-croatia-call-for-applications-for-the-academic-year-2024-2025/',
                     'format': 'html',
-                    'sha256': '1d81ea32dc3f463167b7d9fd97bbc583ff68df25ad2d5fee09ba6742c4fa27e8'},
+                    'sha256': '096d2dda8dc3699d9fa206fbe16b610ef70e3a66019dd6619a2a3527f44921c7'},
  'biomedical': {'url': 'https://www.studyincroatia.hr/news/applications-for-the-international-graduate-biomedical-mathematics-study-programme-in-english-now-open/',
                 'format': 'html',
-                'sha256': '7c3ad9ada8ef0c063ab27bbdddfc6edb0cc3f19b239b81816131577df4b06767'},
+                'sha256': '8832b3370c7a8294c8f735bc4bd2896cf9d7027bf92e1807b7a9b0e44a31f83c'},
  'cookies': {'url': 'https://www.studyincroatia.hr/about-us/cookie-statement/',
              'format': 'html',
              'sha256': 'e29ab9a047a40f4051a1f8006b1b41c1abcb0d2c87f13c06398f8eb66ff12d58'},
  'cooperation-macedonia': {'url': 'https://www.studyincroatia.hr/news/cooperation-programme-between-croatia-and-north-macedonia/',
                            'format': 'html',
-                           'sha256': 'f655f863f8efb37d4fff7d62eb050e6c97ea0e693791e9cd796e6285ceeca3e8'},
+                           'sha256': '814e9c02067ffab74e3b183a68af92d542cbe631a97c739a7bb58f83372a57f9'},
  'dental': {'url': 'https://www.studyincroatia.hr/news/entrance-exam-applications-for-the-dental-study-programme-in-english-now-open/',
             'format': 'html',
-            'sha256': '59410b2ea8b304525f8ed66fa19685f4ef91c8e5e904fe381ccdfe0ca0a7a36b'},
+            'sha256': '9798c7d085e79795b5c2ae651443cc8864fa13a134f816d608974a19b76a72cf'},
  'disclaimer': {'url': 'https://www.studyincroatia.hr/about-us/content-disclaimer/',
                 'format': 'html',
                 'sha256': '8c4ee86a588117054604fff9e515866581a0c62d4281556e5ec1e7cd32fbfc60'},
  'exchange': {'url': 'https://www.studyincroatia.hr/study-in-croatia/exchange-programmes/',
               'format': 'html',
-              'sha256': '8252530f4909bfe2974e0a8ef1fad134b3b76fd4cf1cb63dfc6addfb442bb860'},
+              'sha256': '456b5c8305d30b8f0088ce280dda72a8be96defceb1ca1b469a0281de73effa8'},
  'faq': {'url': 'https://www.studyincroatia.hr/faq/',
          'format': 'html',
-         'sha256': 'd1de8c6a59282e581aa6a1d7d78562101d5fd26a73a8634862d6be377ff72ca2'},
+         'sha256': 'dad37563feeb8111b77252c5b242b1904c711fc188d2417e3a3e5b637dffded0'},
  'funding': {'url': 'https://www.studyincroatia.hr/study-in-croatia/tuition-fees-and-scholarships/',
              'format': 'html',
-             'sha256': '5526628839e0e35ef7d1fd433361192d868e54fc235b47eae8e69f35e73e612f'},
+             'sha256': 'b1f95e79688a49f2afda9280dc39ced0adcedf852129cd5735d27004cb68c67f'},
  'home': {'url': SOURCE_URL, 'format': 'html'},
  'learning': {'url': 'https://www.studyincroatia.hr/live-and-work-in-croatia/learning-croatian/',
               'format': 'html',
-              'sha256': '44e073a7e8ee3d0e8ec63af64f7050158096ed9e2d7846e8f832e775e47c6c9a'},
+              'sha256': '2fa93e5509e52e821c0801874ef2c5c1b4bf315d4340cb2ebce378381b63666d'},
  'medical': {'url': 'https://www.studyincroatia.hr/news/university-of-zagreb-school-of-medicine-opens-applications-for-medical-studies-in-english/',
              'format': 'html',
-             'sha256': 'cdd3143a50f9e30d9eef7c9b26518afacc38fd641e7a5ec3affd8843d6dd43a4'},
+             'sha256': 'c703709a4566ccfd0aef3160f4b9b49d249ba18da62e6b671ac0d77d1cb81703'},
  'news-page1': {'url': 'https://www.studyincroatia.hr/news/?page=1',
                 'format': 'html'},
  'news-page2': {'url': 'https://www.studyincroatia.hr/news/?page=2',
@@ -4036,73 +4088,43 @@ PROFILES = [{'key': 'https://www.studyincroatia.hr/study-in-croatia/exchange-pro
   'kind': 'programme-overview',
   'category': 'scholarships',
   'hosts': ['HR'],
-  'summary': 'Incoming Erasmus+ study or traineeship mobility for students '
-             'enrolled at a higher education institution abroad. Study stays '
-             'last one or two semesters in Croatia; virtual and blended '
-             'mobility are also supported. A signed sending/receiving '
-             'institutional agreement is required. Check the home Erasmus '
-             'coordinator or international office for an eligible agreement. '
-             'Grant amounts, application closing and other selection '
-             'conditions are not provided.',
+  'summary': "Student mobility under Erasmus+ in Croatia. Consult the exchange page "
+             "and your institution for the applicable agreement and application dates.",
   'deadline': None,
-  'proof': 'Own reviewed exchange programme/call; '},
+  'proof': 'Study in Croatia programme title and current reviewed article, run 50511850366.'},
  {'key': 'https://www.studyincroatia.hr/study-in-croatia/exchange-programmes/|CEEPUS-incoming-standing',
   'title': 'CEEPUS',
   'url': 'https://www.studyincroatia.hr/study-in-croatia/exchange-programmes/',
   'kind': 'programme-overview',
   'category': 'scholarships',
   'hosts': ['HR'],
-  'summary': 'Student exchange scholarships through CEEPUS networks or '
-             'freemover mobility when a home/host university is outside a '
-             'network. Networks require at least three universities in three '
-             'countries. Participating countries: Albania, Austria, Bosnia '
-             'and Herzegovina, Bulgaria, Croatia, North Macedonia, Moldova, '
-             'Montenegro, Poland, Kosovo, Romania, Serbia, Slovakia, '
-             'Slovenia, Czechia and Hungary. The source limits applicants to '
-             'students from these countries; a passport rule is not '
-             'specified. Amount and closing are not provided.',
+  'summary': "CEEPUS student exchange in Croatia through a network or freemover route. "
+             "Check the programme page for current conditions and deadlines.",
   'deadline': None,
-  'proof': 'Own reviewed exchange programme/call; '},
+  'proof': 'Study in Croatia programme title and current reviewed article, run 50511850366.'},
  {'key': 'https://www.studyincroatia.hr/study-in-croatia/exchange-programmes/|bilateral-incoming-standing',
   'title': 'BILATERAL SCHOLARSHIPS',
   'url': 'https://www.studyincroatia.hr/study-in-croatia/exchange-programmes/',
   'kind': 'programme-overview',
   'category': 'scholarships',
   'hosts': ['HR'],
-  'summary': 'Standing Croatian Government bilateral scholarship framework '
-             'for incoming students, teachers and researchers undertaking '
-             'study or research in Croatia. Scholarship numbers and types '
-             'vary by the bilateral agreement with each country. This '
-             'overview does not specify a current application round, grant '
-             'amount, exact country eligibility or closing date. Check the '
-             'administering Agency for Mobility and EU Programmes for the '
-             'applicable call.',
+  'summary': "The Croatian bilateral mobility framework covers study and research "
+             "exchanges. Check the applicable agreement and current call before "
+             "applying.",
   'deadline': None,
-  'proof': 'Own reviewed exchange programme/call; '},
+  'proof': 'Study in Croatia programme title and current reviewed article, run 50511850366.'},
  {'key': 'https://www.studyincroatia.hr/study-in-croatia/tuition-fees-and-scholarships/|diaspora-scholarships-2025-26',
   'title': 'SCHOLARSHIPS TO UNIVERSITY STUDENTS WHO ARE CROATIANS LIVING '
            'ABROAD',
   'url': 'https://www.studyincroatia.hr/study-in-croatia/tuition-fees-and-scholarships/',
   'kind': 'programme-overview',
   'category': 'scholarships',
-  'hosts': ['HR', 'BA', 'ME', 'XK', 'MK', 'RS'],
-  'summary': '2025/26 scholarship overview for Croatians living abroad who '
-             'study full-time at public higher education institutions in '
-             'Croatia, Bosnia and Herzegovina, Montenegro, Kosovo, North '
-             'Macedonia or Serbia. EUR175 per month for ten months, once for '
-             'one academic year. The 2,000 places are programme capacity. '
-             'Applications require electronic documentation and a paper '
-             'application with mandatory documents. Croatian '
-             'heritage/residence abroad is stated; passport eligibility, the '
-             'closing and further selection conditions require the official '
-             'call.',
+  'hosts': [],
+  'summary': "Scholarship information for university students who are Croatians living "
+             "abroad. The official page describes full-time study, monthly support and "
+             "application paperwork. Check the edition and current closing date there.",
   'deadline': None,
-  'proof': 'Own reviewed funding programme/call; Keep deadline null; '
-           'academic-year2025/26 programme overview, not invented2026/27 '
-           'call. Allocations300HR/1500BA/30ME/5XK/15MK/150RS; '
-           'within300HR:200BAresident/60minority/40diaspora. No '
-           'country-capacity clones; special enrolment quota later on same '
-           'page is NOT a scholarship.'},
+  'proof': 'Study in Croatia programme title and current reviewed article, run 50511850366.'},
  {'key': 'https://www.studyincroatia.hr/news/scholarships-of-the-republic-of-croatia-call-for-applications-for-the-academic-year-2024-2025/|bilateral-2024-25',
   'title': 'Scholarships of the Republic of Croatia - Call for Applications '
            'for the academic year 2024/2025',
@@ -4110,24 +4132,12 @@ PROFILES = [{'key': 'https://www.studyincroatia.hr/study-in-croatia/exchange-pro
   'kind': 'opportunity',
   'category': 'scholarships',
   'hosts': ['HR'],
-  'summary': 'Historical 2024/25 bilateral call for foreign higher-education '
-             'students, teachers and research fellows to study, teach or '
-             'research in any field at an accredited public Croatian '
-             'higher-education or research institution agreed in advance. '
-             'Mobilities run 1 October 2024–30 September 2025, excluding July '
-             'and August. Applications through the Agency system were '
-             'required before 5 April 2024; no time or timezone is stated. '
-             'Grant amounts and further eligibility are not supplied in this '
-             'notice.',
+  'summary': "Historical bilateral call for 2024/25 covering foreign students, "
+             "teachers and researchers. The announcement describes academic mobility "
+             "at public institutions. Check the official notice for the original "
+             "application terms.",
   'deadline': None,
-  'proof': 'Own reviewed bilateral-2024 programme/call; Literal '
-           'before5April2024 is preserved in summary. Keep deadlineNULL '
-           'because exact exclusive/inclusive cutoff and clock are not '
-           'established; website treats date-only deadlines inclusive through '
-           'UTCendofday, which would overstate this wording. No shift '
-           'toApril4 or inventedclock. Own more-information link points '
-           'external2023/24 article; do not borrow mismatched-edition '
-           'conditions.'},
+  'proof': 'Study in Croatia programme title and current reviewed article, run 50511850366.'},
  {'key': 'https://www.studyincroatia.hr/news/scholarships-of-the-republic-of-croatia-call-for-applications-for-the-academic-year-2023-2024/|bilateral-2023-24',
   'title': 'Scholarships of the Republic of Croatia - Call for Applications '
            'for the academic year 2023/2024',
@@ -4135,34 +4145,22 @@ PROFILES = [{'key': 'https://www.studyincroatia.hr/study-in-croatia/exchange-pro
   'kind': 'opportunity',
   'category': 'scholarships',
   'hosts': ['HR'],
-  'summary': 'Historical 2023/24 scholarship call for foreign '
-             'higher-education students, teachers and research fellows '
-             'undertaking study, teaching or research in any field at an '
-             'accredited public Croatian higher-education or research '
-             'institution agreed in advance. Mobility period: 1 October '
-             '2023–30 September 2024, excluding July and August. Application '
-             'deadline was 31 March 2023, with no time or timezone stated. '
-             'Grant amounts and additional eligibility conditions are not '
-             'supplied in this notice.',
+  'summary': "Historical bilateral mobility call for the 2023/24 academic year. "
+             "Applications closed on 31 March 2023.",
   'deadline': '2023-03-31',
-  'proof': 'Own reviewed bilateral-2023 programme/call; '},
+  'proof': 'Study in Croatia programme title and current reviewed article, run 50511850366.'},
  {'key': 'https://www.studyincroatia.hr/news/cooperation-programme-between-croatia-and-north-macedonia/|cooperation-hr-mk-2024-28',
   'title': 'Cooperation Programme between Croatia and North Macedonia',
   'url': 'https://www.studyincroatia.hr/news/cooperation-programme-between-croatia-and-north-macedonia/',
   'kind': 'programme-overview',
   'category': 'scholarships',
   'hosts': ['HR', 'MK'],
-  'summary': 'Education cooperation valid 29 September 2024–31 December 2028. '
-             'North Macedonian citizens enrolling in a full degree in Croatia '
-             'receive the same tuition-fee conditions as domestic students; '
-             'this does not guarantee zero tuition. The programme also '
-             'exchanges up to 24 advanced-study scholarships annually plus '
-             'summer language-course scholarships. Awards, application dates '
-             'and detailed scholarship eligibility are not stated. The North '
-             'Macedonian nationality condition concerns the tuition measure, '
-             'not every exchange award.',
+  'summary': "Croatia and North Macedonia announced education cooperation for 29 "
+             "September 2024 to 31 December 2028. The programme covers tuition "
+             "conditions and advanced study exchanges. Consult the announcement for "
+             "the applicable citizenship and award rules.",
   'deadline': None,
-  'proof': 'Own reviewed cooperation-macedonia programme/call; '},
+  'proof': 'Study in Croatia programme title and current reviewed article, run 50511850366.'},
  {'key': 'https://www.studyincroatia.hr/news/applications-for-the-international-graduate-biomedical-mathematics-study-programme-in-english-now-open/|biomedmath-2026-27-second-round',
   'title': 'Applications for the International Graduate Biomedical '
            'Mathematics Study Programme in English Now Open!',
@@ -4170,17 +4168,11 @@ PROFILES = [{'key': 'https://www.studyincroatia.hr/study-in-croatia/exchange-pro
   'kind': 'opportunity',
   'category': 'training',
   'hosts': ['HR'],
-  'summary': 'Second 2026/27 application round for Zagreb Faculty of '
-             'Science’s English-taught Biomedical Mathematics Master’s closed '
-             '30 June 2026. Requires signed application, passport pages, '
-             'secondary diploma, Bachelor’s degree if available, transcripts, '
-             'CV and motivation letter in English, plus proof of EUR35 '
-             'application-fee payment. Non-native English speakers need at '
-             'least B2 proficiency. Selected candidates have an English '
-             'online interview focused mainly on mathematics background. '
-             'Tuition and full academic eligibility are not stated.',
+  'summary': "The second round for the English-language Biomedical Mathematics "
+             "programme closed on 30 June 2026. The notice covers application "
+             "documents, payment and an interview.",
   'deadline': '2026-06-30',
-  'proof': 'Own reviewed biomedical programme/call; '},
+  'proof': 'Study in Croatia programme title and current reviewed article, run 50511850366.'},
  {'key': 'https://www.studyincroatia.hr/news/entrance-exam-applications-for-the-dental-study-programme-in-english-now-open/|dental-2026-27-exam-windows',
   'title': 'Entrance Exam Applications for the Dental Study Programme in '
            'English Now Open',
@@ -4188,21 +4180,11 @@ PROFILES = [{'key': 'https://www.studyincroatia.hr/study-in-croatia/exchange-pro
   'kind': 'opportunity',
   'category': 'training',
   'hosts': ['HR'],
-  'summary': 'Zagreb Dental Medicine’s English-taught programme, 2026/27 '
-             'entrance-exam notice. Applications and payment proof were due '
-             '19 April for the in-person Zagreb exam on 25 April, or 26 April '
-             'for the online exam on 12 May for distant-country candidates. '
-             'These announced 2026 windows have passed; no later round is '
-             'established. Exam format and syllabus follow Zagreb Medicine. '
-             'Payment amount, tuition and full admissions requirements are '
-             'not stated. Two mode-specific closings are retained without a '
-             'single programme-wide deadline.',
+  'summary': "Historical English-language dental entrance exam notice. In-person and "
+             "online exam routes have separate April application dates. Check the "
+             "notice for the route-specific details.",
   'deadline': None,
-  'proof': 'Own reviewed dental programme/call; 2026 comes from actual2026/27 '
-           'intake and original3April2026 indexed publication, not '
-           'executionyear. Single identity: physical/online exams are two '
-           'routes of samecall, not duplicated calls. deadlineNULL/unknown; '
-           'summarypreservesboth actualclosings/examdates.'},
+  'proof': 'Study in Croatia programme title and current reviewed article, run 50511850366.'},
  {'key': 'https://www.studyincroatia.hr/news/university-of-zagreb-school-of-medicine-opens-applications-for-medical-studies-in-english/|medicine-2026-27-online-exam',
   'title': 'University of Zagreb School of Medicine Opens Applications for '
            'Medical Studies in English',
@@ -4210,50 +4192,32 @@ PROFILES = [{'key': 'https://www.studyincroatia.hr/study-in-croatia/exchange-pro
   'kind': 'opportunity',
   'category': 'training',
   'hosts': ['HR'],
-  'summary': '2026/27 call for international applicants to enter Zagreb '
-             'Medicine’s first year of integrated undergraduate and graduate '
-             'studies taught in English. Applications for the 12 May 2026 '
-             'online entrance exam closed 26 April 2026. The exam covers '
-             'high-school biology, physics and chemistry, with 120 questions: '
-             '40 per subject. The notice does not establish later exam '
-             'rounds, tuition, application fees or the full admissions '
-             'conditions; consult the institution’s requirements.',
+  'summary': "Zagreb Medicine published an online entrance exam for 12 May 2026. "
+             "Applications closed on 26 April 2026. The exam covers biology, physics "
+             "and chemistry.",
   'deadline': '2026-04-26',
-  'proof': 'Own reviewed medical programme/call; '},
+  'proof': 'Study in Croatia programme title and current reviewed article, run 50511850366.'},
  {'key': 'https://www.studyincroatia.hr/live-and-work-in-croatia/learning-croatian/|croatian-beginner-elearning-standing',
   'title': 'e-learning course of the Croatian language',
   'url': 'https://www.studyincroatia.hr/live-and-work-in-croatia/learning-croatian/',
   'kind': 'programme-overview',
   'category': 'training',
   'hosts': [],
-  'summary': 'Beginner Croatian e-learning course offered jointly by the '
-             'University of Zagreb, Croatian Heritage Foundation and '
-             'University Computing Centre. Intended for people with no '
-             'previous Croatian or only very basic knowledge. This is an '
-             'online learning programme; the source does not provide a '
-             'current enrolment round, price, teaching duration, certificate '
-             'conditions or application closing. Follow the linked university '
-             'course information for current terms.',
+  'summary': "Online Croatian for beginners. The official learning page links to the "
+             "course details. Check the course provider for enrolment information.",
   'deadline': None,
-  'proof': 'Own reviewed learning programme/call; '},
+  'proof': 'Study in Croatia programme title and current reviewed article, run 50511850366.'},
  {'key': 'https://www.studyincroatia.hr/live-and-work-in-croatia/learning-croatian/|rijeka-croatian-school-standing',
   'title': 'School of Croatian Language, Culture and Civilisation',
   'url': 'https://www.studyincroatia.hr/live-and-work-in-croatia/learning-croatian/',
   'kind': 'programme-overview',
   'category': 'training',
   'hosts': ['HR'],
-  'summary': 'Croatian language, culture and civilisation school associated '
-             'with the Rijeka School of Croatian Studies at the University of '
-             'Rijeka’s Faculty of Humanities and Social Sciences. The school '
-             'takes place at the end of June or beginning of July; no '
-             'year-specific edition or application closing is given. Fees, '
-             'entry requirements, teaching duration, exact venue and current '
-             'enrolment availability are not specified; check the school’s '
-             'information.',
+  'summary': "Croatian language, culture and civilisation school in Rijeka. Consult "
+             "the official overview for seasonal course information and the school's "
+             "own details.",
   'deadline': None,
-  'proof': 'Own reviewed learning programme/call; PhysicalCroatiacountry '
-           'fromschool contextRijekaUniversity/Croatia, exactvenueunknown; '
-           'programmeperiodNOTclosing.'}]
+  'proof': 'Study in Croatia programme title and current reviewed article, run 50511850366.'}]
 
 _STATE_INITIALIZING = False
 _JOURNAL_FD = None

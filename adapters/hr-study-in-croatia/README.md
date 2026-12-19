@@ -91,12 +91,24 @@ must carry no query or fragment. No link is followed to verify either fact.
 
 Twenty fixed public HTML inputs, plus complete bodies of newly discovered institutional meeting recaps, cover the funding/exchange/learning pages, five terminal news pages with their complete distinct card inventory, six material news leaves, source identity and legal/FAQ pages. Twelve distinct identities comprise five calls and seven programme overviews:
 
-- Incoming Erasmus+, CEEPUS and bilateral scholarship frameworks, with their stated institutional/country conditions and unknown current closing/amounts.
-- Croatian-heritage diaspora scholarship overview for 2025/26: EUR175 monthly for ten months, full-time public higher-education students studying in Croatia, Bosnia and Herzegovina, Montenegro, Kosovo, North Macedonia or Serbia. The 2,000 places are capacity. Heritage/living abroad does not establish a Croatian-passport whitelist. Electronic and paper documentation are both required; further selection/closing needs the official call.
-- Distinct historical bilateral calls for 2023/24 and 2024/25. Public accredited institutions and study/research mobility periods are preserved, including the July/August exclusion. The 2023 closing is 31 March 2023. The 2024 wording is "before 5 April 2024"; its exclusive/inclusive cutoff is not resolved, so no inclusive UTC-day deadline is invented.
-- Croatia/North Macedonia education cooperation for 29 September 2024–31 December 2028: domestic tuition conditions for North Macedonian citizens entering full degrees in Croatia, plus up to 24 annual advanced-study exchange scholarships and summer language-course scholarships. Domestic conditions do not guarantee free tuition; the nationality condition on the tuition measure is not a blanket restriction on all awards.
-- Zagreb's 2026/27 BioMedMath second application round, dentistry exam windows and medicine online-exam call. Application fees are distinguished from tuition or awards. Dentistry's two mode-specific closings remain in one summary with no single invented programme-wide deadline.
-- A beginner Croatian e-learning course and Rijeka's Croatian language/culture/civilisation school. Online learning has no physical host; the school's June/July programme period is not an application closing or a year-specific call.
+- Three incoming mobility frameworks covering Erasmus+, CEEPUS and bilateral exchanges.
+- One scholarship framework for Croatians living abroad. No destination list or passport rule is inferred from country allocations.
+- Two historical bilateral calls. The 2023 deadline is 31 March 2023. No inclusive 2024 closing is inferred from the previously observed exclusive wording.
+- Croatia and North Macedonia's education cooperation from 29 September 2024 through 31 December 2028.
+- Zagreb biomedical mathematics, dental and medicine notices. Only biomedical mathematics and medicine use their single verified 2026 deadlines. Dentistry retains its separate April application windows without an invented common closing.
+- Beginner online Croatian and the Rijeka language school.
+
+[Run 50511850366](https://github.com/YouthOpps/data-pipeline/actions/runs/50511850366)
+confirmed all twelve normalized titles on nine official pages, plus the
+separate FAQ. Each full page must match its reviewed text and link fingerprint.
+Recheck the title inventory, reviewed subject terms, explicit date sets and
+selected numeric indicators in the main content, excluding the moving display
+date and trivia. A different page or missing fact stops the refresh. Keep
+the three previously established deadlines only when each exact closing
+is present on its own announcement. Shorter summaries omit earlier details
+not reconfirmed in this scan. This scan deferred the institutional meeting
+review due to the ten changed pages. The ordinary archive review remains
+mandatory before publication.
 
 Generic provider/course directories, six Croaticum catalogue formats, special enrolment quotas, testimonials, statistics, fairs, brochures, apps/resources and unlisted job matching are excluded. Country allocations, examination modes, institution lists and capacity do not create cloned awards. External administrator/application links are routing references; this adapter does not scrape external catalogues or submit forms.
 
