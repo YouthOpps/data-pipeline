@@ -2826,6 +2826,74 @@ def dates(text):
     return found
 
 
+_NOTICE_MONTH = "(?:" + "|".join(_MONTHS) + ")"
+_NOTICE_DAY = r"[0-9]{1,2}(?:st|nd|rd|th)?"
+_NOTICE_DATE = (
+    rf"\b(?:20[0-9]{{2}}-[0-9]{{2}}-[0-9]{{2}}|"
+    rf"[0-9]{{1,2}}/[0-9]{{1,2}}/20[0-9]{{2}}|"
+    rf"(?:{_NOTICE_DAY}\s+(?:of\s+)?{_NOTICE_MONTH}|"
+    rf"{_NOTICE_MONTH}\s+{_NOTICE_DAY}),?\s+20[0-9]{{2}})\b"
+)
+_WEEKDAY = r"(?:(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday),?\s+)?"
+_APPLICATION_LABEL = (
+    r"(?:application(?: submission)? deadline|"
+    r"deadline for (?:the )?(?:submission of applications|"
+    r"submitting applications|applications)|"
+    r"closing date for applications|applications? (?:close|closes)|"
+    r"(?:applications?|application forms?) "
+    r"(?:(?:can|may|must|should|will) be (?:submitted|accepted) )?"
+    r"(?:by|until|up to|no later than)|"
+    r"applications remain open until|application deadline (?:is )?extended until)"
+)
+_WINDOW_LABEL = (
+    r"(?:applications?|application (?:submission )?(?:period|window)|"
+    r"(?:period for (?:the )?)?submission of applications)"
+    r"(?: (?:can|may|will) be (?:submitted|accepted)| (?:is|runs|opens))?"
+)
+_NOTICE_CLOSING = re.compile(
+    rf"\b{_APPLICATION_LABEL}\s*:?\s*(?:(?:is|on|by|until)\s+)?"
+    rf"{_WEEKDAY}({_NOTICE_DATE})", re.I
+)
+_NOTICE_WINDOW = re.compile(
+    rf"\b{_WINDOW_LABEL}(?:\s*:\s*|\s+)(?:(?P<between>between)\s+|from\s+)?"
+    rf"{_WEEKDAY}({_NOTICE_DATE})\s*(?(between)and|(?:to|until|through|[-–—]))"
+    rf"\s*{_WEEKDAY}({_NOTICE_DATE})", re.I
+)
+
+
+def notice_date(value):
+    """Normalize explicit English dates and ONEK's existing day/month format."""
+    if "/" in value or "-" in value:
+        return dates(value)[0]
+    parts = re.sub(
+        r"(?<=\d)(?:st|nd|rd|th)\b|,|\bof\b", "", value.lower()
+    ).split()
+    if parts[0] in _MONTHS:
+        parts[0], parts[1] = parts[1], parts[0]
+    return dates(" ".join(parts))[0]
+
+
+def explicit_application_window(content, url):
+    """Require a single labelled close or a complete, ordered application range."""
+    windows = {(notice_date(start), notice_date(end))
+               for _, start, end in _NOTICE_WINDOW.findall(content)}
+    deadlines = {notice_date(value) for value in _NOTICE_CLOSING.findall(content)}
+    deadlines.update(end for _, end in windows)
+    if len(windows) > 1 or len(deadlines) > 1 or any(
+            start > end for start, end in windows):
+        raise AdapterError("Ambiguous application window: " + url, "parse")
+    if not deadlines:
+        # Report only bounded date tokens, never the surrounding notice text.
+        tokens = []
+        for match in re.finditer(_NOTICE_DATE, content, re.I):
+            tokens.append(match[0][:40])
+            if len(tokens) == 8:
+                break
+        print("Unresolved ONEK notice dates:", json.dumps(tokens), file=sys.stderr)
+        raise AdapterError("Call has no parseable closing date: " + url, "parse")
+    return list(next(iter(windows), ())), deadlines.pop()
+
+
 def programme_key(text, inventory=()):
     lower = text.lower()
     for name, key in (("youth initiatives", "youth-initiatives"),
@@ -3080,8 +3148,7 @@ def parse_inventory(pages):
                     if closing and dates(closing[1]) else
                     window[-1] if window else None)
         if not deadline:
-            raise AdapterError("Call has no parseable closing date: " + url,
-                               "parse")
+            window, deadline = explicit_application_window(content, url)
         if "Extensions" in categories:
             extensions.append((programme, title, url, deadline, content))
             continue

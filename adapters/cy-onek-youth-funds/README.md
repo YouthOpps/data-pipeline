@@ -44,6 +44,17 @@ same programme/year/round identity. Lettered rounds and written/numeric
 ordinals are parsed rather than defaulted to the first call.
 
 Application dates remain date-only unless the publisher establishes a timezone.
+If the original notice patterns find no closing date, the adapter checks
+explicit English application deadlines and submission windows. This covers
+day-first and month-first English dates, including ordinals and weekdays,
+ISO dates and the programme's day/month/year convention. The fallback needs
+four-digit years on both ends of a range. It rejects conflicting or reversed
+windows and never borrows a year from the call title. An unresolved notice
+logs at most eight date tokens without the surrounding text and fails the
+collection. [Run 50413517681](https://github.com/YouthOpps/data-pipeline/actions/runs/50413517681)
+identified the second Youth Initiatives call for 2027, but did not retain
+the precise deadline wording.
+
 Activity dates do not become deadlines. Future application windows and the
 closing day have unknown status; past deadlines are expired. Generic website
 Open badges do not override application windows. Citizenship and unstated
