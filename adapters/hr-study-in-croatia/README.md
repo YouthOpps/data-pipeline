@@ -23,6 +23,14 @@ stopped at the resource-role check. A self-referential alternate link can
 identify the same canonical page. Unreviewed roles still fail with bounded
 role names, public route paths and HTTPS host names, without query strings.
 
+[Run 50503814357](https://github.com/YouthOpps/data-pipeline/actions/runs/50503814357)
+confirmed the About heading, agency attribution, site identity, policy footer,
+57 links, an agency reference and a preconnect resource. The exact requested
+About page can identify itself by its navigation link if no canonical is given.
+Conflicting canonicals still fail. HTTPS origin hints, agency homepage links
+and agency email references are never followed. The funding and access
+checks remain mandatory.
+
 Twenty fixed public HTML inputs, plus complete bodies of newly discovered institutional meeting recaps, cover the funding/exchange/learning pages, five terminal news pages with their complete distinct card inventory, six material news leaves, source identity and legal/FAQ pages. Twelve distinct identities comprise five calls and seven programme overviews:
 
 - Incoming Erasmus+, CEEPUS and bilateral scholarship frameworks, with their stated institutional/country conditions and unknown current closing/amounts.

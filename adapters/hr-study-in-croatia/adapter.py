@@ -2766,21 +2766,48 @@ def institutional_about(root, links):
         r"\bagency for mobility and (?:european (?:union )?|eu )programmes\b", text, re.I
     )
     canonical = [url for tag, rel, url in links if tag == "link" and rel == "canonical"]
+    about = INPUTS["about"]["url"]
+    current_path = urllib.parse.urlsplit(about).path
+    self_link = (current_path, "about us") in home_anchors(root)
+    if canonical:
+        identity = len(canonical) == 1 and canonical[0] in {
+            about, about.rstrip("/"), current_path, current_path.rstrip("/")
+        }
+    else:
+        # read_input admits only this exact URL and rejects redirects.
+        identity = self_link
     reviewed = {path for path, _ in HOME_ANCHORS}
     external = set()
     roles = set()
     for tag, rel, href in links:
         if tag == "link":
+            if rel == "preconnect":
+                resource = urllib.parse.urlsplit(href)
+                if (resource.scheme == "https" and resource.netloc
+                        and not resource.username and not resource.password
+                        and resource.path in {"", "/"} and not resource.query
+                        and not resource.fragment):
+                    continue
             if rel not in HOME_HEAD_LINK_ROLES and not (
                 rel == "alternate" and href == INPUTS["about"]["url"]
             ):
                 roles.add(rel if re.fullmatch(r"[a-z -]{1,48}", rel) else "unknown")
             continue
         route = href[len(SOURCE_URL) - 1:] if href.startswith(SOURCE_URL) else href
+        # References identify the agency and are never requested.
+        target = urllib.parse.urlsplit(href)
+        if (target.scheme == "https" and target.netloc == "www.ampeu.hr"
+                and re.fullmatch(r"/(?:en/?)?", target.path)
+                and not target.query and not target.fragment):
+            continue
+        if (target.scheme == "mailto" and not target.netloc and not target.query
+                and not target.fragment
+                and re.fullmatch(r"[a-z0-9_.+-]+@ampeu\.hr", target.path, re.I)):
+            continue
         if route not in reviewed:
             external.add(route)
     if (
-        len(links) != 57 or canonical != [INPUTS["about"]["url"]]
+        len(links) != 57 or not identity
         or heading != "about us" or not authority or "study in croatia" not in text.casefold()
         or not HOME_POLICY_ANCHORS <= home_anchors(footer)
         or any(nodes(root, tag) for tag in ("base", "form", "area", "object", "embed", "iframe"))
@@ -2791,6 +2818,24 @@ def institutional_about(root, links):
         print("Portal identity checks:", json.dumps({
             "authority": bool(authority), "heading": heading == "about us",
             "canonical": canonical == [INPUTS["about"]["url"]],
+            "canonical_count": len(canonical),
+            "self_link": self_link,
+            "canonical_routes": [urllib.parse.urlsplit(url).path
+                                 for url in canonical[:2]
+                                 if re.fullmatch(r"/[a-z0-9/-]{0,88}",
+                                                 urllib.parse.urlsplit(url).path)],
+            "resource_schemes": sorted({
+                urllib.parse.urlsplit(url).scheme[:12]
+                for tag, rel, url in links if tag == "link" and rel == "preconnect"
+            }),
+            "other_schemes": sorted({
+                urllib.parse.urlsplit(url).scheme[:12] for url in external
+            }),
+            "agency_paths": sorted({
+                urllib.parse.urlsplit(url).path for url in external
+                if url.startswith("https://www.ampeu.hr/")
+                and re.fullmatch(r"/[a-z0-9/-]{0,88}", urllib.parse.urlsplit(url).path)
+            }),
             "policy": HOME_POLICY_ANCHORS <= home_anchors(footer),
             "unreviewed_routes": len(external),
             "resource_roles": sorted(roles)[:8],
