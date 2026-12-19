@@ -1364,7 +1364,9 @@ def post_mobility_obligations(data, today):
         prose.casefold(),
     )
     excludes = re.compile(
-        r"\b(?:20\d\d|application(?:s)?|apply|eligible|eligibility|"
+        r"\b(?:20\d\d|applications|apply|eligible|eligibility|"
+        r"application (?:deadline|round|opens?|form|period)|"
+        r"(?:submit|new|open) (?:an? )?application|"
         r"new call|opening|reopened|scholarships? available|awards?|"
         r"CZK|EUR|USD|copyright|scraping|automated|robots|prohibited|"
         r"licen[cs]e|terms of use)\b|[€$]", re.I
@@ -1376,6 +1378,10 @@ def post_mobility_obligations(data, today):
         return False
     for caption, destination in links:
         target = urllib.parse.urlsplit(destination)
+        if (target.scheme == "mailto" and not target.query and not target.netloc
+                and re.fullmatch(r"[^@\s:/]+@(?:[a-z0-9-]+\.)*cuni\.cz", target.path)
+                and caption.strip() and not excludes.search(caption)):
+            continue
         if (target.scheme != "https"
                 or not re.fullmatch(r"(?:[a-z0-9-]+\.)*cuni\.cz", target.netloc)
                 or not target.path or not caption.strip()
@@ -1399,6 +1405,17 @@ def reviewed_completion(text):
     print("Mobility completion review:", json.dumps({
         "text_length": len(prose),
         "links": len(data["links"]),
+        "link_kinds": [
+            (urllib.parse.urlsplit(url).hostname or "unknown")[:80]
+            if urllib.parse.urlsplit(url).scheme == "https" else "non-https"
+            for _, url in data["links"][:4]
+        ],
+        "report_captions": [bool(re.search(
+            r"\b(?:report|confirmation|certificate|form)\b", caption, re.I
+        )) for caption, _ in data["links"][:4]],
+        "application_deadline": bool(re.search(
+            r"\bapplication (?:deadline|period|round)\b", prose, re.I
+        )),
         "official_links": sum(
             (urllib.parse.urlsplit(url).hostname or "").endswith(".cuni.cz")
             or urllib.parse.urlsplit(url).hostname == "cuni.cz"
