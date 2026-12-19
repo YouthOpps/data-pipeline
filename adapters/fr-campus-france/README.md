@@ -7,7 +7,11 @@ programme's presence does not establish a currently open application round.
 
 ## Public access and factual scope
 
-The public application names `js/ilangular.b81726ae.js`. Its literal `iwConfig`
+The public application previously named `js/ilangular.b81726ae.js`. The current
+homepage must name exactly one `js/ilangular.<eight lowercase hex digits>.js`
+bundle on its original HTTPS origin. Off-site scripts, conflicting attributes,
+non-root bases, query strings and unreviewed route changes stop collection.
+The adapter reads the script as text only. Its literal `iwConfig`
 names `https://bourses-api.campusfrance.org/`; `programWS.getPrograms` retrieves
 `sgetgrants/en` anonymously. The public client's share function constructs
 `https://campusbourses.campusfrance.org/ws/cfgrant.php?id=<bourseId>_en`.
@@ -183,6 +187,31 @@ all be verified. Generic parser errors, changed routes/legal scope/frontiers,
 retained holds, pending physical work and IO failures remain conservative.
 A failed factual review preserves last-good records while healthy owned pacing
 can still be exported; it cannot silently reset the publisher journal.
+
+### December homepage review for #365
+
+[Run 49531476772](https://github.com/YouthOpps/data-pipeline/actions/runs/49531476772)
+stopped at the single homepage bundle-name check after the robots and HTML
+responses. Owned archive 16874172338 contains the complete assessed inventory
+request receipt. Its request and completion IDs match. The semantic check left
+the outer transaction open before the application script was requested.
+The original workflow and adapter are bound to commit
+`4fd2f17b0a35a73cf87bb1013b5a636e1cf00857`.
+The original decoded Actions log SHA-256 is
+`b670313064d98579bddb4260076c7f389e83bc966ac7aebb6da82b7f5eb06a66`.
+
+The exact next [job](https://github.com/YouthOpps/data-pipeline/actions/runs/49740972423)
+failed merging that state before any access. [Run 49919182102](https://github.com/YouthOpps/data-pipeline/actions/runs/49919182102),
+[run 50135841895](https://github.com/YouthOpps/data-pipeline/actions/runs/50135841895)
+and [run 50368891047](https://github.com/YouthOpps/data-pipeline/actions/runs/50368891047)
+each stopped on missing predecessor artifacts during restoration. The adapter
+checks this exact job sequence, immutable code and workflow, empty artifact
+inventories and the owned archive and state digests. It binds the original
+receipt to the original owner, settles only that reviewed outer check in a
+copy, and raises completion and delay floors conservatively. Any new owner,
+unassessed receipt, hold or altered evidence invalidates this migration.
+The existing route, policy, taxonomy and two complete inventory checks still
+apply. No current publication is inferred from this historical receipt.
 
 ## Run and publication
 
