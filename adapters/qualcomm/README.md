@@ -21,3 +21,9 @@ The independently reviewed complete native run classified 125 candidate details,
 Production clears the previous Qualcomm records when both complete sitemap reads identify real requisitions, agree on the relevant partitions, and confirm an empty youth candidate set. It also clears the source when every verified candidate falls outside the scope. A missing or malformed job inventory, a changed candidate set, or a changing partition during confirmation of an empty candidate set preserves the last successful data. The original nonpublishing qualification test still requires at least one eligible record.
 
 An explicit `Cf-Mitigated: challenge` response header places this source on hold before the adapter reads the body, including on a robots response. A simultaneous HTTP 429 also retains the source’s cooldown. An ordinary robots 403 still follows the existing unavailable-robots policy.
+
+A publisher noindex or none directive for robots or the YouthOpps crawler
+excludes that detail. The reader accepts JSON-LD MIME parameters, schema.org
+type URLs and graph objects. Identical repeated postings count once.
+Duplicate keys, distinct postings and missing facts without a noindex directive
+stop the refresh. Diagnostics report the native ID and posting count only.
