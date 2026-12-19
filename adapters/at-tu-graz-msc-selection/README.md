@@ -22,3 +22,9 @@ archive stays unchanged. All nine timing observations, restrictions, historical
 policy and unknown-history flags remain. Startup still waits at least 60 seconds
 and obtains new robots rules before requesting the application page.
 Any other pending owner or blocked state still prevents collection.
+
+The calendar parser accepts a real third-level heading or its styled equivalent,
+a short or full second academic year, and conventional range separators. The
+registration window must still belong to one explicit academic year. It cannot
+come from ranking dates. Diagnostics expose only the validation rule, field
+counts, closure indicator and bounded registration dates.
