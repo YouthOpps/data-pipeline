@@ -484,3 +484,11 @@ and unknown historical rate provenance. Later normal runs restore their own
 newest authenticated state without falling back to this native artifact. The
 retired native workflow/attempt frontiers remain checked before access, without
 depending on historical artifacts surviving their retention periods.
+
+### December host labels
+
+[Run 50368280244](https://github.com/YouthOpps/data-pipeline/actions/runs/50368280244)
+reported the structured host label `China` (`CN`). The
+[previous snapshot](https://github.com/YouthOpps/data-source/blob/c3e848f24d87ff46fce78dbc666e948b704a63e3/datas/de-rausvonzuhaus/metadata.json)
+reported `Hongkong` (`HK`). The two mapping lists must have equal lengths.
+Unknown labels still stop collection and preserve the previous dataset.

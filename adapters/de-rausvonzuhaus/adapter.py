@@ -43,11 +43,12 @@ _COUNTRIES = dict(
         "Griechenland|Niederlande|Nepal|Kenia|Philippinen|Indonesien|Litauen|"
         "Italien|Kasachstan|Albanien|Brasilien|Bolivien|Mosambik|Kosovo|"
         "Bosnien und Herzegowina|Lesotho|Ungarn|Argentinien|Guatemala|Mexiko|"
-        "Schweden|Japan|Sambia|Bulgarien|Madagaskar".split("|"),
+        "Schweden|Japan|Sambia|Bulgarien|Madagaskar|China|Hongkong".split("|"),
         "FR US DE KR IS AT TG EC IN UG TZ TH KH CO RS GE PE GH ZA RW GB AU IE "
         "NO BE CA ES RO CR PT EE FI NZ PL CH KG DK NA BW VN IL FJ DO MW CZ CL "
         "GR NL NP KE PH ID LT IT KZ AL BR BO MZ XK BA LS "
-        "HU AR GT MX SE JP ZM BG MG".split(),
+        "HU AR GT MX SE JP ZM BG MG CN HK".split(),
+        strict=True,
     )
 )
 
