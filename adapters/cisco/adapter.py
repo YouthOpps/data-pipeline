@@ -1890,23 +1890,82 @@ def timestamp(value, field):
     return stamp.isoformat().replace("+00:00", "Z")
 
 
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("Duplicate JSON field")
+        result[key] = value
+    return result
+
+
+def job_postings(document):
+    """Inspect JSON-LD nodes and explicit graphs, never arbitrary subobjects."""
+    nodes = document if isinstance(document, list) else [document]
+    for node in nodes:
+        if not isinstance(node, dict):
+            raise AdapterError("Invalid Cisco structured node")
+        types = node.get("@type", [])
+        if isinstance(types, str):
+            types = [types]
+        if not isinstance(types, list) or not all(
+                isinstance(value, str) for value in types):
+            raise AdapterError("Invalid Cisco structured type")
+        if any(value in {"JobPosting", "https://schema.org/JobPosting",
+                         "http://schema.org/JobPosting"} for value in types):
+            yield node
+        if "@graph" in node:
+            yield from job_postings(node["@graph"])
+
+
+def application_detail(text):
+    assignments = list(re.finditer(r"phApp\.ddo\s*=\s*", text))
+    if len(assignments) != 1:
+        return {}
+    try:
+        payload = json.JSONDecoder().raw_decode(text[assignments[0].end():])[0]
+        detail = payload["jobDetail"]
+    except (ValueError, KeyError, TypeError):
+        return {}
+    return detail if isinstance(detail, dict) else {}
+
+
 def parse_detail(text, card):
     root = Document(text).root
-    jobs = []
-    for node in root.nodes(lambda n: n.tag == "script" and n.attrs.get("type")
-                           == "application/ld+json"):
+    job = None
+    fingerprint = None
+    for node in root.nodes(lambda n: n.tag == "script"):
+        mime = (node.attrs.get("type") or "").partition(";")[0].strip().lower()
+        if mime != "application/ld+json":
+            continue
         raw = "".join(c for c in node.children if isinstance(c, str))
         try:
-            document = json.loads(raw)
+            document = json.loads(raw, object_pairs_hook=unique_fields)
+            for item in job_postings(document):
+                encoded = json.dumps(item, sort_keys=True, allow_nan=False)
+                if fingerprint is not None and encoded != fingerprint:
+                    raise AdapterError("Conflicting Cisco JobPosting objects")
+                job, fingerprint = item, encoded
         except (ValueError, TypeError) as error:
             raise AdapterError("Invalid Cisco structured data") from error
-        documents = document if isinstance(document, list) else [document]
-        for item in documents:
-            if isinstance(item, dict) and item.get("@type") == "JobPosting":
-                jobs.append(item)
-    if len(jobs) != 1:
-        raise AdapterError("Cisco page lacks one exact JobPosting")
-    job = jobs[0]
+    if job is None:
+        detail = application_detail(text)
+
+        def metric(name):
+            value = detail.get(name)
+            if type(value) is int and 0 <= value <= 999999:
+                return value
+            return "unknown"
+
+        closed = bool(re.search(
+            r"\b(?:this|the) (?:job|position|vacancy) "
+            r"(?:you are (?:trying to apply for|looking for) )?"
+            r"(?:is no longer available|has been filled|is closed|"
+            r"has expired)\b", root.text(), re.I))
+        raise AdapterError(
+            f"Cisco JobPosting missing for {card['id']}; "
+            f"jobDetail status={metric('status')} hits={metric('hits')} "
+            f"totalHits={metric('totalHits')} closed_message={closed}")
     identifier = job.get("identifier")
     if (not isinstance(identifier, dict) or identifier.get("name") != "Cisco" or
             str(identifier.get("value")) != card["id"]):
@@ -1930,26 +1989,24 @@ def parse_detail(text, card):
             r"(?:join|register for) (?:our |the )?talent (?:community|pool)",
             plain, re.I):
         return None, "potential-only-registration"
-    assignments = list(re.finditer(r"phApp\.ddo\s*=\s*", text))
-    if len(assignments) != 1:
-        raise AdapterError(
-            "Cisco current application state missing or ambiguous")
+    detail = application_detail(text)
     try:
-        detail = json.JSONDecoder().raw_decode(
-            text[assignments[0].end():])[0]["jobDetail"]
         current = detail["data"]["job"]
-    except (ValueError, KeyError, TypeError) as error:
+    except (KeyError, TypeError) as error:
         raise AdapterError(
             "Cisco current application state malformed") from error
-    if (detail.get("status") != 200 or detail.get("hits") != 1 or
+    if (not isinstance(current, dict) or
+            detail.get("status") != 200 or detail.get("hits") != 1 or
             detail.get("totalHits") != 1 or
             str(current.get("jobId")) != card["id"] or
             str(current.get("reqId")) != card["id"] or current.get("jobSeqNo")
             != "CISCISGLOBAL" + card["id"] + "EXTERNALENGLOBAL" or
             current.get("title") != title):
         raise AdapterError("Cisco current application identity differs")
-    if current.get("postingStatus") != "OPEN":
+    if current.get("postingStatus") == "CLOSED":
         return None, "not-open-current-application"
+    if current.get("postingStatus") != "OPEN":
+        raise AdapterError("Unassessed Cisco posting status")
     apply = urllib.parse.urlsplit(current.get("applyUrl", ""))
     if (apply.scheme != "https" or
             apply.hostname != "cisco.wd5.myworkdayjobs.com" or apply.username or
