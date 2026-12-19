@@ -46,6 +46,11 @@ resolved none of seven fragments as direct panel IDs. A fragment may also
 identify the unique wrapper containing one button. Its control must identify
 the actual nonempty panel. Dated titles can use an optional colon, date
 punctuation or the short label “deadline”. Ambiguous destinations still fail.
+[Run 50503760692](https://github.com/YouthOpps/data-pipeline/actions/runs/50503760692)
+resolved all seven buttons but found no matching dated heading. A linked
+panel can supply its own explicitly labelled application deadline in English,
+day.month.year or ISO format. Multiple different deadlines, yearless dates
+without complete evidence, missing countries and mismatches still fail.
 The current section may be titled “Competitions currently open” or “Application
 rounds currently open.” The publisher's four-dash row explicitly reports zero
 open rounds. The adapter can still index officially announced upcoming rounds
