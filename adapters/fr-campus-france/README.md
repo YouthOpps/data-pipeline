@@ -8,8 +8,16 @@ programme's presence does not establish a currently open application round.
 ## Public access and factual scope
 
 The public application previously named `js/ilangular.b81726ae.js`. The current
-homepage must name exactly one `js/ilangular.<eight lowercase hex digits>.js`
-bundle on its original HTTPS origin. Off-site scripts, conflicting attributes,
+homepage must name exactly one primary bundle on the original HTTPS origin.
+The legacy entry is `js/ilangular.<eight lowercase hex digits>.js`.
+[Run 50501222723](https://github.com/YouthOpps/data-pipeline/actions/runs/50501222723)
+identified exactly two new local script references, `polyfills-EZ4WMEN6.js`
+and `main-PNGZRVIY.js`. For this layout the original client entry must have
+an eight-character uppercase alphanumeric suffix and a matching single
+polyfills reference. Only the main script is read. No code is executed,
+no imported modules are retrieved and no new service route is admitted.
+The reviewed configuration, taxonomy and terms remain mandatory before
+catalogue access. Off-site scripts, conflicting attributes,
 non-root bases, query strings and unreviewed route changes stop collection.
 The adapter reads the script as text only. Its literal `iwConfig`
 names `https://bourses-api.campusfrance.org/`; `programWS.getPrograms` retrieves
@@ -180,7 +188,8 @@ December 2 log suppresses the underlying download cause, so that historical
 incident is classified only as a proven pre-request failure, not as a proven
 HTTP status or network error.
 
-Only the missing or ambiguous public bundle check and the two explicit
+Only a missing or ambiguous public bundle, a new main bundle awaiting route
+review and the two explicit
 financial-support taxonomy guards may settle an otherwise clean semantic
 deferral. Their exact homepage or script-response receipt,
 logical/physical owners, durable generation, locks, constraints and close must
@@ -224,7 +233,10 @@ original chain may complete that outer semantic check. Future missing bundle
 checks fail collection and report only counts and up to twelve bounded local
 script paths. They cannot follow any new path. A settled homepage must be
 bound to the actual inventory receipt, exact original URL and healthy owned
-journal. Policy, refusal, transport, changed paths or ownership failures are
+journal. A complete new main script may emit bounded public route labels,
+module names and support-type matches for review. A route mismatch stops the
+refresh without contacting the catalogue. It can settle only the exact healthy
+script receipt. Policy, refusal, transport, foreign paths or ownership failures are
 never classified as a bundle review.
 
 ## Run and publication
