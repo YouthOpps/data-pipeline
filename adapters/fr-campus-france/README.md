@@ -180,8 +180,9 @@ December 2 log suppresses the underlying download cause, so that historical
 incident is classified only as a proven pre-request failure, not as a proven
 HTTP status or network error.
 
-Only the two explicit complete financial-support taxonomy review guards may
-settle an otherwise clean semantic deferral. Their exact script-response receipt,
+Only the missing or ambiguous public bundle check and the two explicit
+financial-support taxonomy guards may settle an otherwise clean semantic
+deferral. Their exact homepage or script-response receipt,
 logical/physical owners, durable generation, locks, constraints and close must
 all be verified. Generic parser errors, changed routes/legal scope/frontiers,
 retained holds, pending physical work and IO failures remain conservative.
@@ -212,6 +213,19 @@ copy, and raises completion and delay floors conservatively. Any new owner,
 unassessed receipt, hold or altered evidence invalidates this migration.
 The existing route, policy, taxonomy and two complete inventory checks still
 apply. No current publication is inferred from this historical receipt.
+
+[Production attempt 50500662550](https://github.com/YouthOpps/data-pipeline/actions/runs/50500662550)
+restored the reviewed state above, then received an assessed homepage with
+no unique reviewed bundle. Archive 17314783263 retains a completed physical
+inventory receipt, job 155823053643 and head
+`aaacaa62c1293d8851e6e31d517d735ba35d13ca`. The two reviewed attempts have
+distinct exact receipt hashes. Only the exact second owner following the
+original chain may complete that outer semantic check. Future missing bundle
+checks fail collection and report only counts and up to twelve bounded local
+script paths. They cannot follow any new path. A settled homepage must be
+bound to the actual inventory receipt, exact original URL and healthy owned
+journal. Policy, refusal, transport, changed paths or ownership failures are
+never classified as a bundle review.
 
 ## Run and publication
 

@@ -1990,28 +1990,45 @@ _APPLICATION_GAPS = {
 }
 
 
-def verify_application_history():
+_ROTATION_OWNER = (50500662550, 1, SOURCE_ID)
+_ROTATION_HEAD = "aaacaa62c1293d8851e6e31d517d735ba35d13ca"
+_ROTATION_SOURCE = "7a46bb3837b2c291704e1de830fd4d688ad528a863b0f2cda2eb12c990839ead"
+
+
+def verify_application_history(owner=_APPLICATION_OWNER):
     expected = [_APPLICATION_OWNER] + [
         (run, 1, SOURCE_ID) for run in _APPLICATION_GAPS
     ]
+    if owner == _ROTATION_OWNER:
+        expected.append(owner)
     if [row[2:] for row in _FAMILY_HISTORY[-len(expected):]] != expected:
         raise AdapterError("Application review history changed", "access")
 
 
 def resolve_application_change(identity, state):
-    """Recognize only the fully settled UI receipt preceding the four gaps."""
-    if identity != _APPLICATION_OWNER:
+    """Settle only the two reviewed logical misses with closed UI receipts."""
+    if identity == _ROTATION_OWNER:
+        job_id = 155823053643
+        head = _ROTATION_HEAD
+        finished = "2026-12-19T14:47:46Z"
+        digest = "6792d5f49d250949e18f4aa8ffce26ccd5358b8fc2bbfd00faa9ad28bc6aa6fd"
+    elif identity == _APPLICATION_OWNER:
+        job_id = 152496615710
+        head = _DECEMBER_HEAD
+        finished = "2026-12-15T11:41:41Z"
+        digest = "edec60d55e213247564bbe4fc1e2204c1d3c15c34334188f070a90a7382f8c62"
+    else:
         return state
-    verify_application_history()
+    verify_application_history(identity)
     jobs = _EXACT_JOBS[identity[:2]]
     if (
         len(jobs) != 1
-        or jobs[0]["id"] != 152496615710
-        or jobs[0]["head_sha"] != _DECEMBER_HEAD
-        or jobs[0]["completed_at"] != "2026-12-15T11:41:41Z"
+        or jobs[0]["id"] != job_id
+        or jobs[0]["head_sha"] != head
+        or jobs[0]["completed_at"] != finished
         or jobs[0]["conclusion"] != "failure"
         or hashlib.sha256(canonical_state(state)).hexdigest()
-        != "edec60d55e213247564bbe4fc1e2204c1d3c15c34334188f070a90a7382f8c62"
+        != digest
         or not state["in_flight"]
         or state["blocked"]
         or state["flight_kind"] != "policy"
@@ -2829,6 +2846,8 @@ class ApplicationScripts(HTMLParser):
     def __init__(self):
         super().__init__()
         self.bundles = []
+        self.assets = []
+        self.external_scripts = 0
         self.base = None
 
     def handle_starttag(self, tag, attrs):
@@ -2843,6 +2862,12 @@ class ApplicationScripts(HTMLParser):
         if tag != "script":
             return
         urls = [value or "" for key, value in attrs if key == "src"]
+        if len(urls) == 1:
+            self.external_scripts += 1
+            name = urls[0].removeprefix(WEBSITE_URL)
+            if (len(self.assets) < 12 and len(name) <= 80
+                    and re.fullmatch(r"(?:\./|/)?(?:[\w-]+/){0,3}[\w.-]+\.js", name, re.ASCII)):
+                self.assets.append(name)
         if not any("ilangular." in value for value in urls):
             return
         if len(urls) != 1:
@@ -2862,7 +2887,12 @@ def application_bundle(home):
     parser.feed(home)
     parser.close()
     if len(parser.bundles) != 1:
-        raise AdapterError("Reviewed public application changed", "access")
+        print("CampusBourses UI inventory:", json.dumps({
+            "scripts": parser.external_scripts,
+            "local_assets": parser.assets,
+            "reviewed_matches": len(parser.bundles),
+        }), file=sys.stderr)
+        raise BundleReviewDeferred("Public bundle inventory requires review")
     return parser.bundles[0]
 
 
@@ -4270,6 +4300,10 @@ class ContentReviewDeferred(AdapterError):
         self.url = _LAST_RESPONSE_URL
 
 
+class BundleReviewDeferred(ContentReviewDeferred):
+    """The fully assessed homepage did not name a unique reviewed bundle."""
+
+
 def check_deadline():
     if _PHASE_END is None or _RUN_END is None:
         raise AdapterError(
@@ -4570,19 +4604,27 @@ def clean_semantic_deferral(error):
         or error.receipt is None
         or error.receipt != _LAST_RESPONSE_RECEIPT
         or not isinstance(error.url, str)
-        or not error.url.startswith(WEBSITE_URL)
-        or not _SCRIPT_PATH.fullmatch(error.url[len(WEBSITE_URL):])
+        or error.url != _LAST_RESPONSE_URL
         or _REQUEST_FRAMES
         or _ACTIVE_REQUEST_ID
         or _GUARD_FATAL
         or _PUBLISHER_GATE_FAILED
     ):
         return False
+    homepage = type(error) is BundleReviewDeferred
+    if homepage:
+        if error.url != SOURCE_URL:
+            return False
+    elif (type(error) is not ContentReviewDeferred
+          or not error.url.startswith(WEBSITE_URL)
+          or not _SCRIPT_PATH.fullmatch(error.url[len(WEBSITE_URL):])):
+        return False
     with locked_budget():
         state = load_budget()
         journal_verify()
         valid = (
             state["in_flight"]
+            and state["request_inventory"] is homepage
             and not state["blocked"]
             and state["rate_limit_until"] <= time.time()
             and state["flight_id"] == _ACTIVE_FLIGHT_ID
@@ -5098,6 +5140,12 @@ def verified_predecessor_artifact(identity):
         raise AdapterError(
             "Invalid Campus France owned artifact binding", "access"
         )
+    if identity == _ROTATION_OWNER and (
+        v["id"] != 17314783263
+        or v["size_in_bytes"] != 732
+        or v["digest"] != "sha256:c5270617bd6ae516d7781ca2d435b083da2641af70ef67eca6a377f38ef113d6"
+    ):
+        raise AdapterError("UI rotation archive differs", "access")
     if identity == _APPLICATION_OWNER and (
         v["id"] != 16874172338
         or v["size_in_bytes"] != 732
@@ -5332,6 +5380,11 @@ def decode_owned_payload(identity, artifact_id, envelope):
         ).hexdigest()
     ):
         raise AdapterError("Campus France producer code differs", "access")
+    if identity == _ROTATION_OWNER and (
+        envelope["adapter_sha256"] != _ROTATION_SOURCE
+        or set(envelope) != base | {"state", "state_sha256"}
+    ):
+        raise AdapterError("UI rotation envelope differs", "access")
     if identity == _APPLICATION_OWNER and (
         envelope["adapter_sha256"] != _DECEMBER_SOURCE
         or set(envelope) != base | {"state", "state_sha256"}
