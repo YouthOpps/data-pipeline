@@ -484,3 +484,10 @@ and unknown historical rate provenance. Later normal runs restore their own
 newest authenticated state without falling back to this native artifact. The
 retired native workflow/attempt frontiers remain checked before access, without
 depending on historical artifacts surviving their retention periods.
+
+### China host label
+
+[Run 50368280244](https://github.com/YouthOpps/data-pipeline/actions/runs/50368280244)
+reported the structured host label `China`. It maps to `CN`. The two mapping
+lists must have equal lengths. Unrecognized labels still stop collection before
+publication, preserving the previous dataset.
