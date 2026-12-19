@@ -2550,10 +2550,36 @@ def hub_frontier(body, headers):
     return hashlib.sha256(frontier).hexdigest()
 
 
+def master_mind_evidence(body):
+    """Report only bounded programme indicators and same-site scholarship paths."""
+    _, article = reviewed_article(body, "master-mind")
+    origin = INPUTS["master-mind"]["url"]
+    paths = set()
+    for item in nodes(article, "a"):
+        url = urllib.parse.urljoin(origin, item.attrs.get("href") or "")
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme == "https" and parsed.netloc == "www.studyinflanders.be"
+                and not parsed.query and not parsed.fragment
+                and re.fullmatch(r"/scholarships/[a-z0-9/-]{1,140}", parsed.path)):
+            paths.add(parsed.path)
+    text = article.text().casefold()
+    return {
+        "paths": sorted(paths)[:16],
+        "years": sorted(set(re.findall(r"\b20[2-3][0-9]\b", text)))[:8],
+        "closed": bool(re.search(r"\b(?:closed|no longer open)\b", text)),
+        "eligibility": "eligib" in text,
+        "tuition": "tuition" in text,
+        "application": "appl" in text,
+    }
+
+
 def read_input(key):
     info = INPUTS[key]
     _, headers, body = fetch_public(info["url"])
     digest = hub_frontier(body, headers) if key == "hub" else html_fingerprint(body, key)
+    if key == "master-mind":
+        print("Master Mind evidence:", json.dumps(master_mind_evidence(body)),
+              file=sys.stderr)
     if digest != info["sha256"]:
         raise AdapterError(
             "Reviewed facts or frontier changed: " + key, "parse"
@@ -2562,7 +2588,10 @@ def read_input(key):
 
 
 def read_pages():
-    return {key: read_input(key) for key in INPUTS}
+    # Validate the current parent before potentially retired child routes.
+    first = ("hub", "master-mind")
+    ordered = [*first, *(key for key in INPUTS if key not in first)]
+    return {key: read_input(key) for key in ordered}
 
 
 def parse_inventory(pages):
