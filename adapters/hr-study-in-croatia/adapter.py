@@ -2891,6 +2891,42 @@ def about_fingerprint(text, links, root=None):
     raise AdapterError("Reviewed source facts/frontier changed: about", "parse")
 
 
+def equivalent_article_digest(text, links, key):
+    """Reconstruct only equivalent self links and optional resource hints."""
+    def digest(entries):
+        facts = json.dumps({"text": text, "links": sorted(entries)},
+                           ensure_ascii=False, separators=(",", ":"))
+        return hashlib.sha256(facts.encode()).hexdigest()
+
+    original = digest(links)
+    expected = INPUTS[key]["sha256"]
+    if original == expected:
+        return original
+    self_url = INPUTS[key]["url"]
+    path = urllib.parse.urlsplit(self_url).path
+    short = "/" + path.rstrip("/").rsplit("/", 1)[-1] + "/"
+    aliases = {self_url, path, short, SOURCE_URL.rstrip("/") + short}
+    aliases |= {url.rstrip("/") for url in aliases}
+    canonical = [url for tag, rel, url in links if tag == "link" and rel == "canonical"]
+    if len(canonical) != 1 or canonical[0] not in aliases:
+        return original
+    hints = set()
+    for tag, rel, url in links:
+        if tag != "link" or rel != "preconnect":
+            continue
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme == "https" and parsed.netloc and not parsed.username
+                and not parsed.password and parsed.path in {"", "/"}
+                and not parsed.query and not parsed.fragment):
+            hints.add((tag, rel, url))
+    fixed = set(links) - {("link", "canonical", canonical[0])}
+    for remaining in (fixed, fixed - hints):
+        for alias in aliases:
+            if digest(remaining | {("link", "canonical", alias)}) == expected:
+                return expected
+    return original
+
+
 def html_fingerprint(body, key=None):
     """Guard all material prose and literal links, excluding reviewed chrome."""
     root = document_root(body.decode("utf-8", "strict"))
@@ -2934,9 +2970,7 @@ def html_fingerprint(body, key=None):
         raise AdapterError("Unexpected news display date: " + key, "parse")
     if key == "about":
         return about_fingerprint(root.text(), links, root)
-    facts = json.dumps({"text": root.text(), "links": links},
-                       ensure_ascii=False, separators=(",", ":"))
-    return hashlib.sha256(facts.encode()).hexdigest()
+    return equivalent_article_digest(root.text(), links, key)
 
 
 def home_anchors(node):

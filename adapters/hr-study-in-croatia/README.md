@@ -4,6 +4,13 @@ Collects the official Agency for Mobility and EU Programmes portal's bounded pub
 
 ## Reviewed inventory
 
+[Run 50505382163](https://github.com/YouthOpps/data-pipeline/actions/runs/50505382163)
+found a different canonical and preconnect hints on the cookie statement.
+An article can match the original reviewed digest using an equivalent
+portal self URL and omitting HTTPS preconnect origins. The complete text,
+material links, stylesheets and all anchors must still reproduce the exact
+previous digest. No new digest is approved by this comparison.
+
 [Run 50504815815](https://github.com/YouthOpps/data-pipeline/actions/runs/50504815815)
 identified a changed bilateral article. Check the portal, three policy pages
 and homepage before reviewing other inputs. Each changed non-policy HTML
