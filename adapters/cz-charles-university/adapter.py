@@ -22,6 +22,7 @@ import re
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -1354,6 +1355,25 @@ def reviewed_fsv(url, section):
     return year, closes, study_closes, payment, scholarship[2]
 
 
+def reviewed_completion(text):
+    """Recheck the complete obligations with equivalent document typography."""
+    data = json.loads(text)
+    prose = unicodedata.normalize("NFC", data["text"]).replace("\u00ad", "")
+    data["text"] = re.sub(r" (?=[,.;:!?](?:\s|$))", "", prose)
+    canonical = json.dumps(data, ensure_ascii=False, sort_keys=True)
+    if hashlib.sha256(canonical.encode()).hexdigest() == MOBILITY_CONDITIONS["completion"]:
+        return True
+    print("Mobility completion review:", json.dumps({
+        "text_length": len(prose),
+        "links": len(data["links"]),
+        "durations": re.findall(
+            r"\b[0-9]{1,3} (?:working |calendar )?(?:days?|weeks?|months?)\b", prose, re.I
+        )[:8],
+        "years": sorted(set(re.findall(r"\b20[0-9]{2}\b", prose)))[:8],
+    }), file=sys.stderr)
+    return False
+
+
 def review_page(key, url, section):
     """Reject a factual change before fetching the rest of the source inventory."""
     if key == "international":
@@ -1365,6 +1385,8 @@ def review_page(key, url, section):
     if key == "mobility":
         for name, text in mobility_sections(section, url).items():
             if hashlib.sha256(text.encode()).hexdigest() != MOBILITY_CONDITIONS[name]:
+                if name == "completion" and reviewed_completion(text):
+                    continue
                 raise AdapterError(
                     "Mobility Fund conditions changed; review section: " + name,
                     "parse",
