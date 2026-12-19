@@ -40,8 +40,6 @@ PUBLISHER_TYPE = "public-institution"
 ATTRIBUTION = "Source: CampusBourses / Campus France"
 SERVICE_URL = "https://bourses-api.campusfrance.org/"
 INDEX_URL = SERVICE_URL + "sgetgrants/en"
-SCRIPT_PATH = "js/ilangular.b81726ae.js"
-SCRIPT_URL = WEBSITE_URL + SCRIPT_PATH
 POLICY_URL = (
     "https://www.campusfrance.org/fr/conditions-generales-d-utilisation"
 )
@@ -1940,6 +1938,103 @@ def artifact_prewire_pins():
     return _ARTIFACT_PREWIRE
 
 
+# Issue 365. The four later jobs failed in restoration before publisher access.
+_DECEMBER_HEAD = "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857"
+_DECEMBER_SOURCE = "8efe812ca16029f80b83e08cfa1e6c4f2fd431485da7accaa5941013b177b2e0"
+_APPLICATION_OWNER = (49531476772, 1, SOURCE_ID)
+_APPLICATION_GAPS = {
+    49740972423: {
+        "head": _DECEMBER_HEAD,
+        "job_id": 153229310507,
+        "run_started_at": "2026-12-16T07:08:17Z",
+        "started_at": "2026-12-16T07:08:20Z",
+        "completed_at": "2026-12-16T07:09:29Z",
+        "source_blob": "1a8d032e1fb0d32d4fe27d5ab3ef6f9498c3f53a",
+        "source_sha256": _DECEMBER_SOURCE,
+        "workflow_blob": "eec160b01d516ce2ff7b2950bf614f10ef23c661",
+        "log_sha256": "5615e68d95229cdfd7ee83a6e5f7f19a3de90db92b3ae3784185957912ff18e0",
+    },
+    49919182102: {
+        "head": _DECEMBER_HEAD,
+        "job_id": 153852913262,
+        "run_started_at": "2026-12-16T22:18:48Z",
+        "started_at": "2026-12-16T22:18:51Z",
+        "completed_at": "2026-12-16T22:20:06Z",
+        "source_blob": "1a8d032e1fb0d32d4fe27d5ab3ef6f9498c3f53a",
+        "source_sha256": _DECEMBER_SOURCE,
+        "workflow_blob": "eec160b01d516ce2ff7b2950bf614f10ef23c661",
+        "log_sha256": "bbaaebd5576a54dc63afa766bd242dbfe33ffc694cad0caabfbb3f9b439fc79a",
+    },
+    50135841895: {
+        "head": _DECEMBER_HEAD,
+        "job_id": 154595029720,
+        "run_started_at": "2026-12-17T19:15:22Z",
+        "started_at": "2026-12-17T19:15:30Z",
+        "completed_at": "2026-12-17T19:16:35Z",
+        "source_blob": "1a8d032e1fb0d32d4fe27d5ab3ef6f9498c3f53a",
+        "source_sha256": _DECEMBER_SOURCE,
+        "workflow_blob": "eec160b01d516ce2ff7b2950bf614f10ef23c661",
+        "log_sha256": "acc820be27c783f457d66c2a2c0586b31bb8f14206541cd57d5907c628147e0a",
+    },
+    50368891047: {
+        "head": _DECEMBER_HEAD,
+        "job_id": 155390220296,
+        "run_started_at": "2026-12-18T19:13:03Z",
+        "started_at": "2026-12-18T19:13:09Z",
+        "completed_at": "2026-12-18T19:14:14Z",
+        "source_blob": "1a8d032e1fb0d32d4fe27d5ab3ef6f9498c3f53a",
+        "source_sha256": _DECEMBER_SOURCE,
+        "workflow_blob": "eec160b01d516ce2ff7b2950bf614f10ef23c661",
+        "log_sha256": "3918f699f6a282e6d5a3ec018523d4220296ad15b8b0367486698fc165eea1a1",
+    },
+}
+
+
+def verify_application_history():
+    expected = [_APPLICATION_OWNER] + [
+        (run, 1, SOURCE_ID) for run in _APPLICATION_GAPS
+    ]
+    if [row[2:] for row in _FAMILY_HISTORY[-len(expected):]] != expected:
+        raise AdapterError("Application review history changed", "access")
+
+
+def resolve_application_change(identity, state):
+    """Recognize only the fully settled UI receipt preceding the four gaps."""
+    if identity != _APPLICATION_OWNER:
+        return state
+    verify_application_history()
+    jobs = _EXACT_JOBS[identity[:2]]
+    if (
+        len(jobs) != 1
+        or jobs[0]["id"] != 152496615710
+        or jobs[0]["head_sha"] != _DECEMBER_HEAD
+        or jobs[0]["completed_at"] != "2026-12-15T11:41:41Z"
+        or jobs[0]["conclusion"] != "failure"
+        or hashlib.sha256(canonical_state(state)).hexdigest()
+        != "edec60d55e213247564bbe4fc1e2204c1d3c15c34334188f070a90a7382f8c62"
+        or not state["in_flight"]
+        or state["blocked"]
+        or state["flight_kind"] != "policy"
+        or state["request_outcome"] != "response_assessed"
+        or state["request_id"] != state["completed_request_id"]
+        or not state["request_inventory"]
+        or not state["flight_started"] <= state["request_started"] <= state["completed"]
+    ):
+        raise AdapterError("Application change receipt differs", "access")
+    # Only the outer semantic guard failed after the acknowledged homepage.
+    # Preserve the physical receipt, starts, uncertainty and restrictive floors.
+    result = copy.deepcopy(state)
+    result["completed_flight_id"] = state["flight_id"]
+    result["in_flight"] = False
+    result["completed"] = result["observed_at"] = datetime.fromisoformat(
+        jobs[0]["completed_at"].replace("Z", "+00:00")
+    ).timestamp()
+    result["not_before"] = max(
+        result["not_before"], result["completed"] + result["interval"]
+    )
+    return validate_budget(result)
+
+
 def latest_family_run():
     reviewed_transition()
     scan_family_history()
@@ -1958,6 +2053,12 @@ def latest_family_run():
             )
     for row in reversed(_FAMILY_HISTORY):
         identity = row[2:]
+        if identity[0] in _APPLICATION_GAPS:
+            verify_application_history()
+            _PREWIRE_CHAIN_ENDS.append(
+                verify_finite_gap(identity, _APPLICATION_GAPS[identity[0]])
+            )
+            continue
         if identity[0] in artifact_gaps:
             continue
         if identity[0] in _FINITE_PREWIRE:
@@ -2178,6 +2279,7 @@ def restore_family_artifact():
         identity = older[-1][2:]
     if native_qa_context() and identity != _QA_PREDECESSOR:
         raise AdapterError("Native predecessor changed", "access")
+    incoming = resolve_application_change(identity, incoming)
     incoming = native_handoff_floor(incoming, identity)
     incoming = apply_reviewed_floor(incoming)
     for end in _PREWIRE_CHAIN_ENDS:
@@ -2716,6 +2818,52 @@ def clean(value):
     if not text or re.search(r"<[^>]+>", text):
         raise AdapterError("Empty or nonliteral publisher text", "parse")
     return text
+
+
+_SCRIPT_PATH = re.compile(r"js/ilangular\.[0-9a-f]{8}\.js")
+
+
+class ApplicationScripts(HTMLParser):
+    """Recognize one public application bundle without executing JavaScript."""
+
+    def __init__(self):
+        super().__init__()
+        self.bundles = []
+        self.base = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "base":
+            bases = [value for key, value in attrs if key == "href"]
+            if not bases:
+                return
+            if (self.base is not None or len(bases) != 1
+                    or bases[0] not in ("/", "./", WEBSITE_URL)):
+                raise AdapterError("Unreviewed application base", "access")
+            self.base = bases[0]
+        if tag != "script":
+            return
+        urls = [value or "" for key, value in attrs if key == "src"]
+        if not any("ilangular." in value for value in urls):
+            return
+        if len(urls) != 1:
+            raise AdapterError("Ambiguous application script", "access")
+        path = urls[0]
+        for prefix in (WEBSITE_URL, "./", "/"):
+            if path.startswith(prefix):
+                path = path[len(prefix):]
+                break
+        if not _SCRIPT_PATH.fullmatch(path):
+            raise AdapterError("Unreviewed application script path", "access")
+        self.bundles.append(WEBSITE_URL + path)
+
+
+def application_bundle(home):
+    parser = ApplicationScripts()
+    parser.feed(home)
+    parser.close()
+    if len(parser.bundles) != 1:
+        raise AdapterError("Reviewed public application changed", "access")
+    return parser.bundles[0]
 
 
 def read_configuration(script):
@@ -4421,7 +4569,9 @@ def clean_semantic_deferral(error):
         not isinstance(error, ContentReviewDeferred)
         or error.receipt is None
         or error.receipt != _LAST_RESPONSE_RECEIPT
-        or error.url != SCRIPT_URL
+        or not isinstance(error.url, str)
+        or not error.url.startswith(WEBSITE_URL)
+        or not _SCRIPT_PATH.fullmatch(error.url[len(WEBSITE_URL):])
         or _REQUEST_FRAMES
         or _ACTIVE_REQUEST_ID
         or _GUARD_FATAL
@@ -4450,9 +4600,8 @@ def original_collect():
     prepare_collection()
     _COLLECTION_END = time.monotonic() + COLLECTION_TIMEOUT
     home = fetch_inventory_page(fetch_source, SOURCE_URL)
-    if 'src="' + SCRIPT_PATH + '"' not in home:
-        raise AdapterError("Reviewed public application changed", "access")
-    read_configuration(fetch_source(SCRIPT_URL))
+    script_url = application_bundle(home)
+    read_configuration(fetch_source(script_url))
     policy = PolicyText()
     policy.feed(fetch_source(POLICY_URL))
     policy_text = " ".join(" ".join(policy.parts).split())
@@ -4949,6 +5098,12 @@ def verified_predecessor_artifact(identity):
         raise AdapterError(
             "Invalid Campus France owned artifact binding", "access"
         )
+    if identity == _APPLICATION_OWNER and (
+        v["id"] != 16874172338
+        or v["size_in_bytes"] != 732
+        or v["digest"] != "sha256:c39b2076fb62b5fa3031cdda37632ddc2a0d59515dc692f2c006368e3a68d966"
+    ):
+        raise AdapterError("Application review archive changed", "access")
     if identity == _LEGACY_OWNER and (
         v["id"] != _LEGACY_ARTIFACT
         or v["size_in_bytes"] != 427
@@ -5177,6 +5332,11 @@ def decode_owned_payload(identity, artifact_id, envelope):
         ).hexdigest()
     ):
         raise AdapterError("Campus France producer code differs", "access")
+    if identity == _APPLICATION_OWNER and (
+        envelope["adapter_sha256"] != _DECEMBER_SOURCE
+        or set(envelope) != base | {"state", "state_sha256"}
+    ):
+        raise AdapterError("Unexpected application review envelope", "access")
     if set(envelope) == base | {"state", "state_sha256"}:
         state = validate_budget(envelope["state"])
         if (
