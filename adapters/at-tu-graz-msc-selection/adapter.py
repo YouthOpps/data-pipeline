@@ -1258,18 +1258,8 @@ API = "https://api.github.com"
 WORKFLOW_PATH = ".github/workflows/fetch-" + SOURCE_ID + ".yml"
 WORKFLOW_FILE = WORKFLOW_PATH.rsplit("/", 1)[1]
 WORKFLOW_SHA256 = "2ff6a259b3f100c18d70e4bba132bad08f5409cd77d4eef0b316e248af3568d9"
-REVIEWED_QA_RUN = 44187738510
-REVIEWED_QA_WORKFLOW = 421932391
-REVIEWED_QA_JOB = 134408653394
-REVIEWED_QA_ARTIFACT = 14374617919
-REVIEWED_QA_HEAD = '60dcf7d815fd8208676bf5d6174e340fda68dfb4'
-REVIEWED_QA_BRANCH = 'qa/422-graz-6edf6c191c9acbf6'
-REVIEWED_QA_PATH = '.github/workflows/verify-at-tu-graz-msc-selection.yml'
-REVIEWED_QA_ZIP_DIGEST = 'sha256:b74381a20467bc12f2b84552570c62d319cee6cb0c49982e79c7648701f63a9e'
-REVIEWED_QA_FLOOR_SHA256 = '43394e39511c0285b54904ae9213b1c566c98ad944743698df6ba082a09ce1b1'
 ARTIFACT_NAME = SOURCE_ID + "-pacing-state"
 ADAPTER_PATH = f"adapters/{SOURCE_ID}/adapter.py"
-FIRST_HOSTED = {'review_evidence': 'https://github.com/YouthOpps/data-pipeline/issues/422#issuecomment-6962633116', 'state_sha256': '43394e39511c0285b54904ae9213b1c566c98ad944743698df6ba082a09ce1b1', 'state': {'blocked': False, 'completed': 1794953650.894863, 'completed_logical_id': '3c74ee0e43d84fd58c21f394c91c3602', 'completed_physical_id': 'dc688641583a41299772d7353cc22ae1', 'family': 'youthopps-tu-graz-publisher-v1', 'in_flight': False, 'interval': 12.2, 'inventory_completed': 1794953650.894863, 'legacy_policy_history_unknown': True, 'legacy_rate_history_unknown': True, 'logical_id': '3c74ee0e43d84fd58c21f394c91c3602', 'not_before': 1794953663.094863, 'observed_at': 1794953650.894863, 'outcome': 'response_assessed', 'page_interval': 30, 'physical_id': 'dc688641583a41299772d7353cc22ae1', 'physical_pending': False, 'physical_started': 1794953649.5476012, 'policy': {'body_sha256': '5b10dddec1a7b9e8a4210c55971d332437a48ae0d12c88f1ad940b79beb99550', 'legacy_allowed': True, 'new_allowed': True, 'status': 200, 'unavailable': False, 'url': 'https://www.tugraz.at/robots.txt'}, 'rate_limit_strikes': 0, 'rate_limit_until': 0, 'rates': [], 'schema': 1, 'starts': [1794951439.3604114, 1794951440.7071161, 1794951454.0973587, 1794951455.429021, 1794953636.6826804, 1794953636.6854699, 1794953649.5476012, 1794953649.549994], 'target': 'https://www.tugraz.at/en/studying-and-teaching/studying-at-tu-graz/prospective-students/admission/masters-programme-with-admission-procedure'}}
 HOSTED = os.environ.get("GITHUB_ACTIONS") == "true"
 
 
@@ -1530,48 +1520,6 @@ def owned_state(owner):
     return state
 
 
-def verify_reviewed_qa_owner():
-    """Verify the exact retired nonpublishing GitHub Actions test behind the first floor."""
-    workflow = workflow_api(f"/actions/workflows/{REVIEWED_QA_WORKFLOW}")
-    if (workflow.get("id") != REVIEWED_QA_WORKFLOW or workflow.get("path") != REVIEWED_QA_PATH
-            or workflow.get("state") != "disabled_manually"):
-        raise Stop("The exact reviewed native verification workflow must be retired")
-    inventory = workflow_api(f"/actions/workflows/{REVIEWED_QA_WORKFLOW}/runs?per_page=100")
-    if inventory.get("total_count") != 1 or len(inventory["workflow_runs"]) != 1:
-        raise Stop("The reviewed native workflow does not have one original run")
-    endpoint = f"/actions/runs/{REVIEWED_QA_RUN}/attempts/1"
-    attempt = workflow_api(endpoint)
-    expected = {
-        "id": REVIEWED_QA_RUN, "workflow_id": REVIEWED_QA_WORKFLOW, "run_attempt": 1,
-        "head_sha": REVIEWED_QA_HEAD, "head_branch": REVIEWED_QA_BRANCH, "path": REVIEWED_QA_PATH,
-        "status": "completed", "conclusion": "success", "event": "push",
-    }
-    for row in (attempt, inventory["workflow_runs"][0]):
-        if (any(row.get(key) != value for key, value in expected.items())
-                or row["repository"]["full_name"] != REPOSITORY
-                or row["head_repository"]["full_name"] != REPOSITORY):
-            raise Stop("The exact reviewed native attempt no longer matches")
-    jobs = workflow_api(endpoint + "/jobs?per_page=100")
-    expected_job = {
-        "id": REVIEWED_QA_JOB, "name": "verify", "run_id": REVIEWED_QA_RUN, "run_attempt": 1,
-        "head_sha": REVIEWED_QA_HEAD, "status": "completed", "conclusion": "success",
-    }
-    if (jobs.get("total_count") != 1 or len(jobs["jobs"]) != 1
-            or any(jobs["jobs"][0].get(key) != value for key, value in expected_job.items())):
-        raise Stop("The exact reviewed native job no longer matches")
-    artifacts = workflow_api(f"/actions/runs/{REVIEWED_QA_RUN}/artifacts?per_page=100")
-    if artifacts.get("total_count") != 1 or len(artifacts["artifacts"]) != 1:
-        raise Stop("The reviewed native artifact owner is not unique")
-    artifact = artifacts["artifacts"][0]
-    owner = artifact["workflow_run"]
-    if (artifact.get("id") != REVIEWED_QA_ARTIFACT or artifact.get("name") != "graz422-native-attempt-1"
-            or artifact.get("expired") is not False or artifact.get("digest") != REVIEWED_QA_ZIP_DIGEST
-            or owner["id"] != REVIEWED_QA_RUN or owner["head_sha"] != REVIEWED_QA_HEAD
-            or owner["head_branch"] != REVIEWED_QA_BRANCH
-            or owner["repository_id"] != 1163601208 or owner["head_repository_id"] != 1163601208):
-        raise Stop("The exact reviewed original native artifact no longer matches")
-
-
 GRAZ_DISCONNECT = (44188894402, 1, "db30ec233c7c1d879e973c2e693deec8602e6d0e")
 
 
@@ -1618,24 +1566,12 @@ def reviewed_disconnect(owner, state):
 
 
 def hosted_floor(binding, owner):
-    """Use a reviewed actual native floor only on the first hosted attempt."""
-    if owner is not None:
-        state = owned_state(owner)
-        if owner[1:] == GRAZ_DISCONNECT and binding[0] == 421938207:
-            return reviewed_disconnect(owner, state)
-        return state
-    if type(FIRST_HOSTED) is not dict or binding[2] != 1:
-        raise Stop("No reviewed first-hosted state")
-    evidence = FIRST_HOSTED.get("review_evidence", "")
-    if (
-        not re.fullmatch(r"https://github\.com/YouthOpps/data-pipeline/issues/422#issuecomment-[1-9][0-9]*", evidence)
-        or evidence.endswith(("-6961673205", "-6962094149", "-6962462926"))
-    ):
-        raise Stop("First hosted use needs its own reviewed production handoff")
-    state = validate(FIRST_HOSTED["state"])
-    if digest(canonical(state)) != FIRST_HOSTED["state_sha256"] or FIRST_HOSTED["state_sha256"] != REVIEWED_QA_FLOOR_SHA256:
-        raise Stop("Reviewed native publisher state differs")
-    verify_reviewed_qa_owner()
+    """Restore only the newest producer. Initial admission has been consumed."""
+    if owner is None:
+        raise Stop("Missing established TU Graz production history")
+    state = owned_state(owner)
+    if owner[1:] == GRAZ_DISCONNECT and binding[0] == 421938207:
+        return reviewed_disconnect(owner, state)
     return state
 
 
