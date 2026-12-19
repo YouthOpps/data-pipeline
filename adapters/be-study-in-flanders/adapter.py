@@ -2550,40 +2550,52 @@ def hub_frontier(body, headers):
     return hashlib.sha256(frontier).hexdigest()
 
 
-def master_mind_evidence(body):
-    """Report only bounded programme indicators and same-site scholarship paths."""
-    _, article = reviewed_article(body, "master-mind")
-    origin = INPUTS["master-mind"]["url"]
-    paths = set()
-    for item in nodes(article, "a"):
-        url = urllib.parse.urljoin(origin, item.attrs.get("href") or "")
-        parsed = urllib.parse.urlsplit(url)
-        if (parsed.scheme == "https" and parsed.netloc == "www.studyinflanders.be"
-                and not parsed.query and not parsed.fragment
-                and re.fullmatch(r"/scholarships/[a-z0-9/-]{1,140}", parsed.path)):
-            paths.add(parsed.path)
+def master_mind_facts(body, key):
+    """Validate only the facts used by the current Master Mind listing."""
+    _, article = reviewed_article(body, key)
     text = article.text().casefold()
-    return {
-        "paths": sorted(paths)[:16],
-        "years": sorted(set(re.findall(r"\b20[2-3][0-9]\b", text)))[:8],
-        "closed": bool(re.search(r"\b(?:closed|no longer open)\b", text)),
-        "eligibility": "eligib" in text,
-        "tuition": "tuition" in text,
-        "application": "appl" in text,
-    }
+    if _REUSE_NOTICE.search(text):
+        raise AdapterError("New Master Mind access notice", "access")
+    if any(n.tag in {"form", "iframe", "embed", "object"} for n in article.walk()):
+        raise AdapterError("Unreviewed Master Mind article control", "parse")
+    links = set()
+    for item in nodes(article, "a"):
+        url = urllib.parse.urljoin(INPUTS[key]["url"], item.attrs.get("href") or "")
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.netloc == "www.studyinflanders.be" and parsed.path.startswith("/scholarships/"):
+            if parsed.query or parsed.scheme != "https":
+                raise AdapterError("Unreviewed scholarship route", "parse")
+            links.add(urllib.parse.urlunsplit(parsed._replace(fragment="")))
+    permitted = {INPUTS[name]["url"] for name in (*MASTER_PAGES, "hub")}
+    if not links <= permitted:
+        raise AdapterError("New Master Mind scholarship destination", "parse")
+    if key == "master-mind":
+        children = {INPUTS[name]["url"] for name in ("hosts", "apply")}
+        years = set(re.findall(r"\b20[2-3][0-9]\b", text))
+        if (not children <= links or years != {"2027", "2028"}
+                or not re.search(r"\bmaster\s*mind\b", text)
+                or not all(term in text for term in ("eligib", "tuition", "appl"))
+                or re.search(r"\b(closed|no longer open|cancelled|suspended)\b", text)):
+            raise AdapterError("Master Mind edition, terms or child links changed", "parse")
+    elif key == "hosts":
+        if not re.search(r"\b(?:institutions?|universities|university)\b", text):
+            raise AdapterError("Missing Master Mind host information", "parse")
+    elif key == "apply":
+        if not re.search(r"\b(?:apply|application|applications)\b", text):
+            raise AdapterError("Missing Master Mind application details", "parse")
+    else:
+        raise AdapterError("Unexpected Master Mind input", "parse")
+    return "master-mind-2027-2028-" + key
 
 
 def read_input(key):
     info = INPUTS[key]
     _, headers, body = fetch_public(info["url"])
+    if key in MASTER_PAGES:
+        return master_mind_facts(body, key)
     digest = hub_frontier(body, headers) if key == "hub" else html_fingerprint(body, key)
-    if key == "master-mind":
-        print("Master Mind evidence:", json.dumps(master_mind_evidence(body)),
-              file=sys.stderr)
     if digest != info["sha256"]:
-        raise AdapterError(
-            "Reviewed facts or frontier changed: " + key, "parse"
-        )
+        raise AdapterError("Reviewed facts or frontier changed: " + key, "parse")
     return digest
 
 
@@ -2597,7 +2609,9 @@ def read_pages():
 def parse_inventory(pages):
     """Emit only the complete four independently reviewed programme identities."""
     if set(pages) != set(INPUTS) or any(
-        pages[key] != info["sha256"] for key, info in INPUTS.items()
+        pages[key] != ("master-mind-2027-2028-" + key if key in MASTER_PAGES
+                       else info["sha256"])
+        for key, info in INPUTS.items()
     ):
         raise AdapterError("Incomplete reviewed scholarship frontier", "parse")
     records = []
@@ -2883,18 +2897,11 @@ def main():
 INVENTORY_KEYS = frozenset({"master-mind", "us-programmes", "hub"})
 
 
+MASTER_PAGES = frozenset({"master-mind", "apply", "hosts"})
 INPUTS = {
     "hub": {
         "url": "https://www.studyinflanders.be/scholarships",
         "sha256": "6e02fa196b9412e0bc007b55856329261333f7e2619381f24ca0a71c920f532a",
-    },
-    "eligibility": {
-        "url": "https://www.studyinflanders.be/scholarships/master-mind-scholarships/eligibility-criteria",
-        "sha256": "b9f323c1e10665a04cbe4dd4151843ed56ec054633ffafffd1083e709a6bdaa5",
-    },
-    "payment": {
-        "url": "https://www.studyinflanders.be/scholarships/master-mind-scholarships/payment-of-the-scholarship",
-        "sha256": "b08847bccf7a23b531de034f1a3b52865febdc6e2715fbd9c82fee47f0728679",
     },
     "privacy": {
         "url": "https://www.studyinflanders.be/privacy",
@@ -2906,11 +2913,9 @@ INPUTS = {
     },
     "master-mind": {
         "url": "https://www.studyinflanders.be/scholarships/master-mind-scholarships",
-        "sha256": "d2ff400dc84c25329a6414b93a86b640f7390a7749db706fd4ea1e39ae65ea5b",
     },
     "apply": {
         "url": "https://www.studyinflanders.be/scholarships/master-mind-scholarships/how-to-apply",
-        "sha256": "a907abbdffd333cb951934f2269af0336180afbb611a3b370a7824ec642bec6d",
     },
     "cookies": {
         "url": "https://www.studyinflanders.be/cookie-policy",
@@ -2922,7 +2927,6 @@ INPUTS = {
     },
     "hosts": {
         "url": "https://www.studyinflanders.be/scholarships/master-mind-scholarships/host-institutions",
-        "sha256": "c9aa82c61eebf4cd729b28530533777f57027fb83a2849859b4c22fd32744115",
     },
 }
 
@@ -2986,24 +2990,20 @@ _HUB_SECTIONS = {
 
 PROFILES = [
     {
-        "key": "master-mind-2026-2027",
-        "title": "Master Mind Scholarship",
-        "url": "https://www.studyinflanders.be/scholarships/master-mind-scholarships",
+        "key": "master-mind-2027-2028",
+        "title": "Master Mind Scholarship 2027–2028",
+        "url": INPUTS["master-mind"]["url"],
         "category": "scholarships",
         "kind": "opportunity",
-        "status": "expired",
+        "status": "unknown",
         "eligible_countries": [],
-        "summary": "Closed 2026–27: master’s applicants need GPA 3.5/4, English "
-        "proof, host admission and nomination; all nationalities except "
-        "Russian. No Flemish qualifying degree or current enrolment "
-        "(except Spring 2026 preparation for September 2026). "
-        "€10,225/year plus fee waiver; €136.50 tuition may remain. Year "
-        "two needs 54 ECTS; its payments total €11,750, conflicting with "
-        "€10,225. No combined Flemish/Erasmus/BAEF/Fulbright award. Host "
-        "deadlines and arts language thresholds differ. Full criteria "
-        "apply; new 2027–28 terms under review.\n",
-        "proof": "Official complete MasterMind call and conditions; literal 2026–27 "
-        "call closed, no central public cutoff.",
+        "summary": "Study in Flanders lists the 2027–2028 Master Mind Scholarship "
+        "for master's study. Check the current eligibility criteria and tuition "
+        "terms, then consult the participating host institution and application "
+        "instructions for deadlines.",
+        "proof": "The current Master Mind article identifies the 2027–2028 "
+        "edition, tuition and eligibility. The linked host and application "
+        "pages were checked. No common cutoff or award amount is inferred.",
     },
     {
         "key": "baef-fellowships",

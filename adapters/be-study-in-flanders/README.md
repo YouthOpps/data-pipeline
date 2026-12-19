@@ -6,7 +6,7 @@ Official assigned source: https://www.studyinflanders.be/scholarships/master-min
 
 Reviewed 10 October 2026: official robots excludes `/cpresources/`, `/vendor/` and `/.env`; all required public routes are permitted. The actual footer links [Privacy Policy](https://www.studyinflanders.be/privacy) and [Cookie Policy](https://www.studyinflanders.be/cookie-policy). These govern personal data/cookies and do not establish a prior-permission requirement or automation ban for factual summaries. Copyright is retained: this is not an open-licence claim. Publish original concise factual summaries, attribution and canonical publisher links, without images, protected full prose or applicant data. No form submission, login, contact or external catalogue access.
 
-Every run retrieves fresh robots and ten exact public HTML inputs: scholarship hub, MasterMind main/eligibility/application/host/payment pages, US funding overview, privacy, cookies and the linked Russian-mobility policy notice. The hub is checked first after robots. Exact canonical URLs and complete HTML are required. The nine programme, support and policy pages retain their complete `main` article text and link checks. A material change to facts, policy or the finite inventory stops collection before publication. Unexpected publisher redirects are rejected before destination access, after bounded denial-body inspection.
+[Run 50500686120](https://github.com/YouthOpps/data-pipeline/actions/runs/50500686120) established the 2027–2028 Master Mind edition. Its parent now contains eligibility, tuition and application information and links only to the host and application articles within that programme. The retired eligibility and payment paths are no longer admitted. The eight public inputs are the hub, three Master Mind articles, US funding overview, privacy, cookies and the mobility policy notice. Each refresh checks fresh robots, canonical articles, both linked children, the edition and the complete scholarship route set. A changed year, missing facts, closure, new scholarship destination or new access notice stops publication. The remaining supporting and US inputs retain their original article fingerprints.
 
 The 17 November 2026 [GitHub Actions diagnostic](https://github.com/YouthOpps/data-pipeline/actions/runs/44183750124) observed both `/robots.txt` and the hub return HTTP 200 after production was paused. The retrieved robots policy permitted the hub under both evaluated crawler-policy checks. The hub still linked to the same two own programme pages. Its revised article no longer matched the previous whole-article fingerprint. The job failed while serializing the carry-forward report after retaining both assessed response bodies and the acknowledged journal in its encrypted artifact. The diagnostic covered the hub and robots only.
 
@@ -16,15 +16,17 @@ The [original nonpublishing test](https://github.com/YouthOpps/data-pipeline/act
 
 ## Complete inventory and identifiers
 
-Four actual identities: `Master Mind Scholarship` (closed 2026–27 call), `Belgian American Education Foundation Fellowships (B.A.E.F.)`, `Fulbright U.S. Student Program` and `Fulbright U.S. Scholar Program`. The latter two are separately named and have separate application links in the own US overview; their joint activity description is not treated as track-specific eligibility. The three US records share the actual own page without invented anchors, but have distinct stable semantic identifiers prefixed `be-study-in-flanders-`. No programme instance is synthesized from capacity, priority country or host institution.
+Four actual identities: `Master Mind Scholarship` (2027–2028 edition), `Belgian American Education Foundation Fellowships (B.A.E.F.)`, `Fulbright U.S. Student Program` and `Fulbright U.S. Scholar Program`. The latter two are separately named and have separate application links in the own US overview; their joint activity description is not treated as track-specific eligibility. The three US records share the actual own page without invented anchors, but have distinct stable semantic identifiers prefixed `be-study-in-flanders-`. No programme instance is synthesized from capacity, priority country or host institution.
 
-The hub's external Erasmus Mundus and VLIR-UOS entries and nine institution/provider funding links are referrals, not own substantive schemes. Programme finder, GPA calculation manual, Russia policy news and host/application/payment pages support the primary record; they are not additional opportunities. The own hub/US page have no pagination or load-more controls. Twelve MasterMind institutions are one award framework, not twelve awards.
+The hub's external Erasmus Mundus and VLIR-UOS entries and nine institution/provider funding links are referrals, not own substantive schemes. Programme finder, GPA calculation manual, Russia policy news and host/application/payment pages support the primary record; they are not additional opportunities. The own hub/US page have no pagination or load-more controls. The Master Mind host list describes one award framework.
 
-All original titles and summaries are English; BE is a destination, not eligibility nationality. BAEF eligibility is US citizenship **or** US permanent residence, so no passport-only whitelist is emitted. Its undated own overview states one academic year of advanced study/research, up to ten fellowships, $27,000 for master's/PhD and $31,000 for postdoctoral fellows; it is not evidence of a current external call. Fulbright overviews explicitly require American citizenship and provide no own deadline, amount or detailed track criteria. Their status remains unknown. MasterMind's closed statement supports expired status with a null deadline: no single central public cutoff is supplied. The ten institution dates are not a synthesized central earliest/latest deadline.
+All original titles and summaries are English; BE is a destination, not eligibility nationality. BAEF eligibility is US citizenship **or** US permanent residence, so no passport-only whitelist is emitted. Its undated own overview states one academic year of advanced study/research, up to ten fellowships, $27,000 for master's/PhD and $31,000 for postdoctoral fellows; it is not evidence of a current external call. Fulbright overviews explicitly require American citizenship and provide no own deadline, amount or detailed track criteria. Their status remains unknown. The updated Master Mind listing has unknown application status. It makes no claim about a central cutoff, fee amount, nationality restriction or open intake based on a previous year.
 
-Public summaries contain major criteria and payment conflicts within 580 JavaScript UTF-16 code units; complete conditions remain on the linked source. Categories and kind are separate: MasterMind is `opportunity`/scholarships; the three standing records are `programme-overview`, BAEF fellowships and Fulbright scholarships. Null publication/deadline fields are retained when no source date exists. Actual UTC observation timestamps and source attribution are preserved.
+Public summaries contain verified programme facts within 580 JavaScript UTF-16 code units; complete conditions remain on the linked source. Categories and kind are separate: MasterMind is `opportunity`/scholarships; the three standing records are `programme-overview`, BAEF fellowships and Fulbright scholarships. Null publication/deadline fields are retained when no source date exists. Actual UTC observation timestamps and source attribution are preserved.
 
-## All MasterMind material conditions
+## Historical 2026–2027 terms only
+
+None of the following edition-specific figures or deadlines are used for the 2027–2028 record.
 
 60ECTS per academic year,60ECTSone-year or120ECTStwo-year master's; participating Flanders/Brussels host acceptance plus one host nomination (not direct central application), last-degree GPA3.5/4 measured with Scholaro. Prior qualifying degree cannot be from Flemish HEI; previous credit-mobility students eligible. Existing Flemish enrolment ineligible except exact Spring2026 preparatory route to September2026 master's. Preparatory/bridging/distance-learning award programmes excluded. At least half credits at Flemish host; outbound mobility allowed. All nationalities except Russian; JP3/MX3/PS2/US5 reserved priorities not whitelist. Maximum20applications per host not scholarship capacity. Cannot combine other Flemish government/Erasmus+/Erasmus Mundus/BAEF/Fulbright scholarships. Loss may require full tuition; incomplete programme may require grant refund.
 
@@ -53,7 +55,7 @@ completes; at most five starts may occur in a rolling minute. The three
 inventory inputs are the Master Mind overview, US funding overview and
 scholarship hub. Each physical inventory attempt waits at least 30 seconds
 after the preceding inventory attempt completes, including a failed attempt
-or the existing single bounded 503 retry. The other seven detail/policy pages
+or the existing single bounded 503 retry. The other five detail/policy pages
 and literal robots use ordinary physical spacing. Unreviewed redirects remain
 rejected; no new route is followed.
 
@@ -309,9 +311,3 @@ public native evidence retains its original revision and date; no new publisher
 requests, original expired raw-body replay, publication or production run are
 claimed. Collection, facts, identifiers, deadlines, expiry, state schema,
 pending transactions, MAX constraints and workflow behavior are unchanged.
-
-Read the reviewed Master Mind parent directly after the hub. Its previous
-eligibility child returned HTTP 404. On a changed parent the Action emits only
-bounded same-origin scholarship paths and programme indicators for review.
-No new link is automatically requested. Existing fingerprints and the complete
-four-record validation remain required before publication.
