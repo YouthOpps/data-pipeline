@@ -89,7 +89,7 @@ MONTHS = ('January', 'February', 'March', 'April', 'May', 'June',
           'July', 'August', 'September', 'October', 'November', 'December')
 DAY = r'(\d{1,2})(?:st|nd|rd|th)? (' + '|'.join(MONTHS) + r')'
 DATE_RANGE = DAY + r'(?: (20\d{2}))?\s*[–—-]\s*' + DAY + r' (20\d{2})'
-WINDOW = re.compile(DATE_RANGE + r' at (\d{2}):(\d{2}) \((Central European (?:Summer )?Time|CEST?)\)\.', re.I)
+WINDOW = re.compile(DATE_RANGE + r' at (\d{2}):(\d{2}) \((Central European (?:Summer )?Time|CES?T)\)\.', re.I)
 PROGRAMME = re.compile(r'The programme will take place from ' + DATE_RANGE + r'\.', re.I)
 STIPEND = re.compile(r'\bstipend of CHF ([0-9]{1,3}(?:[ ,’\u00a0][0-9]{3})+|[0-9]+)\b', re.I)
 APPLICATION_PATH = re.compile(r'/app/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
