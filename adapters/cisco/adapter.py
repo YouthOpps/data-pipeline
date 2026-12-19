@@ -1830,6 +1830,7 @@ def collect_catalog():
     partitions = sitemap_locations(fetch_source(SOURCE_URL, inventory=True),
                                    "sitemapindex")
     all_urls = set()
+    job_ids = set()
     candidates = {}
     for partition in partitions:
         if not re.fullmatch(
@@ -1845,17 +1846,18 @@ def collect_catalog():
                     not parsed.path.startswith("/global/en")):
                 raise AdapterError("Foreign or ambiguous Cisco sitemap entry")
             if url in all_urls:
-                raise AdapterError(
-                    "Duplicate Cisco sitemap entry across partitions")
+                # Each child is unique internally. Adjacent children may overlap.
+                continue
             all_urls.add(url)
             if not parsed.path.startswith("/global/en/job/"):
                 continue
             identifier, canonical = canonical_job(url)
+            if identifier in job_ids:
+                raise AdapterError("Conflicting Cisco native identities")
+            job_ids.add(identifier)
             if not youth_title(
                     urllib.parse.unquote(parsed.path.rsplit("/", 1)[1])):
                 continue
-            if identifier in candidates:
-                raise AdapterError("Conflicting Cisco native identities")
             candidates[identifier] = {"id": identifier, "url": canonical}
     if not candidates:
         if not _PUBLISHING:

@@ -31,8 +31,12 @@ republished. Genuine new refusals or challenges stop collection and persist.
 
 Native numeric job identifiers are verified against the URL and the structured
 employer identifier; final IDs are `cisco-<native-id>`. Mutable titles do not set
-identity. Duplicate locations, conflicting native IDs, changed sitemap types,
-missing detail schemas or inconsistent inventory fail without partial output.
+identity. Each child sitemap must contain unique locations, and the index must
+list each partition once. If different partitions list the exact same location,
+the collector counts it once and fetches each candidate detail once. Distinct
+URLs sharing a native ID fail even if one title is outside the youth scope.
+Changed sitemap types, missing detail schemas or inconsistent inventory fail
+without partial output.
 Both complete sitemap traversals must yield the same entire in-scope native-ID/URL
 mapping. Added, removed or changed youth candidates fail; unrelated non-youth
 churn is counted diagnostically after both inventories are fully validated.
