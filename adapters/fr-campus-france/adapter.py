@@ -2085,17 +2085,10 @@ def latest_family_run():
     raise AdapterError("No exact Campus France predecessor", "access")
 
 
-def scan_family_history():
-    global _FAMILY_HISTORY
-    hosted = os.environ.get("GITHUB_ACTIONS") == "true"
-    native_qa = native_qa_context()
-    if native_qa:
-        native_qa_admission()
-    current = current_run_identity() if hosted and not native_qa else (None, None)
-    all_rows = []
-    seen = set()
+def workflow_inventory():
+    """Read every source run with its explicit latest attempt metadata."""
+    seen = {}
     total = None
-    present = False
     for page in range(1, 101):
         v = workflow_api(
             f"/actions/workflows/{_WORKFLOW_ID}/runs?per_page=100&page={page}"
@@ -2133,29 +2126,7 @@ def scan_family_history():
                 raise AdapterError(
                     "Campus France family identity changed", "access"
                 )
-            seen.add(run)
-            for number in range(1, attempt + 1):
-                if (run, number) == current:
-                    present = True
-                    if number != attempt or row.get(
-                        "head_sha"
-                    ) != os.environ.get("GITHUB_SHA"):
-                        raise AdapterError(
-                            "Current Campus France attempt changed", "access"
-                        )
-                    continue
-                exact = workflow_api(f"/actions/runs/{run}/attempts/{number}")
-                if exact.get("status") != "completed":
-                    raise AdapterError(
-                        "Another Campus France attempt is active", "access"
-                    )
-                finish = completed_identity(
-                    exact,
-                    (run, number, SOURCE_ID),
-                    (row["head_sha"], _WORKFLOW_ID),
-                )
-                _IDENTITIES[(run, number)] = exact
-                all_rows.append(finish)
+            seen[run] = row
         if len(seen) == total:
             break
         if len(rows) != 100 or len(seen) > total:
@@ -2166,8 +2137,58 @@ def scan_family_history():
         raise AdapterError(
             "Campus France family inventory bound exceeded", "access"
         )
+    return seen
+
+
+def attempt_bindings(rows):
+    """Compare only stable identity and lifecycle fields across inventories."""
+    fields = ("run_attempt", "head_sha", "run_started_at", "status", "conclusion")
+    return {run: tuple(row.get(k) for k in fields) for run, row in rows.items()}
+
+
+def scan_family_history():
+    global _FAMILY_HISTORY
+    hosted = os.environ.get("GITHUB_ACTIONS") == "true"
+    native_qa = native_qa_context()
+    if native_qa:
+        native_qa_admission()
+    current = current_run_identity() if hosted and not native_qa else (None, None)
+    all_rows = []
+    present = False
+    rows = workflow_inventory()
+    for run, row in rows.items():
+        attempt = row["run_attempt"]
+        for number in range(1, attempt + 1):
+            if (run, number) == current:
+                present = True
+                if (
+                    number != attempt
+                    or row["head_sha"] != os.environ.get("GITHUB_SHA")
+                    or row.get("status") != "in_progress"
+                ):
+                    raise AdapterError(
+                        "Current Campus France attempt changed", "access"
+                    )
+                continue
+            # Every attempt still needs its own complete job list.
+            exact = row if number == attempt else workflow_api(
+                f"/actions/runs/{run}/attempts/{number}"
+            )
+            if exact.get("status") != "completed":
+                raise AdapterError(
+                    "Another Campus France attempt is active", "access"
+                )
+            finish = completed_identity(
+                exact,
+                (run, number, SOURCE_ID),
+                (row["head_sha"], _WORKFLOW_ID),
+            )
+            _IDENTITIES[(run, number)] = exact
+            all_rows.append(finish)
     if hosted and not native_qa and not present:
         raise AdapterError("Current Campus France run absent", "access")
+    if attempt_bindings(rows) != attempt_bindings(workflow_inventory()):
+        raise InventoryRace("Campus France attempt inventory changed", "access")
     _FAMILY_HISTORY = sorted(all_rows)
     if len(_FAMILY_HISTORY) > 1 and any(
         a[0] == b[0] for a, b in zip(_FAMILY_HISTORY, _FAMILY_HISTORY[1:])
