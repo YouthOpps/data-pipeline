@@ -4,6 +4,21 @@ Collects the official Agency for Mobility and EU Programmes portal's bounded pub
 
 ## Reviewed inventory
 
+[Run 50505895953](https://github.com/YouthOpps/data-pipeline/actions/runs/50505895953)
+could not verify the cookie notice by URL equivalence. If a legal page
+differs, check its own purpose, official page identity, static structure,
+existing policy routes, application signals and access restrictions. The
+disclaimer can qualify only as an explicit missing page, as previously
+observed. Policy results are distinct from the original page fingerprints.
+A new disclaimer or potential restriction requires review before collection.
+Homepage HTTPS preconnect origins are not followed.
+
+Changed programme pages remain blocked. Diagnostics compare known title,
+date, quantity, host and subject indicators for independent review. The
+diagnostic does not return publisher prose, copy query values, admit a new
+destination or replace the reviewed programme facts. There is no reliable
+change cursor, so a valid refresh still requires the complete inventory.
+
 [Run 50505382163](https://github.com/YouthOpps/data-pipeline/actions/runs/50505382163)
 found a different canonical and preconnect hints on the cookie statement.
 An article can match the original reviewed digest using an equivalent
