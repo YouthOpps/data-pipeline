@@ -1753,8 +1753,10 @@ def fetch_source(url, inventory=False, robots=False):
                     raise AdapterError(
                         "Monotonic AMD startup floor has not passed", "access")
                 try:
+                    # Give a slow robots endpoint more time on the final attempt.
+                    limit = 60 if robots and attempt == 2 else 30
                     response = _OPENER.open(request,
-                                            timeout=min(30, check_time()))
+                                            timeout=min(limit, check_time()))
                 except urllib.error.HTTPError as error:
                     response = error
                 received = True

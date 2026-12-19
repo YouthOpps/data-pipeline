@@ -37,3 +37,7 @@ On an ordinary connection failure with no response, AMD persists an increasing
 The collector still makes at most three attempts and never uses an alternate
 host or proceeds without current robots evidence. A failed refresh records the
 endpoint role and transport category, without exception text or credentials.
+
+The final robots attempt allows up to 60 seconds of socket inactivity within
+the remaining budget. The first two attempts and inventory requests keep
+their 30-second limit. No additional requests or alternate routes are added.
