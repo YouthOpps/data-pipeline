@@ -44,6 +44,16 @@ CATALOGUE_SUMMARY = (
     "Find this programme by its title in the official CampusBourses catalogue. "
     "Check the programme details there for application conditions and dates."
 )
+CARE_ID = 1745
+CARE_URL = (
+    "https://www.sciencespo.fr/students/fr/financer/"
+    "bourses-aides-financieres/bourse-care/"
+)
+CARE_TITLE = "Sciences Po — Bourse CARE"
+CARE_SUMMARY = (
+    "CampusBourses lists this financial support programme. "
+    "See the Sciences Po page for application conditions and dates."
+)
 POLICY_URL = (
     "https://www.campusfrance.org/fr/conditions-generales-d-utilisation"
 )
@@ -1115,10 +1125,19 @@ def validate_records(records, published=False):
         )
         if not native:
             raise AdapterError("Invalid native programme ID", "validate")
-        if record["url"] == SOURCE_URL:
+        if record["url"] in (SOURCE_URL, CARE_URL):
+            direct = record["url"] == CARE_URL
             if (
                 record.get("kind") != "programme-overview"
-                or record.get("summary") != CATALOGUE_SUMMARY
+                or record.get("summary") != (
+                    CARE_SUMMARY if direct else CATALOGUE_SUMMARY
+                )
+                or (
+                    direct and (
+                        int(native[1]) != CARE_ID or record["title"] != CARE_TITLE
+                    )
+                )
+                or record["title"] == CARE_URL
                 or record.get("status") != "unknown"
                 or not isinstance(record.get("tags"), list)
                 or not record["tags"]
@@ -3300,7 +3319,11 @@ def read_frontier(*, catalogue=False):
         if len(types) != len(set(types)):
             raise AdapterError("Duplicate native support type", "parse")
         if catalogue:
-            for signal in set(destination_signals(row)):
+            inspected = row
+            if row["bourseId"] == CARE_ID and row.get("title") == CARE_URL:
+                # The exact published URL is the title, never a request target.
+                inspected = {k: v for k, v in row.items() if k != "title"}
+            for signal in set(destination_signals(inspected)):
                 signals[signal] = signals.get(signal, 0) + 1
         records[row["bourseId"]] = (
             clean(row.get("title")),
@@ -5044,9 +5067,12 @@ def programme_records(first, *, catalogue):
     """Keep distinct programme facts and IDs when the public URL is shared."""
     records = []
     for identifier, (title, types) in sorted(first.items()):
+        direct = catalogue and identifier == CARE_ID and title == CARE_URL
+        url = SOURCE_URL if catalogue else programme_url(identifier)
+        summary = CARE_SUMMARY if direct else CATALOGUE_SUMMARY
         record = make_record(
-            title,
-            SOURCE_URL if catalogue else programme_url(identifier),
+            CARE_TITLE if direct else title,
+            CARE_URL if direct else url,
             (
                 ["scholarships", "grants"]
                 if "1" in types and "2" in types
@@ -5060,7 +5086,7 @@ def programme_records(first, *, catalogue):
         record.update(
             id=SOURCE_ID + "-" + str(identifier),
             summary_language="en",
-            summary=CATALOGUE_SUMMARY if catalogue else (
+            summary=summary if catalogue else (
                 "CampusBourses lists this financial support programme. "
                 "Check the original source for current application conditions "
                 "and dates."
@@ -5068,7 +5094,9 @@ def programme_records(first, *, catalogue):
         )
         records.append(record)
     validate_records(records)
-    if catalogue and any(record["url"] != SOURCE_URL for record in records):
+    if catalogue and any(
+        record["url"] not in (SOURCE_URL, CARE_URL) for record in records
+    ):
         raise AdapterError("Unexpected catalogue destination", "validate")
     print(
         json.dumps(
