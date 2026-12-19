@@ -31,3 +31,9 @@ After a successful validated refresh, publication replaces only `datas/amd/data.
 An explicit `Cf-Mitigated: challenge` response header places this source on hold before the adapter reads the body, including on a robots response. A simultaneous HTTP 429 also retains the source’s cooldown. An ordinary robots 403 still follows the existing unavailable-robots policy.
 
 Production clears stale records when the complete job inventory stays nonempty and stable across the opening and closing reads, and every candidate falls outside the US early-career scope. Missing, malformed or changing inventory preserves the last successful data. The original nonpublishing qualification test still requires an eligible opportunity.
+
+On an ordinary connection failure with no response, AMD persists an increasing
+30, 60 and 120 second minimum hold, preserving any stronger existing limits.
+The collector still makes at most three attempts and never uses an alternate
+host or proceeds without current robots evidence. A failed refresh records the
+endpoint role and transport category, without exception text or credentials.
