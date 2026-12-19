@@ -170,3 +170,21 @@ and the existing header-only 429 stop. They make no publisher request and do
 not establish a fresh native collection, current facts, complete body replay or
 production publication. Original raw captures were lost during a cloud
 replacement; historical native references retain their original qualifications.
+
+## State handoff after interruption (#365)
+
+A transient GitHub gateway status (502, 503 or 504) without Retry-After
+permits one metadata retry. Publisher requests are unaffected.
+Only the prepare phase can emit a preflight interruption receipt. The late
+publication phase cannot certify what happened during collection. A retained
+unassessed publisher response continues to prevent publication.
+
+An interruption in the hosted setup before collection emits a bounded
+`publisher_preflight_interrupted` line in the job log with the run, attempt,
+workflow, source digest, revision and observation time. Independent review
+must verify the full job and artifact history before using this evidence.
+The log cannot replace an owned journal or clear earlier access restrictions.
+
+If an upload fails, Actions retries only the very same attempt's file and
+artifact name once. It never overwrites an existing artifact. A failed
+collection still fails the job. No old snapshot is used as a new allowance.

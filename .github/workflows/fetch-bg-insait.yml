@@ -53,6 +53,16 @@ jobs:
           INSAIT_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
       - name: Preserve inert publisher pacing state
         if: always() && steps.collect.outputs.pacing_ready == 'true'
+        id: pacing_upload
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: insait-pacing-state-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pacing-state.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Retry the same immutable pacing upload after an upload failure
+        if: always() && steps.pacing_upload.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: insait-pacing-state-${{ github.run_attempt }}

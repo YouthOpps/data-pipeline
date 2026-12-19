@@ -428,3 +428,20 @@ a second upload error for an absent file.
 
 This guard does not reconstruct the missing state from run 40861980075. The
 newest exact owned-state requirement continues to govern collection admission.
+
+## State handoff after interruption (#365)
+
+The owner and executing source digest authenticated before collection bind
+the final export. The finalizer rechecks the local run, workflow, head and
+source bytes without depending on another full GitHub history scan. Exact
+job checks and the fresh pre-request history fence remain mandatory.
+
+An interruption in the hosted setup before collection emits a bounded
+`publisher_preflight_interrupted` line in the job log with the run, attempt,
+workflow, source digest, revision and observation time. Independent review
+must verify the full job and artifact history before using this evidence.
+The log cannot replace an owned journal or clear earlier access restrictions.
+
+If an upload fails, Actions retries only the very same attempt's file and
+artifact name once. It never overwrites an existing artifact. A failed
+collection still fails the job. No old snapshot is used as a new allowance.

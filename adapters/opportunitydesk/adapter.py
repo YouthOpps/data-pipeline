@@ -4411,6 +4411,43 @@ def apply_robots_policy(url, groups):
     policy_finish(pending, "allow")
 
 
+def record_preflight_interruption():
+    """Retain a review receipt, never a substitute pacing journal."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    repository = "YouthOpps/data-pipeline"
+    workflow = ".github/workflows/fetch-" + SOURCE_ID + ".yml"
+    head = os.environ.get("GITHUB_SHA", "")
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    if (
+        os.environ.get("GITHUB_REPOSITORY") != repository
+        or os.environ.get("GITHUB_REF") != "refs/heads/main"
+        or os.environ.get("GITHUB_JOB") != "collect"
+        or os.environ.get("GITHUB_WORKFLOW_REF")
+        != repository + "/" + workflow + "@refs/heads/main"
+        or not re.fullmatch(r"[a-f0-9]{40}", head)
+        or os.environ.get("GITHUB_WORKFLOW_SHA") != head
+        or not re.fullmatch(r"[1-9][0-9]{0,18}", run)
+        or not re.fullmatch(r"[1-9][0-9]{0,8}", attempt)
+    ):
+        return
+    with open(__file__, "rb") as stream:
+        source_digest = hashlib.sha256(stream.read()).hexdigest()
+    receipt = {
+        "event": "publisher_preflight_interrupted",
+        "source": SOURCE_ID,
+        "run_id": int(run),
+        "attempt": int(attempt),
+        "head": head,
+        "adapter_sha256": source_digest,
+        "workflow": workflow,
+        "observed_at": time.time(),
+        "review_required": True,
+    }
+    print(json.dumps(receipt, sort_keys=True), file=sys.stderr, flush=True)
+
+
 def main():
     global _PUBLISHING, _RUN_END
     parser = argparse.ArgumentParser(description=__doc__)
@@ -4421,12 +4458,17 @@ def main():
     _PUBLISHING = args.publish
     with execution():
         try:
-            production_maintenance_state(empty_budget(time.time()))
-            if args.publish:
-                with phase("proof", 30):
-                    publication_window()
-            with phase("restore", 180):
-                prepare_collection()
+            try:
+                production_maintenance_state(empty_budget(time.time()))
+                if args.publish:
+                    with phase("proof", 30):
+                        publication_window()
+                with phase("restore", 180):
+                    prepare_collection()
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    record_preflight_interruption()
+                raise
             return run_body(args.publish)
         finally:
             with phase("export", EXPORT_TIMEOUT):
@@ -4437,8 +4479,9 @@ def completed_identity(run, expected=None):
     """Use exact immutable attempts/jobs; retain the pinned jobless cancel."""
     identity = validate_family_identity(run, expected)
     run_id, attempt, source, head = identity
-    exact = workflow_api(f"/actions/runs/{run_id}/attempts/{attempt}")
-    validate_family_identity(exact, identity)
+    # scan_family_history already supplied this exact wrapper. Its closing
+    # inventory pass detects changes while individual job proofs are read.
+    exact = run
     if exact.get("status") != "completed":
         raise AdapterError("Prior family attempt is incomplete", "access")
     result = workflow_api(

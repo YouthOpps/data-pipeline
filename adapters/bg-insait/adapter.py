@@ -814,19 +814,21 @@ def protocol_history():
             raise AdapterError(
                 "Another active or queued family attempt", "access"
             )
+        inventory = None
         for attempt in range(1, latest_attempt + 1):
             if own and attempt == latest_attempt:
                 continue
-            detail = workflow_api(
+            detail = row if attempt == latest_attempt else workflow_api(
                 f"/actions/runs/{identity}/attempts/{attempt}"
             )
             protocol_run(detail, (identity, attempt, head))
             if detail.get("status") != "completed":
                 raise AdapterError("Prior attempt still unsettled", "access")
             record = protocol_jobs(identity, attempt, head)
-            inventory = workflow_api(
-                f"/actions/runs/{identity}/artifacts?per_page=100"
-            )
+            if inventory is None:
+                inventory = workflow_api(
+                    f"/actions/runs/{identity}/artifacts?per_page=100"
+                )
             if (
                 not isinstance(inventory, dict)
                 or not isinstance(inventory.get("artifacts"), list)
@@ -838,13 +840,7 @@ def protocol_history():
             record["artifacts"] = inventory["artifacts"]
             record["artifacts_sha256"] = protocol_digest(inventory)
             completed.append(record)
-        after = workflow_api(f"/actions/runs/{identity}")
-        if protocol_run(after) != (identity, latest_attempt, head) or after.get(
-            "status"
-        ) != row.get("status"):
-            raise AdapterError(
-                "Publisher attempt changed during history", "access"
-            )
+        # The second full inventory below fences every wrapper and rerun.
     if hosted and not found_current:
         raise AdapterError(
             "Current hosted attempt absent from history", "access"
@@ -1460,14 +1456,27 @@ def protocol_export_envelope(state, run_id, attempt):
         raise AdapterError(
             "Unsettled publisher state cannot be uploaded", "access"
         )
-    context = protocol_history()
-    if not context["hosted"] or context["current"][:2] != (run_id, attempt):
+    # The exact owner and bytes were authenticated before collection.
+    # Do not risk losing settled state on a new GitHub API outage.
+    context = _PROTOCOL_CONTEXT
+    if (
+        not context or not context["hosted"]
+        or context["current"] != (run_id, attempt, os.environ.get("GITHUB_SHA"))
+        or context["current"][2] != os.environ.get("GITHUB_WORKFLOW_SHA")
+        or os.environ.get("GITHUB_JOB") != "collect"
+        or os.environ.get("GITHUB_REPOSITORY") != "YouthOpps/data-pipeline"
+        or os.environ.get("GITHUB_REF") != "refs/heads/main"
+        or os.environ.get("GITHUB_WORKFLOW_REF")
+        != "YouthOpps/data-pipeline/.github/workflows/"
+        "fetch-bg-insait.yml@refs/heads/main"
+    ):
         raise AdapterError(
             "Export requires genuine current hosted owner", "access"
         )
     head = context["current"][2]
-    source_hash = hashlib.sha256(open(__file__, "rb").read()).hexdigest()
-    if source_hash != protocol_source_hash(head):
+    with open(__file__, "rb") as stream:
+        source_hash = hashlib.sha256(stream.read()).hexdigest()
+    if source_hash != context.get("executing_source_sha256"):
         raise AdapterError("Export executing source/head mismatch", "access")
     envelope = {
         "schema": 2,
@@ -3792,13 +3801,14 @@ def restore_family_artifact():
     protocol_gate()
     context = protocol_history()
     context["source_sha256"] = protocol_source_hash(context["latest"]["head"])
-    if context["hosted"] and protocol_source_hash(context["current"][2]) != (
-        hashlib.sha256(open(__file__, "rb").read()).hexdigest()
-    ):
-        raise AdapterError(
-            "Executing source differs from current run head",
-            "access",
-        )
+    if context["hosted"]:
+        source_hash = protocol_source_hash(context["current"][2])
+        with open(__file__, "rb") as stream:
+            if source_hash != hashlib.sha256(stream.read()).hexdigest():
+                raise AdapterError(
+                    "Executing source differs from current run head", "access"
+                )
+        context["executing_source_sha256"] = source_hash
     incoming = download_inert_artifact(
         context, context["artifact"]["id"], context["artifact"]["digest"]
     )
@@ -5273,6 +5283,43 @@ def fresh_records(records, old, attempt, checked):
     validate_records(records)
 
 
+def record_preflight_interruption():
+    """Retain a review receipt, never a substitute pacing journal."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    repository = "YouthOpps/data-pipeline"
+    workflow = ".github/workflows/fetch-" + SOURCE_ID + ".yml"
+    head = os.environ.get("GITHUB_SHA", "")
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    if (
+        os.environ.get("GITHUB_REPOSITORY") != repository
+        or os.environ.get("GITHUB_REF") != "refs/heads/main"
+        or os.environ.get("GITHUB_JOB") != "collect"
+        or os.environ.get("GITHUB_WORKFLOW_REF")
+        != repository + "/" + workflow + "@refs/heads/main"
+        or not re.fullmatch(r"[a-f0-9]{40}", head)
+        or os.environ.get("GITHUB_WORKFLOW_SHA") != head
+        or not re.fullmatch(r"[1-9][0-9]{0,18}", run)
+        or not re.fullmatch(r"[1-9][0-9]{0,8}", attempt)
+    ):
+        return
+    with open(__file__, "rb") as stream:
+        source_digest = hashlib.sha256(stream.read()).hexdigest()
+    receipt = {
+        "event": "publisher_preflight_interrupted",
+        "source": SOURCE_ID,
+        "run_id": int(run),
+        "attempt": int(attempt),
+        "head": head,
+        "adapter_sha256": source_digest,
+        "workflow": workflow,
+        "observed_at": time.time(),
+        "review_required": True,
+    }
+    print(json.dumps(receipt, sort_keys=True), file=sys.stderr, flush=True)
+
+
 def run_body(publishing):
     global _PUBLISHING
     _PUBLISHING = bool(publishing)
@@ -5282,7 +5329,12 @@ def run_body(publishing):
     failure = None
     try:
         with phase("prepublication", COLLECTION_TIMEOUT):
-            prepare_collection()
+            try:
+                prepare_collection()
+            except BaseException:
+                with contextlib.suppress(Exception):
+                    record_preflight_interruption()
+                raise
             if publishing:
                 candidate = read_snapshot()
                 if candidate["files"]["data.json"] is not None:
