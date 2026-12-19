@@ -212,21 +212,34 @@ def current_rows(content):
         header_rows == [empty_header]
         and len(data_rows) == 1
         and all(
-            cell.text() == "-"
-            and not any(isinstance(child, Node) for child in cell.children)
+            cell.text() in {"-", "–", "—"}
+            and all(n.tag in {"td", "p", "span", "strong", "em", "br"}
+                    and not n.attrs for n in cell.walk() if n is not cell)
             for cell in data_rows[0]
         )
     ):
         return []
     rows = []
     for cells in data_rows:
-        links = [
-            urllib.parse.urljoin(SOURCE_URL, n.attrs.get("href", ""))
+        references = [
+            (urllib.parse.urljoin(SOURCE_URL, n.attrs.get("href", "")), n.text())
             for n in cells[0].walk()
             if n.tag == "a"
         ]
+        links = [url for url, _ in dict.fromkeys(references)]
         routes = frozenset(links)
-        if not links or len(routes) != len(links) or not all(cell.text() for cell in cells):
+        if not links or len(routes) != len(links) or not cells[0].text() or not cells[3].text():
+            print("Tartu current row review:", json.dumps({
+                "links": len(links),
+                "destinations": len(routes),
+                "empty": [i for i, cell in enumerate(cells) if not cell.text()],
+                "dashes": [i for i, cell in enumerate(cells) if cell.text() in {"-", "–", "—"}],
+                "cell_tags": [sorted({n.tag for n in cell.walk() if n.tag in {
+                    "p", "a", "span", "strong", "em", "br", "img"
+                }}) for cell in cells],
+                "header_match": header_rows == [empty_header],
+                "row_count": len(data_rows),
+            }), file=sys.stderr)
             raise AdapterError("Missing or repeated current call evidence", "parse")
         if not (
             links in ([_PARTNERS_URL], [_ENLIGHT_URL])
@@ -527,8 +540,9 @@ def collect_body():
                 evidence=[SOURCE_URL, *links],
             )
             summary = (
-                "Application deadline: " + period + ". Target group: "
-                + cells[1].text() + ". Published support: " + cells[2].text()
+                "Application deadline: " + period + "."
+                + (" Target group: " + cells[1].text() + "." if cells[1].text() else "")
+                + (" Published support: " + cells[2].text() if cells[2].text() else "")
             )
             records.append(finish_record(record, identity, deadline, summary))
         elif links == [_ENLIGHT_URL]:
@@ -5535,29 +5549,29 @@ _SEMANTIC_GUARD_SITES = frozenset(
         ('date_deadline', 167),
         ('current_rows', 188),
         ('current_rows', 203),
-        ('current_rows', 230),
-        ('current_rows', 240),
-        ('current_rows', 244),
-        ('partner_records', 300),
-        ('partner_records', 321),
-        ('partner_records', 337),
-        ('partner_records', 341),
-        ('enlight_records', 356),
-        ('enlight_records', 360),
-        ('enlight_records', 362),
+        ('current_rows', 243),
+        ('current_rows', 253),
+        ('current_rows', 257),
+        ('partner_records', 313),
+        ('partner_records', 334),
+        ('partner_records', 350),
+        ('partner_records', 354),
+        ('enlight_records', 369),
+        ('enlight_records', 373),
         ('enlight_records', 375),
-        ('enlight_records', 384),
-        ('enlight_records', 386),
-        ('enlight_records', 407),
-        ('enlight_records', 421),
-        ('upcoming_records', 435),
-        ('upcoming_records', 454),
-        ('upcoming_records', 460),
+        ('enlight_records', 388),
+        ('enlight_records', 397),
+        ('enlight_records', 399),
+        ('enlight_records', 420),
+        ('enlight_records', 434),
+        ('upcoming_records', 448),
         ('upcoming_records', 467),
-        ('upcoming_records', 477),
-        ('upcoming_records', 482),
-        ('upcoming_records', 508),
-        ('collect_body', 521),
+        ('upcoming_records', 473),
+        ('upcoming_records', 480),
+        ('upcoming_records', 490),
+        ('upcoming_records', 495),
+        ('upcoming_records', 521),
+        ('collect_body', 534),
     }
 )
 
