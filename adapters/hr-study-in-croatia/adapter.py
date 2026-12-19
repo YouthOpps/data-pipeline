@@ -21,6 +21,7 @@ import stat
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -2755,6 +2756,28 @@ def public_url(value):
     return clean
 
 
+def about_fingerprint(text, links):
+    """Allow equivalent typography only against the existing full-page review."""
+    expected = INPUTS["about"]["sha256"]
+    formatted = unicodedata.normalize("NFC", text).replace("\u00ad", "")
+    formatted = re.sub(r" (?=[,.;:!?](?:\s|$))", "", formatted)
+    for candidate in (text, formatted):
+        facts = json.dumps({"text": candidate, "links": links},
+                           ensure_ascii=False, separators=(",", ":"))
+        digest = hashlib.sha256(facts.encode()).hexdigest()
+        if digest == expected:
+            return digest
+    print("Croatia identity page review:", json.dumps({
+        "text_length": len(text),
+        "links": len(links),
+        "years": sorted(set(re.findall(r"\b20[0-9]{2}\b", text)))[:8],
+        "call_signal": bool(re.search(
+            r"\b(?:apply now|application deadline|call for applications)\b", text, re.I
+        )),
+    }), file=sys.stderr)
+    raise AdapterError("Reviewed source facts/frontier changed: about", "parse")
+
+
 def html_fingerprint(body, key=None):
     """Guard all material prose and literal links, excluding reviewed chrome."""
     root = document_root(body.decode("utf-8", "strict"))
@@ -2796,6 +2819,8 @@ def html_fingerprint(body, key=None):
         node.children = ["reviewed-dynamic-news-display-date"]
     elif dates:
         raise AdapterError("Unexpected news display date: " + key, "parse")
+    if key == "about":
+        return about_fingerprint(root.text(), links)
     facts = json.dumps({"text": root.text(), "links": links},
                        ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(facts.encode()).hexdigest()
