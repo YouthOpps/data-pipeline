@@ -49,7 +49,16 @@ jobs:
           BOSCH_PACING_BOOTSTRAP: '{"schema":1,"family":"youthopps-bosch-publisher-v1","not_before":1791661105.166073,"evidence":"https://github.com/YouthOpps/data-pipeline/issues/119#issuecomment-6101428656"}'
           BOSCH_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
       - name: Preserve inert publisher pacing state
+        id: pacing_upload
         if: always() && steps.collect.outputs.pacing_ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: bosch-pacing-state-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pacing-state.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Retry failed pacing upload for this attempt
+        if: always() && steps.pacing_upload.outcome == 'failure' && steps.collect.outputs.pacing_ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: bosch-pacing-state-${{ github.run_attempt }}
