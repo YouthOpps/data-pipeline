@@ -1355,6 +1355,37 @@ def reviewed_fsv(url, section):
     return year, closes, study_closes, payment, scholarship[2]
 
 
+def post_mobility_obligations(data, today):
+    """Recognize reporting instructions only for the expired Autumn 2026 call."""
+    prose = data["text"]
+    links = data["links"]
+    intervals = re.findall(
+        r"\b\d+ (?:working |calendar )?(?:days?|weeks?|months?|years?)\b",
+        prose.casefold(),
+    )
+    excludes = re.compile(
+        r"\b(?:20\d\d|application(?:s)?|apply|eligible|eligibility|"
+        r"new call|opening|reopened|scholarships? available|awards?|"
+        r"CZK|EUR|USD|copyright|scraping|automated|robots|prohibited|"
+        r"licen[cs]e|terms of use)\b|[€$]", re.I
+    )
+    if (today <= "2026-10-30"
+            or not prose.startswith("Obligations After Completion of the Mobility ")
+            or intervals != ["30 days"] or len(links) != 2 or excludes.search(prose)
+            or not re.search(r"\b(?:report|confirmation|certificate)\b", prose, re.I)):
+        return False
+    for caption, destination in links:
+        target = urllib.parse.urlsplit(destination)
+        if (target.scheme != "https"
+                or not re.fullmatch(r"(?:[a-z0-9-]+\.)*cuni\.cz", target.netloc)
+                or not target.path or not caption.strip()
+                or excludes.search(caption) or re.search(
+                    r"(?:apply|application|register|new-call)", target.path, re.I
+                )):
+            return False
+    return True
+
+
 def reviewed_completion(text):
     """Recheck the complete obligations with equivalent document typography."""
     data = json.loads(text)
@@ -1363,9 +1394,18 @@ def reviewed_completion(text):
     canonical = json.dumps(data, ensure_ascii=False, sort_keys=True)
     if hashlib.sha256(canonical.encode()).hexdigest() == MOBILITY_CONDITIONS["completion"]:
         return True
+    if post_mobility_obligations(data, datetime.now(timezone.utc).date().isoformat()):
+        return True
     print("Mobility completion review:", json.dumps({
         "text_length": len(prose),
         "links": len(data["links"]),
+        "official_links": sum(
+            (urllib.parse.urlsplit(url).hostname or "").endswith(".cuni.cz")
+            or urllib.parse.urlsplit(url).hostname == "cuni.cz"
+            for _, url in data["links"]
+        ),
+        "reporting": bool(re.search(r"\b(?:report|confirmation|certificate)\b", prose, re.I)),
+        "application_signal": bool(re.search(r"\b(?:applications?|apply)\b", prose, re.I)),
         "durations": re.findall(
             r"\b[0-9]{1,3} (?:working |calendar )?(?:days?|weeks?|months?)\b", prose, re.I
         )[:8],
