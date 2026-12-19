@@ -2912,9 +2912,13 @@ def workflow_api(path):
                 "Pragma": "no-cache",
             },
         )
+        if status in {403, 429}:
+            raise AdapterError("GitHub workflow read refused or rate limited", "access", status)
         if status != 200:
             raise ValueError("Workflow API status")
         return json.loads(body)
+    except AdapterError:
+        raise
     except Exception:
         raise AdapterError(
             ("Workflow pacing state unavailable"), ("access")
@@ -3032,6 +3036,8 @@ def completed_identity(run, expected=None, revision=None):
             raise ValueError("Invalid attempt chronology")
         _ATTEMPT_HEADS[(identity, attempt)] = run["head_sha"]
         return finished, began, identity, attempt, source
+    except AdapterError:
+        raise
     except Exception:
         raise AdapterError(
             ("Untrusted completed family attempt"), ("access")
@@ -3048,6 +3054,51 @@ def latest_family_run():
                 raise AdapterError(
                     "Workflow inventory remained unstable", "access"
                 ) from None
+
+
+_PREFLIGHT = (50501671073, 1, SOURCE_ID)
+_SETTLED_OWNER = (50500745556, 1, SOURCE_ID)
+_PREFLIGHT_HEAD = "e54122fd71ba9629fa51cbd66e85fc0db28be1df"
+_SETTLED_HEAD = "2265c20c9689d494416edd62cb2eaacbe3159f65"
+_SETTLED_ZIP = "sha256:d216ab8289d11e9d06f163bb2749f71f93f4319a7b2f5d29ba3fb872bc54b529"
+
+
+def verified_preflight_owner(ordered):
+    """Authenticate the one restore-only failure and its immediate predecessor."""
+    if len(ordered) < 2 or ordered[-1][2:] != _PREFLIGHT or ordered[-2][2:] != _SETTLED_OWNER:
+        raise AdapterError("Unexpected school recovery history", "access")
+    if (ordered[-2][0] >= ordered[-1][1]
+            or _ATTEMPT_HEADS.get(_PREFLIGHT[:2]) != _PREFLIGHT_HEAD
+            or _ATTEMPT_HEADS.get(_SETTLED_OWNER[:2]) != _SETTLED_HEAD):
+        raise AdapterError("School producer chronology changed", "access")
+    endpoint = f"/actions/runs/{_PREFLIGHT[0]}"
+    jobs = workflow_api(endpoint + "/attempts/1/jobs?per_page=100")
+    inventory = workflow_api(endpoint + "/artifacts?per_page=100")
+    if (jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1
+            or inventory.get("total_count") != 0 or inventory.get("artifacts") != []):
+        raise AdapterError("Unexpected restore-only evidence", "access")
+    job = jobs["jobs"][0]
+    steps = job["steps"]
+    if (job["id"] != 155826188880 or job["run_attempt"] != 1
+            or job["run_id"] != _PREFLIGHT[0] or job["head_sha"] != _PREFLIGHT_HEAD
+            or job["name"] != "collect" or job["conclusion"] != "failure"
+            or job["started_at"] != "2026-12-19T14:55:58Z"
+            or job["completed_at"] != "2026-12-19T14:56:09Z"
+            or [(s["number"], s["conclusion"]) for s in steps[:6]]
+            != [(1, "success"), (2, "success"), (3, "success"), (4, "success"),
+                (5, "failure"), (6, "skipped")]
+            or steps[4]["name"] != "Collect and publish this source"
+            or steps[4]["started_at"] != "2026-12-19T14:56:03Z"
+            or steps[4]["completed_at"] != "2026-12-19T14:56:06Z"):
+        raise AdapterError("Restore-only attempt changed", "access")
+    for path, blob in (
+        ("adapters/de-stipendiumplus/adapter.py", "b9d93d8d4f199d45d8ba1abff55e3c0baaa49b2c"),
+        (".github/workflows/fetch-de-stipendiumplus.yml", "d2ee662861f9f4a263ec05140190131cd041d44a"),
+    ):
+        source = workflow_api(f"/contents/{path}?ref={_PREFLIGHT_HEAD}")
+        if source.get("path") != path or source.get("sha") != blob:
+            raise AdapterError("Restore-only producer changed", "access")
+    return _SETTLED_OWNER
 
 
 def scan_family_history():
@@ -3195,6 +3246,8 @@ def scan_family_history():
                 raise AdapterError(
                     ("Ambiguous family attempt chronology"), ("access")
                 )
+            if ordered[-1][2:] == _PREFLIGHT:
+                return verified_preflight_owner(ordered)
             return ordered[-1][2:]
         if len(runs) != 100:
             raise AdapterError("Incomplete workflow inventory", "access")
@@ -3880,6 +3933,11 @@ def restore_family_artifact():
             raise AdapterError(
                 "Newest mature attempt lacks exact trusted state", "access"
             )
+        if latest == _SETTLED_OWNER and (
+            len(artifacts) != 1 or matches[0]["id"] != 17315450609
+            or matches[0]["digest"] != _SETTLED_ZIP
+        ):
+            raise AdapterError("Reviewed preflight predecessor changed", "access")
         incoming = download_inert_artifact(
             latest, matches[0]["id"], matches[0]["digest"]
         )
