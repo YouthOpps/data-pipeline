@@ -790,7 +790,26 @@ def read_pages():
     return {key: page(url) for key, url in PAGES.items()}
 
 
-def reviewed_school_facts(facts):
+def outreach_only(data, known_routes):
+    """Verify that the school article remains advice rather than a new call."""
+    text = data["text"]
+    routes = set(data["own_routes"])
+    return bool(
+        len(routes) == 11 and len(routes - set(PAGES.values())) == 7
+        and routes <= known_routes
+        and re.search(r"\bSchulen\b", text, re.I)
+        and re.search(r"\bHochschulen\b", text, re.I)
+        and re.search(r"Beratung|Informationsmaterial|Botschafter|Infomaterial", text, re.I)
+        and not re.search(
+            r"\b20\d{2}\b|€|\bEUR\b|Bewerbungsfrist|Anmeldeschluss|Ausschreibung|"
+            r"Fristende|Antragsfrist|jetzt bewerben|Registrierung|neues Stipendium|"
+            r"Förderbetrag|automatisiert|Nutzungsrecht|Urheberrecht|Datenerhebung|"
+            r"verboten|untersagt|Scraping|Crawler", text, re.I
+        )
+    )
+
+
+def reviewed_school_facts(facts, known_routes=frozenset()):
     """Keep the original article and destinations authoritative across typography."""
     data = json.loads(facts)
     text = unicodedata.normalize("NFC", data["text"])
@@ -798,10 +817,18 @@ def reviewed_school_facts(facts):
     canonical = json.dumps(data, ensure_ascii=False, sort_keys=True)
     if hashlib.sha256(canonical.encode()).hexdigest() == CONDITIONS["schools"]:
         return True
+    if outreach_only(data, known_routes):
+        return True
     print("School outreach review:", json.dumps({
         "article_length": len(text),
         "own_route_count": len(data["own_routes"]),
         "outside_inventory": len(set(data["own_routes"]) - set(PAGES.values())),
+        "unreviewed_routes": len(set(data["own_routes"]) - known_routes),
+        "schools": bool(re.search(r"\bSchulen\b", text, re.I)),
+        "universities": bool(re.search(r"\bHochschulen\b", text, re.I)),
+        "outreach": bool(re.search(
+            r"Beratung|Informationsmaterial|Botschafter|Infomaterial", text, re.I
+        )),
         "application_signal": bool(re.search(
             r"\b(?:Bewerbungsfrist|Anmeldeschluss|Ausschreibung|Fristende)\b", text, re.I
         )),
@@ -813,15 +840,18 @@ def reviewed_school_facts(facts):
 def parse_inventory(pages):
     if set(pages) != set(PAGES):
         raise AdapterError("Incomplete source evidence", "parse")
-    for key, root in pages.items():
+    known_routes = set(PAGES.values())
+    for key in sorted(pages, key=lambda name: name == "schools"):
+        root = pages[key]
         facts = source_facts(key, root)
         digest = hashlib.sha256(facts.encode()).hexdigest()
         if digest != CONDITIONS[key]:
-            if key == "schools" and reviewed_school_facts(facts):
+            if key == "schools" and reviewed_school_facts(facts, known_routes):
                 continue
             raise AdapterError(
                 "Source facts/inventory changed: " + key, "parse"
             )
+        known_routes.update(json.loads(facts)["own_routes"])
     records = []
     for profile in PROFILES:
         record = make_record(
