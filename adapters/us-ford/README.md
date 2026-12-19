@@ -41,3 +41,9 @@ The independently reviewed complete native [47580526531](https://github.com/Yout
 An explicit `Cf-Mitigated: challenge` response header places this source on hold before the adapter reads the body, including on a robots response. A simultaneous HTTP 429 also retains the source’s cooldown. An ordinary robots 403 still follows the existing unavailable-robots policy.
 
 Production clears stale records when the complete job inventory stays nonempty and stable across the opening and closing reads, and every candidate falls outside the US early-career scope. Missing, malformed or changing inventory preserves the last successful data. The original nonpublishing qualification test still requires an eligible opportunity.
+
+Ford may omit the country on a role that independently fails the application
+or youth criteria. Defer the missing-country error until those existing checks
+have run. Every in-scope posting still requires assessed countries for all
+locations. Country labels are trimmed and case-folded. A structured Country
+identifier can supply the country when the name is absent.
