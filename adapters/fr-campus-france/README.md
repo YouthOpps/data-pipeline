@@ -256,6 +256,14 @@ parameter names, identifier counts and candidate support-type IDs. It omits
 parameter values, source text and publisher responses. These diagnostics
 cannot authorize a new endpoint, change a record or relax the policy checks.
 
+[Run 50504316363](https://github.com/YouthOpps/data-pipeline/actions/runs/50504316363)
+confirmed a single catalogue label, four references to the native identifier
+and no literal router path. For this application the adapter also compares
+bounded allowlisted field sequences, template placeholders, query key usage
+and adjacent category IDs in memory. A nearby field is a review clue only.
+The diagnostic discards literal parameter values and never follows routes.
+A changed client cannot supply a new published link by inference.
+
 ## Run and publication
 
 ```sh

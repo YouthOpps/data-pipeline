@@ -2927,6 +2927,86 @@ def application_bundle(home):
     return parser.bundles[0]
 
 
+def public_link_evidence(script):
+    """Describe static application routing using only allowlisted field names."""
+    markers = re.compile(
+        r"bourseId|location\.origin|location\.href|sgetgrants?/|"
+        r"grant/|[?&](?:s|o|lang|idclient)=|(?:copy|share)(?:Bourse|Grant|Link|Url)",
+        re.I,
+    )
+    fields = re.compile(
+        r"\b(?:location\.(?:origin|href|pathname|search|hash)|"
+        r"bourseId|programId|grantId|typeListId|searchParams|queryParams|"
+        r"apiUrl|baseUrl|rootUrl|shareUrl|encodeURIComponent|decodeURIComponent|"
+        r"atob|btoa|URLSearchParams|clipboard|copy|writeText|translate|"
+        r"currentLang|lang|language|idclient|bourse|share|getGrant|"
+        r"getBourse|router|navigate|search|detail|openGrant|openBourse|"
+        r"selectedGrant|selectedBourse|grant|setGrant|setBourse|sgetgrants?/|"
+        r"[a-z]{0,8}grant/|grant/|programs|typeId|[oOsS])\b"
+        r"|[?&](?:s|o|lang|idclient|bourse|id|grant|bourseId)="
+        r"|[a-z]{0,8}grants?/|(?:[?&]|^)[a-z]{1,6}=",
+        re.I,
+    )
+    groups = []
+    for match in markers.finditer(script):
+        center = match.start()
+        region = script[max(0, center - 190):center + 220]
+        tokens = [m[0] for m in fields.finditer(region)]
+        # Exclude isolated minifier variables from the public routing evidence.
+        tokens = [t for t in tokens if len(t) > 1]
+        if tokens and tokens not in groups:
+            groups.append(tokens[:24])
+        if len(groups) >= 25:
+            break
+
+    patterns = set()
+    for match in re.finditer(r"\x60([^\x60\r\n]{1,240})\x60", script):
+        value = match[1]
+        if not markers.search(value):
+            continue
+        def placeholder(part):
+            for name in ("bourseId", "grantId", "typeListId", "origin",
+                         "currentLang", "lang", "href", "pathname", "apiUrl"):
+                if re.search(r"\b" + name + r"\b", part[1], re.I):
+                    return "{" + name + "}"
+            return "{value}"
+        shape = re.sub(r"\$\{([^{}]{1,120})\}", placeholder, value)
+        if re.fullmatch(
+            r"(?:\{(?:bourseId|grantId|typeListId|origin|currentLang|lang|"
+            r"href|pathname|apiUrl|value)\}|[?&](?:lang|o|s|idclient|grant|"
+            r"bourse|id|bourseId)=|[/#_-]|sgetgrants?/|en|fr|es)+",
+            shape, re.I,
+        ):
+            patterns.add(shape)
+    categories = {}
+    for key, label in TYPE_LABELS.items():
+        labels = set()
+        for match in re.finditer(re.escape(label), script):
+            context = script[max(0, match.start() - 115):match.end() + 115]
+            labels.update(re.findall(
+                r"""\b(?:id|typeId|type_id|key|value|code|codeType|idType)"""
+                r"""\s*:\s*["']?([1-6])\b""",
+                context, re.I,
+            ))
+            labels.update(re.findall(
+                r"""(?:type|grant|bourse)[a-z._-]{0,15}([1-6])\b""",
+                context, re.I,
+            ))
+        categories[key] = sorted(labels)
+    reads = {}
+    for key in ("lang", "o", "s", "idclient", "bourseId", "bourse", "id"):
+        reads[key] = len(re.findall(
+            r"""(?:\.(?:get|set|has)\(["']|\[["'])""" + key + r"""["']""",
+            script,
+        ))
+    return {
+        "query_access_counts": reads,
+        "field_neighborhoods": groups,
+        "public_templates": sorted(patterns)[:20],
+        "nearby_type_ids": categories,
+    }
+
+
 def route_facts(script):
     """Extract bounded path shapes and key names, never values or JS source."""
     atoms = re.compile(
@@ -2997,6 +3077,7 @@ def inspect_public_client(script):
         "sha256": hashlib.sha256(script.encode()).hexdigest(),
         "hosts": hosts[:12],
         "route_facts": route_facts(script),
+        "link_evidence": public_link_evidence(script),
         "chunk_count": len(chunks),
         "entry_modules": chunks[:16],
         "service": SERVICE_URL in script,
