@@ -2130,8 +2130,7 @@ def parse_detail(text, card):
     title = " ".join(title.split())
     locations = job.get("jobLocation")
     locations = locations if isinstance(locations, list) else [locations]
-    if not locations:
-        raise AdapterError("Ford country is unassessed")
+    unresolved_country = not locations
     us_locations = []
     for location in locations:
         address = location.get("address") if isinstance(location,
@@ -2139,11 +2138,15 @@ def parse_detail(text, card):
         country = address.get("addressCountry") if isinstance(address,
                                                               dict) else None
         if isinstance(country, dict):
+            code = country.get("identifier")
             country = country.get("name")
+            if not country and isinstance(code, str) and code.upper() in {"US", "USA"}:
+                country = code
         if not isinstance(country, str) or not country.strip():
-            raise AdapterError("Ford country is unassessed")
-        if country not in {
-                "United States", "United States of America", "US", "USA"
+            unresolved_country = True
+            continue
+        if country.strip().casefold() not in {
+                "united states", "united states of america", "us", "usa"
         }:
             continue
         parts = [address.get(k) for k in ("addressLocality", "addressRegion")]
@@ -2151,7 +2154,7 @@ def parse_detail(text, card):
             raise AdapterError("Ford locality is malformed")
         us_locations.append(", ".join([v for v in parts if v] +
                                       ["United States"]))
-    if not us_locations:
+    if not unresolved_country and not us_locations:
         return None, "outside-united-states"
     organization = job.get("hiringOrganization")
     if (not isinstance(organization, dict) or
@@ -2210,6 +2213,10 @@ def parse_detail(text, card):
         return None, "senior-or-internship-administration-role"
     if not explicit and not (enrolled and role):
         return None, "no-explicit-student-or-early-career-role"
+    if unresolved_country:
+        raise AdapterError(
+            f"Ford country is unassessed for job {card['id']}, "
+            f"{len(locations)} location entries")
     no_sponsorship = bool(
         re.search(
             r"visa sponsorship is not available|not offer visa sponsorship",
