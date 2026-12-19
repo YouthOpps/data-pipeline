@@ -3104,28 +3104,38 @@ def current_public_catalogue(script):
 
 
 def support_type_pairs(script):
-    """Read IDs and literal English labels only within the same leaf object."""
-    pairs = []
+    """Read six whole records with optional nested translation objects."""
     id_field = re.compile(
         r"""(?:^|,)\s*["']?(?:id|typeId|type_id|key|value|code|codeType|idType)"""
         r"""["']?\s*:\s*["']?([1-9][0-9]*)["']?\s*(?=,|$)""",
         re.I,
     )
-    labels = {
-        key: re.compile(r"""["']""" + re.escape(label) + r"""["']""")
-        for key, label in TYPE_LABELS.items()
-    }
-    for match in re.finditer(r"\{([^{}]{1,512})\}", script):
-        atom = match[1]
-        identifiers = id_field.findall(atom)
-        if not identifiers:
+    # Bound each candidate by the actual array and record delimiters. Never
+    # associate a neighbouring ID with a label outside its own record.
+    item = re.compile(r"\{((?:[^{}]|\{[^{}]{0,384}\}){1,512})\}")
+    groups = []
+    for candidate in re.finditer(r"\[([^\[\]]{1,4096})\]", script):
+        body = candidate[1]
+        if any(label not in body for label in TYPE_LABELS.values()):
             continue
-        for key, pattern in labels.items():
-            if pattern.search(atom):
-                if len(identifiers) != 1:
-                    return []
-                pairs.append((identifiers[0], TYPE_LABELS[key]))
-    return pairs
+        if not re.fullmatch(r"\s*,(?:\s*,){4}\s*", item.sub("", body)):
+            continue
+        pairs = []
+        for atom in item.findall(body):
+            outer = re.sub(r"\{[^{}]*\}", "{}", atom)
+            identifiers = id_field.findall(outer)
+            labels = [
+                label for label in TYPE_LABELS.values()
+                if re.search(r"""["'\x60]""" + re.escape(label) + r"""["'\x60]""", atom)
+            ]
+            if len(identifiers) != 1 or len(labels) != 1:
+                break
+            pairs.append((identifiers[0], labels[0]))
+        if len(pairs) == 6:
+            groups.append(pairs)
+    if len(groups) != 1:
+        return []
+    return groups[0]
 
 
 def reviewed_routes(script):
