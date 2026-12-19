@@ -270,6 +270,11 @@ native ID fields and six support labels. Its search-sharing control is not
 evidence of an individual programme link. For this exact application revision
 (`d95525b67c4e9078df7bae26868d07572a280ca40787fedbee3a606ca6a21ee5`),
 each ID and English label must occur together in one unambiguous object.
+[Run 50510383863](https://github.com/YouthOpps/data-pipeline/actions/runs/50510383863)
+rejected a flat-object interpretation. A single six-entry array may include
+nested translation objects. Each record must still carry its own scalar ID
+and exactly one reviewed English label. A label in a neighbouring row,
+duplicate candidate arrays or a changed mapping cannot authorize collection.
 Only the existing English catalogue endpoint is admitted, subject to the same
 terms and publisher access checks. No replacement service is inferred.
 
