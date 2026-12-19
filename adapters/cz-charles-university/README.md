@@ -154,6 +154,12 @@ The Mobility Fund uses four complete material sections: eligibility, deadlines,
 application/financial conditions (including all nested funding and payment
 paragraphs), and completion obligations. Each section includes its full text and
 linked documents. Unexpected sections, headings, conditions or links fail review.
+[Run 50450356447](https://github.com/YouthOpps/data-pipeline/actions/runs/50450356447)
+flagged the post-mobility obligations. That section can match its original
+reviewed fingerprint after Unicode composition, removal of discretionary
+hyphens and cleanup of space before punctuation. All linked captions and
+destinations remain exact. Unresolved changes log counts and bounded deadline
+durations and years without reproducing the article.
 The verified final contact-only section and changing content footer are excluded;
 the contact structure is checked so an added section is not silently discarded.
 The 15 October 2026 review verified the inter-university-scholarship funding
