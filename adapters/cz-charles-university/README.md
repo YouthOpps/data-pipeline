@@ -169,6 +169,13 @@ university HTTPS links. New application, funding, eligibility or access
 signals require review. The date, eligibility, application and financial
 sections retain their complete checks. No completion instruction is used
 to generate an opportunity or to change its deadline.
+
+[Run 50501233775](https://github.com/YouthOpps/data-pipeline/actions/runs/50501233775)
+identified a reporting reference to an application and two links outside the
+university web domain. A singular administrative application reference
+does not constitute a new call. A call to apply, application form, deadline
+or new round still blocks collection. University mail links are references
+only. They are never fetched. Diagnostics exclude addresses and document paths.
 The verified final contact-only section and changing content footer are excluded;
 the contact structure is checked so an added section is not silently discarded.
 The 15 October 2026 review verified the inter-university-scholarship funding
