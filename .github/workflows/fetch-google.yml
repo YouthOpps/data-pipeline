@@ -48,7 +48,16 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           GOOGLE_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
       - name: Preserve inert publisher pacing state
+        id: pacing_upload
         if: always() && steps.collect.outputs.pacing_ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: google-pacing-state-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pacing-state.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Retry failed pacing upload for this attempt
+        if: always() && steps.pacing_upload.outcome == 'failure' && steps.collect.outputs.pacing_ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: google-pacing-state-${{ github.run_attempt }}
