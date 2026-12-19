@@ -64,7 +64,15 @@ common amounts or a central application do not erase this real framework.
 flagged the schools outreach page. An equivalent article can now match the
 same reviewed fingerprint after Unicode composition and removal of spaces
 before punctuation. Destinations and policy routes are unchanged. Other
-differences still fail and report only counts, a deadline signal and years.
+differences require a separate check of the advisory scope.
+
+[Run 50500745556](https://github.com/YouthOpps/data-pipeline/actions/runs/50500745556)
+observed 11 publisher routes, seven outside the fixed inputs, with no years
+or application signal. The schools page is checked last against the fixed
+inputs and the verified link inventories of the other twenty pages.
+Changes are accepted only for school and university outreach with no
+new destinations, dates, funding, deadline or access signals. No award
+is derived from this advisory article. All programme checks remain exact.
 
 The adapter reads twenty-one complete own HTML pages: the home, imprint, all five
 actual audience/member navigation hubs, student and doctoral benefits/eligibility/
