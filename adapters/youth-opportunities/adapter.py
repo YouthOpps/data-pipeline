@@ -1924,13 +1924,21 @@ def workflow_api(path):
     if not token:
         raise AdapterError("Workflow state credentials missing", "access")
     try:
-        status, _, body = http_bytes(
-            _WORKFLOW_GITHUB + path,
-            headers={
-                "Authorization": "Bearer " + token,
-                "Accept": "application/vnd.github+json",
-            },
-        )
+        for attempt in range(2):
+            status, headers, body = http_bytes(
+                _WORKFLOW_GITHUB + path,
+                headers={
+                    "Authorization": "Bearer " + token,
+                    "Accept": "application/vnd.github+json",
+                    "Cache-Control": "no-cache",
+                },
+            )
+            if (
+                attempt or status not in (502, 503, 504)
+                or headers.get("Retry-After") is not None
+            ):
+                break
+            time.sleep(2)
         if status != 200:
             raise ValueError()
         return json.loads(body)
@@ -3048,6 +3056,43 @@ def publish_phase():
     )
 
 
+def record_preflight_interruption():
+    """Retain a review receipt, never a substitute pacing journal."""
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    repository = "YouthOpps/data-pipeline"
+    workflow = ".github/workflows/fetch-" + SOURCE_ID + ".yml"
+    head = os.environ.get("GITHUB_SHA", "")
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    attempt = os.environ.get("GITHUB_RUN_ATTEMPT", "")
+    if (
+        os.environ.get("GITHUB_REPOSITORY") != repository
+        or os.environ.get("GITHUB_REF") != "refs/heads/main"
+        or os.environ.get("GITHUB_JOB") != "collect"
+        or os.environ.get("GITHUB_WORKFLOW_REF")
+        != repository + "/" + workflow + "@refs/heads/main"
+        or not re.fullmatch(r"[a-f0-9]{40}", head)
+        or os.environ.get("GITHUB_WORKFLOW_SHA") != head
+        or not re.fullmatch(r"[1-9][0-9]{0,18}", run)
+        or not re.fullmatch(r"[1-9][0-9]{0,8}", attempt)
+    ):
+        return
+    with open(__file__, "rb") as stream:
+        source_digest = hashlib.sha256(stream.read()).hexdigest()
+    receipt = {
+        "event": "publisher_preflight_interrupted",
+        "source": SOURCE_ID,
+        "run_id": int(run),
+        "attempt": int(attempt),
+        "head": head,
+        "adapter_sha256": source_digest,
+        "workflow": workflow,
+        "observed_at": time.time(),
+        "review_required": True,
+    }
+    print(json.dumps(receipt, sort_keys=True), file=sys.stderr, flush=True)
+
+
 def main():
     """Run a standalone refresh or the two credential-separated hosted phases."""
     global _STATE_TRUSTED
@@ -3068,7 +3113,12 @@ def main():
                 if phase == "publish":
                     return publish_phase()
                 if hosted and args.publish:
-                    restore_family_artifact()
+                    try:
+                        restore_family_artifact()
+                    except BaseException:
+                        with contextlib.suppress(Exception):
+                            record_preflight_interruption()
+                        raise
                 else:
                     with budget_state():
                         pass

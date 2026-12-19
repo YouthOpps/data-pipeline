@@ -53,6 +53,16 @@ jobs:
         run: python -B adapters/youth-opportunities/adapter.py --publish
       - name: Preserve only inert publisher pacing and refusal state
         if: always()
+        id: pacing_upload
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: youth-opportunities-pacing-state-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pacing-state.json
+          if-no-files-found: error
+          retention-days: 90
+      - name: Retry the same immutable pacing upload after an upload failure
+        if: always() && steps.pacing_upload.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: youth-opportunities-pacing-state-${{ github.run_attempt }}

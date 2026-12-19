@@ -634,3 +634,19 @@ of the missing December 3 state: full original response inputs and decisive
 assessment evidence are still required where they were not retained. The source
 must remain failed until an independently supported continuity resolution and
 successful normal publication and live indexing exist.
+
+## State handoff after interruption (#365)
+
+The authenticated run listing supplies each latest attempt. Older attempts
+still require their own metadata. Every attempt retains exact job validation
+and the closing inventory check. Historical transition pins are unchanged.
+
+An interruption in the hosted setup before collection emits a bounded
+`publisher_preflight_interrupted` line in the job log with the run, attempt,
+workflow, source digest, revision and observation time. Independent review
+must verify the full job and artifact history before using this evidence.
+The log cannot replace an owned journal or clear earlier access restrictions.
+
+If an upload fails, Actions retries only the very same attempt's file and
+artifact name once. It never overwrites an existing artifact. A failed
+collection still fails the job. No old snapshot is used as a new allowance.
