@@ -1376,19 +1376,6 @@ def post_mobility_obligations(data, today):
             or intervals != ["30 days"] or len(links) != 2 or excludes.search(prose)
             or not re.search(r"\b(?:report|confirmation|certificate)\b", prose, re.I)):
         return False
-    # These are references in an expired call's reporting instructions.
-    # Never follow or publish the destinations as application routes.
-    references = {"www.charlesabroad.cz", "www.instagram.com"}
-    if {urllib.parse.urlsplit(url).netloc for _, url in links} == references:
-        if len(prose) != 1185:
-            return False
-        for caption, destination in links:
-            target = urllib.parse.urlsplit(destination)
-            if (target.scheme != "https" or excludes.search(caption)
-                    or re.search(r"apply|application|register|new-call",
-                                 urllib.parse.unquote(destination), re.I)):
-                return False
-        return True
     for caption, destination in links:
         target = urllib.parse.urlsplit(destination)
         if (target.scheme == "mailto" and not target.query and not target.netloc
@@ -1413,7 +1400,16 @@ def reviewed_completion(text):
     canonical = json.dumps(data, ensure_ascii=False, sort_keys=True)
     if hashlib.sha256(canonical.encode()).hexdigest() == MOBILITY_CONDITIONS["completion"]:
         return True
-    if post_mobility_obligations(data, datetime.now(timezone.utc).date().isoformat()):
+    # Run 50504346076 bound both reference destinations and the complete
+    # reporting text for the expired round. Do not admit similar host pairs.
+    reviewed_report = "1f3115b316bb5b129aba9948d44b280e96f5028019ac340e4bafa00131124f1e"
+    today = datetime.now(timezone.utc).date().isoformat()
+    if (today > "2026-10-30"
+            and hashlib.sha256(canonical.encode()).hexdigest() == reviewed_report
+            and not re.search(r"\b(?:20\d\d|application (?:deadline|period|round))\b",
+                              prose, re.I)):
+        return True
+    if post_mobility_obligations(data, today):
         return True
     print("Mobility completion review:", json.dumps({
         "text_length": len(prose),

@@ -178,9 +178,13 @@ or new round still blocks collection. University mail links are references
 only. They are never fetched. Diagnostics exclude addresses and document paths.
 [Run 50503766266](https://github.com/YouthOpps/data-pipeline/actions/runs/50503766266)
 reported an 1185-character reporting section with a 30-day obligation and
-two references to Charles Abroad and Instagram. This exact HTTPS host pair
-is recognized only within those post-mobility instructions. Application
-destinations remain excluded. Neither site is contacted or indexed.
+two references to Charles Abroad and Instagram. [Run 50504346076](https://github.com/YouthOpps/data-pipeline/actions/runs/50504346076)
+confirmed the same two hosts, reporting requirement, single interval, no
+application deadline, no year and a singular application reference. The
+adapter binds the complete normalized section and both linked captions and
+destinations to that observation. Any change to that pair or the accompanying
+text requires review. Neither site is contacted or indexed. The expired
+Autumn call and current application facts remain independently checked.
 The verified final contact-only section and changing content footer are excluded;
 the contact structure is checked so an added section is not silently discarded.
 The 15 October 2026 review verified the inter-university-scholarship funding
