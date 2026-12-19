@@ -201,19 +201,27 @@ def extract_facts(document):
     parser.close()
     if denies_indexing(parser.index_directives):
         raise IndexingDenied('The publisher declines indexing on its application page')
-    if parser.canonical_urls != [SOURCE_URL] or [canonical_text(title) for title in parser.titles] != ['How to apply']:
-        raise SourceFormatError('The exact official application page was not identified')
+    if parser.canonical_urls != [SOURCE_URL]:
+        raise SourceFormatError('Canonical application URL is absent, repeated or changed')
+    if [canonical_text(title) for title in parser.titles] != ['How to apply']:
+        raise SourceFormatError('Application heading is absent, repeated or changed')
 
     rows = [canonical_text(block) for block in parser.blocks]
     windows = {}
     for index, row in enumerate(rows):
         label, separator, details = row.partition(':')
-        if label.casefold() in {'application window', 'application period'} and separator:
+        key = label.casefold()
+        if key in {'application window', 'application period'} and separator:
             match = WINDOW.fullmatch(details.strip() or (rows[index + 1] if index + 1 < len(rows) else ''))
-            if match is None or label.casefold() in windows:
-                raise SourceFormatError('Official application dates are absent or ambiguous')
-            windows[label.casefold()] = match
-    if len(windows) != 2 or windows['application window'].groups() != windows['application period'].groups():
+            if match is None:
+                raise SourceFormatError('Unrecognized date or time for ' + key)
+            if key in windows and windows[key].groups() != match.groups():
+                raise SourceFormatError('Conflicting repetitions of ' + key)
+            windows[key] = match
+    for key in ('application window', 'application period'):
+        if key not in windows:
+            raise SourceFormatError('Missing labelled ' + key)
+    if windows['application window'].groups() != windows['application period'].groups():
         raise SourceFormatError('Official application windows disagree')
     window = windows['application period']
     opening, closing = published_range(window)
@@ -2292,5 +2300,8 @@ if __name__ == "__main__":
                 "start", "completion", "error", "read_error", "close_error", "completion_clock_error",
             )}
             print("Publisher transport " + canonical(observation).decode(), file=sys.stderr)
+        if type(problem) is SourceFormatError:
+            # Only fixed parser reasons and the two allowlisted labels are emitted.
+            print("ETH fellowship validation:", problem, file=sys.stderr)
         print(type(problem).__name__ + ": source collection or publication failed", file=sys.stderr)
         sys.exit(1)
