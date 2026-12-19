@@ -60,6 +60,12 @@ common amounts or a central application do not erase this real framework.
 
 ## Access and bounded source completeness
 
+[Run 50433242485](https://github.com/YouthOpps/data-pipeline/actions/runs/50433242485)
+flagged the schools outreach page. An equivalent article can now match the
+same reviewed fingerprint after Unicode composition and removal of spaces
+before punctuation. Destinations and policy routes are unchanged. Other
+differences still fail and report only counts, a deadline signal and years.
+
 The adapter reads twenty-one complete own HTML pages: the home, imprint, all five
 actual audience/member navigation hubs, student and doctoral benefits/eligibility/
 application/FAQ leaves, academy parent and its actually linked 2027/2025 editions,
@@ -78,8 +84,7 @@ projection covers its verified title and complete programme body, including all
 registration, audience, organization and venue paragraphs and material links.
 Verified contact-only fields, breadcrumbs, related cards and footer presentation
 are excluded through checked structural boundaries. New substantive text or
-containers fail closed. Apart from the reviewed 2027 edition and academy parent,
-the other nineteen page guards remain unchanged. Missing or changed required
+containers fail closed. Missing or materially changed required
 pages, new routes or rights links fail closed for review; collection never
 silently publishes a partial subset. Both apex and `www` links count as the
 same publisher frontier; an unreviewed `www` navigation alias fails closed
