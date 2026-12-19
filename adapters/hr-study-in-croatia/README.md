@@ -4,6 +4,12 @@ Collects the official Agency for Mobility and EU Programmes portal's bounded pub
 
 ## Reviewed inventory
 
+[Run 50510397218](https://github.com/YouthOpps/data-pipeline/actions/runs/50510397218)
+confirmed the cookie notice heading, canonical, footer and browser guidance.
+The word "refuse" matched an overbroad reuse expression. Match only reuse,
+re-use and re use for that marker. A policy-specific title without the portal
+name also requires at least twenty known navigation links with their labels.
+
 [Run 50505895953](https://github.com/YouthOpps/data-pipeline/actions/runs/50505895953)
 could not verify the cookie notice by URL equivalence. If a legal page
 differs, check its own purpose, official page identity, static structure,

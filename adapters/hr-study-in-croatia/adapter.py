@@ -3234,7 +3234,7 @@ POLICY_RISK = re.compile(
     r"\b(?:robots?|bots?|crawlers?|crawl(?:ing)?|spiders?|scrap(?:e|ers?|ing)|"
     r"automated (?:means|tools?|use|systems?|processes?)|machine.readable|"
     r"harvest(?:ing)?|data mining|text mining|bulk (?:use|access|downloads?)|"
-    r"republication|redistribut\w*|reproduc\w*|copying|re.use|reuse|"
+    r"republication|redistribut\w*|reproduc\w*|copying|re[- ]?use|"
     r"resale|commercial (?:use|purposes?)|(?:extract|download|copy) (?:any|the) content|"
     r"terms (?:of (?:use|service)|and conditions)|prior written (?:consent|permission)|"
     r"prohibited|forbidden|may not (?:access|copy|use|collect)|"
@@ -3272,9 +3272,17 @@ def policy_identity(body, key, digest):
                    and "processing" in text and len(text) >= 500)
     else:
         raise AdapterError("Unexpected policy role", "parse")
+    # A title may identify the policy itself rather than the parent site.
+    # Require portal navigation as well as a matching role in that case.
+    role_title = {
+        "cookies": "cookie" in portal,
+        "privacy": "privacy" in portal,
+        "disclaimer": bool(errors.search(portal)) or "disclaimer" in portal,
+    }[key]
+    verified_links = HOME_ANCHORS & home_anchors(root)
     checks = {
         "subject": subject,
-        "portal": "study in croatia" in portal,
+        "portal": "study in croatia" in portal or (role_title and len(verified_links) >= 20),
         "canonical": len(canonical) == 1 and canonical[0] in aliases,
         "footer": HOME_POLICY_ANCHORS <= home_anchors(footer),
         "static": not any(nodes(root, tag) for tag in (
@@ -3288,6 +3296,8 @@ def policy_identity(body, key, digest):
         "markers": denied[:12], "main_length": len(text),
         "canonical_count": len(canonical),
         "explicit_404": bool(errors.search(heading + " " + portal)),
+        "policy_title": role_title, "known_navigation": len(verified_links),
+        "title_404": bool(errors.search(portal)), "text_404": bool(errors.search(text)),
         "topics": [term for term in (
             "personal data", "cookies", "browser", "data protection", "processing",
             "privacy", "404", "not found", "disclaimer", "accessibility"
