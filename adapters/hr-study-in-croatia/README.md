@@ -4,6 +4,13 @@ Collects the official Agency for Mobility and EU Programmes portal's bounded pub
 
 ## Reviewed inventory
 
+[Run 50511332375](https://github.com/YouthOpps/data-pipeline/actions/runs/50511332375)
+verified all three policies and the homepage entry points. Accept the agency
+and ministry homepages and the same two social profiles under equivalent
+unlabelled links only. They are never requested. All labelled navigation,
+programme routes, policy routes, external frames and notices retain their
+checks. A discrepancy reports structural facts with query values omitted.
+
 [Run 50510861483](https://github.com/YouthOpps/data-pipeline/actions/runs/50510861483)
 verified the cookie statement. Its next input was the existing missing
 disclaimer. The short page has a not-found notice, 52 recognized navigation

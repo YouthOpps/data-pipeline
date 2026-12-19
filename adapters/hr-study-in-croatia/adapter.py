@@ -3055,6 +3055,25 @@ def homepage_resource(node):
                 and target.path in {"", "/"} and not target.query and not target.fragment)
 
 
+def reviewed_home_routes(frontier):
+    """Keep labelled navigation exact and recognize only inert footer links."""
+    agency = "https://en.ampeu.hr/"
+    ministry = "https://mzo.gov.hr/en"
+    aliases = {
+        "https://www.ampeu.hr/": agency,
+        "https://www.ampeu.hr/en": agency,
+        "https://www.ampeu.hr/en/": agency,
+        "https://mzom.gov.hr/en": ministry,
+        "https://mzo.gov.hr/en/": ministry,
+        "https://www.instagram.com/studyincroatia/":
+            "https://www.instagram.com/studyincroatia/?hl=hr",
+        "https://www.facebook.com/study.in.croatia":
+            "https://www.facebook.com/study.in.croatia/",
+    }
+    return frozenset((aliases.get(url, url) if not label else url, label)
+                     for url, label in frontier)
+
+
 def home_frontier(body):
     """Review the landing routes and policy links without pinning asset builds."""
     root = document_root(body.decode("utf-8", "strict"))
@@ -3081,12 +3100,29 @@ def home_frontier(body):
     if home_anchors(main) != HOME_MAIN_ANCHORS or not HOME_POLICY_ANCHORS <= home_anchors(footer):
         raise AdapterError("Changed Study in Croatia homepage entry points or policy links", "parse")
     promotional, frames = home_promotional_copy(main)
-    frontier = home_anchors(root)
+    frontier = reviewed_home_routes(home_anchors(root))
+    notices = home_unlinked_text(content, promotional)
+    complete_frames = set(nodes(root, "iframe")) == frames
     if (
-        set(nodes(root, "iframe")) != frames
-        or home_unlinked_text(content, promotional) != "Study in Croatia"
+        not complete_frames or notices != "Study in Croatia"
         or frontier != HOME_ANCHORS
     ):
+        added = frontier - HOME_ANCHORS
+        print("Croatia landing page review:", json.dumps({
+            "frames": complete_frames, "notice_length": len(notices),
+            "unexpected_notice": notices != "Study in Croatia",
+            "material": bool(HOME_MATERIAL_COPY.search(notices)),
+            "removed": sorted(path for path, _ in HOME_ANCHORS - frontier)[:8],
+            "added_count": len(added),
+            "labelled": sum(bool(label) for _, label in added),
+            "new_paths": sorted(path for path, _ in added
+                                if re.fullmatch(r"/[a-z0-9/-]{0,80}", path))[:8],
+            "new_hosts": sorted(set(
+                parsed.hostname for path, _ in added
+                if (parsed := urllib.parse.urlsplit(path)).scheme == "https"
+                and re.fullmatch(r"[a-z0-9.-]{1,80}", parsed.hostname or "")
+            ))[:8],
+        }), file=sys.stderr)
         raise AdapterError("Changed Study in Croatia homepage notices or reviewed frontier", "parse")
     return frontier
 
