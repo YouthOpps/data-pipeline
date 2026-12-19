@@ -79,7 +79,7 @@ WEBSITE_URL = "https://www.tugraz.at/en/"
 DISPLAY_NAME = "Graz University of Technology"
 VIENNA = ZoneInfo("Europe/Vienna")
 TIMESTAMPS = ("created_at", "updated_at", "first_seen_at", "last_seen_at", "last_checked_at")
-ACADEMIC_YEAR = re.compile(r"Academic year (20\d{2})/(\d{2})")
+ACADEMIC_YEAR = re.compile(r"Academic year (20\d{2})\s*/\s*((?:20)?\d{2}):?", re.I)
 MONTHS = {
     month: number for number, month in enumerate(
         ("January", "February", "March", "April", "May", "June",
@@ -88,7 +88,8 @@ MONTHS = {
 }
 WINDOW = re.compile(
     r"Registration and upload of documents:\s*(\d{1,2}) (" + "|".join(MONTHS) +
-    r")(?: (20\d{2}))? to (\d{1,2}) (" + "|".join(MONTHS) + r") (20\d{2})"
+    r")(?: (20\d{2}))?\s*(?:\bto\b|[-–—])\s*(\d{1,2}) ("
+    + "|".join(MONTHS) + r") (20\d{2})\.?", re.I
 )
 TITLE = "Admission to a Master’s programme with admission procedure"
 HIDDEN = frozenset({"script", "style", "nav", "footer", "template", "noscript"})
@@ -144,7 +145,7 @@ class AdmissionCalendar(HTMLParser):
                     self.headings.append(fragments)
                     if block is not None:
                         block.append(("heading", fragments))
-                elif block is not None and ("int-header-fakeh3" in classes or tag == "li"):
+                elif block is not None and ("int-header-fakeh3" in classes or tag in {"li", "h3"}):
                     fragments = []
                     block.append(("cohort" if tag != "li" else "item", fragments))
                 elif tag == "br" and fragments is not None:
@@ -193,30 +194,49 @@ def extract_facts(document):
     parser.close()
     if denies_indexing(parser.index_directives):
         raise IndexingDenied("The publisher declined indexing of the MSc selection page")
-    if [canonical_text(value) for value in parser.title].count(TITLE) != 1:
+    if [canonical_text(value).replace("'", "’") for value in parser.title].count(TITLE) != 1:
         raise AdmissionError("Expected the official MSc selection page")
-    if [canonical_text(value) for value in parser.headings].count(
+    if [canonical_text(value).replace("* ", "*") for value in parser.headings].count(
         "*Exemption from the admission procedure"
     ) != 1:
         raise AdmissionError("The published MSc selection exemptions have changed")
-    if [canonical_text(value) for value in parser.headings].count("Dates and Deadlines") != 1:
+    if [canonical_text(value).casefold() for value in parser.headings].count("dates and deadlines") != 1:
         raise AdmissionError("Expected one visible dates and deadlines section")
     calendars = [
-        block for block in parser.blocks if any(tag == "cohort" for tag, _ in block)
+        block for block in parser.blocks if any(
+            tag == "cohort" and canonical_text(value).casefold().startswith("academic year")
+            for tag, value in block)
     ]
     if len(calendars) != 1:
         raise AdmissionError("Expected one visible MSc selection calendar")
-    headings = [canonical_text(text) for tag, text in calendars[0] if tag == "cohort"]
+    headings = [canonical_text(text) for tag, text in calendars[0]
+                if tag == "cohort" and canonical_text(text).casefold().startswith("academic year")]
     items = [canonical_text(text) for tag, text in calendars[0] if tag == "item"]
-    registration = [text for text in items if text.startswith("Registration and upload of documents:")]
+    registration = [text for text in items if text.casefold().startswith("registration and upload of documents:")]
+    section = None
+    for tag, fragments in calendars[0]:
+        label = canonical_text(fragments)
+        if tag in {"heading", "cohort"}:
+            section = label if tag == "cohort" else None
+        elif tag == "item" and label in registration and section not in headings:
+            raise AdmissionError("Registration does not belong to the academic year heading")
     year = ACADEMIC_YEAR.fullmatch(headings[0]) if len(headings) == 1 else None
     window = WINDOW.fullmatch(registration[0]) if len(registration) == 1 else None
-    if year is None or window is None or int(year[2]) != (int(year[1]) + 1) % 100:
+    if year is None or window is None or year[2] not in {
+        str(int(year[1]) + 1), str(int(year[1]) + 1)[-2:]
+    }:
+        print("Calendar shape:", json.dumps({
+            "years": len(headings), "valid_year": year is not None,
+            "registrations": len(registration), "items": len(items),
+            "closed": any(re.search(r"\b(?:closed|ended|over)\b", s, re.I) for s in items),
+            "dates": [re.findall(r"\b\d{1,2} (?:January|February|March|April|May|June|July|August|September|October|November|December)(?: 20\d{2})?\b", s)[:4]
+                      for s in items if "registration" in s.casefold()][:3],
+        }), file=sys.stderr)
         raise AdmissionError("Unexpected MSc selection cohort or registration row")
     cohort = int(year[1])
     open_day, open_month, open_year, close_day, close_month, close_year = window.groups()
-    opening = date(int(open_year or close_year), MONTHS[open_month], int(open_day))
-    deadline = date(int(close_year), MONTHS[close_month], int(close_day))
+    opening = date(int(open_year or close_year), MONTHS[open_month.title()], int(open_day))
+    deadline = date(int(close_year), MONTHS[close_month.title()], int(close_day))
     if not date(cohort - 1, 1, 1) <= opening <= deadline < date(cohort, 10, 1):
         raise AdmissionError("Inconsistent MSc selection dates or academic year")
     return cohort, opening, deadline
@@ -1928,5 +1948,7 @@ if __name__ == "__main__":
     try:
         main()
     except Exception as problem:
+        if type(problem) is AdmissionError:
+            print("TU Graz selection validation:", problem, file=sys.stderr)
         print(type(problem).__name__ + ": source collection or publication failed", file=sys.stderr)
         sys.exit(1)
