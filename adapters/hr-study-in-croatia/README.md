@@ -4,6 +4,12 @@ Collects the official Agency for Mobility and EU Programmes portal's bounded pub
 
 ## Reviewed inventory
 
+[Run 50385330763](https://github.com/YouthOpps/data-pipeline/actions/runs/50385330763)
+flagged the portal identity page. The full reviewed text and literal links
+are still required. A second comparison handles composed Unicode, discretionary
+hyphens and spacing before punctuation in prose only. Other differences
+fail with counts, years and an application signal in the Action log.
+
 Twenty fixed public HTML inputs, plus complete bodies of newly discovered institutional meeting recaps, cover the funding/exchange/learning pages, five terminal news pages with their complete distinct card inventory, six material news leaves, source identity and legal/FAQ pages. Twelve distinct identities comprise five calls and seven programme overviews:
 
 - Incoming Erasmus+, CEEPUS and bilateral scholarship frameworks, with their stated institutional/country conditions and unknown current closing/amounts.
