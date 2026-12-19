@@ -2768,10 +2768,13 @@ def institutional_about(root, links):
     canonical = [url for tag, rel, url in links if tag == "link" and rel == "canonical"]
     reviewed = {path for path, _ in HOME_ANCHORS}
     external = set()
+    roles = set()
     for tag, rel, href in links:
         if tag == "link":
-            if rel not in HOME_HEAD_LINK_ROLES:
-                return False
+            if rel not in HOME_HEAD_LINK_ROLES and not (
+                rel == "alternate" and href == INPUTS["about"]["url"]
+            ):
+                roles.add(rel if re.fullmatch(r"[a-z -]{1,48}", rel) else "unknown")
             continue
         route = href[len(SOURCE_URL) - 1:] if href.startswith(SOURCE_URL) else href
         if route not in reviewed:
@@ -2783,13 +2786,25 @@ def institutional_about(root, links):
         or any(nodes(root, tag) for tag in ("base", "form", "area", "object", "embed", "iframe"))
         or NEWS_ACCESS_NOTICE.search(root.text()) or HOME_MATERIAL_COPY.search(text)
         or NEWS_CALL_SIGNAL.search(text) or re.search(r"\b20[0-9]{2}\b", root.text())
-        or external
+        or external or roles
     ):
         print("Portal identity checks:", json.dumps({
             "authority": bool(authority), "heading": heading == "about us",
             "canonical": canonical == [INPUTS["about"]["url"]],
             "policy": HOME_POLICY_ANCHORS <= home_anchors(footer),
             "unreviewed_routes": len(external),
+            "resource_roles": sorted(roles)[:8],
+            "other_hosts": sorted({
+                (urllib.parse.urlsplit(href).hostname or "unknown")[:80]
+                for href in external if href.startswith("https://")
+            })[:8],
+            "other_paths": sorted({
+                path for path in external if re.fullmatch(r"/[a-z0-9/-]{1,88}", path)
+            })[:8],
+            "portal": "study in croatia" in text.casefold(),
+            "interactive": any(nodes(root, tag) for tag in (
+                "base", "form", "area", "object", "embed", "iframe"
+            )),
             "material": bool(HOME_MATERIAL_COPY.search(text) or NEWS_CALL_SIGNAL.search(text)),
         }), file=sys.stderr)
         return False
