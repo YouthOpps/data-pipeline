@@ -2927,14 +2927,68 @@ def application_bundle(home):
     return parser.bundles[0]
 
 
+def route_facts(script):
+    """Extract bounded path shapes and key names, never values or JS source."""
+    atoms = re.compile(
+        r"""["'\x60]([A-Za-z0-9._/?&=#:{}$-]{1,100})["'\x60]"""
+    )
+    keys = set()
+    paths = set()
+    for match in atoms.finditer(script):
+        value = match[1]
+        if not re.search(r"grant|bourse|lang(?:uage)?=|^/?[?&]|^/?#/", value, re.I):
+            continue
+        if re.search(r"passwd|secret|token|key|auth|session|signature", value, re.I):
+            continue
+        keys.update(re.findall(r"(?:[?&]|^)([a-zA-Z][a-zA-Z0-9_]{0,20})=", value))
+        path = re.split(r"[?&=]", value, maxsplit=1)[0]
+        if re.fullmatch(r"/?(?:[\w-]{0,24}/){0,3}[\w.-]{0,24}", path, re.ASCII):
+            if "/" in path and re.search(r"grant|bourse", path, re.I):
+                paths.add(path)
+    fields = set(re.findall(
+        r"""(?:queryParams?|searchParams?|params?)(?:\.get\(["']|\.|\[["'])"""
+        r"""([A-Za-z][A-Za-z0-9_]{0,25})""", script
+    ))
+    for params in re.findall(r"\bqueryParams\s*:\s*\{([^{}]{1,250})\}", script):
+        fields.update(re.findall(
+            r"""(?:^|,)\s*["']?([a-zA-Z][a-zA-Z0-9_]{0,25})["']?\s*:""",
+            params,
+        ))
+    fields = {value for value in fields if not re.search(
+        r"passwd|secret|token|key|auth|session|signature", value, re.I
+    )}
+    links = set(re.findall(
+        r"""\bpath\s*:\s*["']([:\w/-]{0,50})["']""", script, re.ASCII
+    ))
+    signatures = []
+    for value in ("sgetgrants/", "bourseId", "bourse_id", "typeListId",
+                  "queryParams", "location.origin", "location.href",
+                  "shareUrl", "grantId", "grant_id", "cfgrant",
+                  "bourse/", "grant/", "programs", "programId"):
+        count = script.count(value)
+        if count:
+            signatures.append((value, count))
+    labels = {}
+    for key, label in TYPE_LABELS.items():
+        labels[key] = sorted(set(re.findall(
+            r"""\b(?:id|typeId|value)\s*:\s*["']?([1-9])["']?[,}]"""
+            r"""[^{}]{0,170}?["']""" + re.escape(label) + r"""["']""",
+            script,
+        )))
+    return {
+        "query_names": sorted(keys)[:24],
+        "lookup_names": sorted(fields)[:24],
+        "paths": sorted(paths)[:20],
+        "router_paths": sorted(links)[:24],
+        "field_counts": signatures,
+        "type_ids": labels,
+    }
+
+
 def inspect_public_client(script):
     """Report only bounded public route facts. Never run or probe client code."""
     hosts = sorted(set(re.findall(
         r"https://([a-z0-9-]+\.campusfrance\.org)(?=[/\"'\x60])", script
-    )))
-    routes = sorted(set(re.findall(
-        r"""["'\x60]((?:[./a-zA-Z0-9_-]{0,40})(?:grant|bourse|i18n|config)"""
-        r"""[./a-zA-Z0-9_-]{0,35})["'\x60]""", script, re.I
     )))
     chunks = sorted(set(re.findall(
         r"""["'\x60](?:\./)?(chunk-[A-Z0-9]{8}\.js)["'\x60]""", script
@@ -2942,7 +2996,7 @@ def inspect_public_client(script):
     print("CampusBourses public client:", json.dumps({
         "sha256": hashlib.sha256(script.encode()).hexdigest(),
         "hosts": hosts[:12],
-        "public_labels": routes[:30],
+        "route_facts": route_facts(script),
         "chunk_count": len(chunks),
         "entry_modules": chunks[:16],
         "service": SERVICE_URL in script,

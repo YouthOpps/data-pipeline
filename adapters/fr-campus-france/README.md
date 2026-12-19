@@ -248,6 +248,14 @@ refresh without contacting the catalogue. It can settle only the exact healthy
 script receipt. Policy, refusal, transport, foreign paths or ownership failures are
 never classified as a bundle review.
 
+[Run 50503825146](https://github.com/YouthOpps/data-pipeline/actions/runs/50503825146)
+verified the public main script and the API host, catalogue label and six
+support labels. It did not confirm the prior programme link. Until the new
+contract is reviewed, the collector reports bounded route names, public query
+parameter names, identifier counts and candidate support-type IDs. It omits
+parameter values, source text and publisher responses. These diagnostics
+cannot authorize a new endpoint, change a record or relax the policy checks.
+
 ## Run and publication
 
 ```sh
