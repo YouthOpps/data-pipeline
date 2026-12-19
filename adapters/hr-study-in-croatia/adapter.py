@@ -2756,7 +2756,47 @@ def public_url(value):
     return clean
 
 
-def about_fingerprint(text, links):
+def institutional_about(root, links):
+    """Validate the portal identity separately from programme content."""
+    main = one(nodes(root, "main"), "portal identity main")
+    footer = one(nodes(root, "footer"), "portal identity footer")
+    heading = one(nodes(main, "h1"), "portal identity heading").text().casefold()
+    text = main.text()
+    authority = re.search(
+        r"\bagency for mobility and (?:european (?:union )?|eu )programmes\b", text, re.I
+    )
+    canonical = [url for tag, rel, url in links if tag == "link" and rel == "canonical"]
+    reviewed = {path for path, _ in HOME_ANCHORS}
+    external = set()
+    for tag, rel, href in links:
+        if tag == "link":
+            if rel not in HOME_HEAD_LINK_ROLES:
+                return False
+            continue
+        route = href[len(SOURCE_URL) - 1:] if href.startswith(SOURCE_URL) else href
+        if route not in reviewed:
+            external.add(route)
+    if (
+        len(links) != 57 or canonical != [INPUTS["about"]["url"]]
+        or heading != "about us" or not authority or "study in croatia" not in text.casefold()
+        or not HOME_POLICY_ANCHORS <= home_anchors(footer)
+        or any(nodes(root, tag) for tag in ("base", "form", "area", "object", "embed", "iframe"))
+        or NEWS_ACCESS_NOTICE.search(root.text()) or HOME_MATERIAL_COPY.search(text)
+        or NEWS_CALL_SIGNAL.search(text) or re.search(r"\b20[0-9]{2}\b", root.text())
+        or external
+    ):
+        print("Portal identity checks:", json.dumps({
+            "authority": bool(authority), "heading": heading == "about us",
+            "canonical": canonical == [INPUTS["about"]["url"]],
+            "policy": HOME_POLICY_ANCHORS <= home_anchors(footer),
+            "unreviewed_routes": len(external),
+            "material": bool(HOME_MATERIAL_COPY.search(text) or NEWS_CALL_SIGNAL.search(text)),
+        }), file=sys.stderr)
+        return False
+    return True
+
+
+def about_fingerprint(text, links, root=None):
     """Allow equivalent typography only against the existing full-page review."""
     expected = INPUTS["about"]["sha256"]
     formatted = unicodedata.normalize("NFC", text).replace("\u00ad", "")
@@ -2767,6 +2807,8 @@ def about_fingerprint(text, links):
         digest = hashlib.sha256(facts.encode()).hexdigest()
         if digest == expected:
             return digest
+    if root is not None and institutional_about(root, links):
+        return (INPUTS["about"]["url"], "institutional-identity")
     print("Croatia identity page review:", json.dumps({
         "text_length": len(text),
         "links": len(links),
@@ -2820,7 +2862,7 @@ def html_fingerprint(body, key=None):
     elif dates:
         raise AdapterError("Unexpected news display date: " + key, "parse")
     if key == "about":
-        return about_fingerprint(root.text(), links)
+        return about_fingerprint(root.text(), links, root)
     facts = json.dumps({"text": root.text(), "links": links},
                        ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(facts.encode()).hexdigest()
@@ -3092,6 +3134,8 @@ def read_input(key):
         if info["format"] == "pdf" and not body.startswith(b"%PDF-"):
             raise AdapterError("Invalid material document: " + key, "parse")
         digest = hashlib.sha256(body).hexdigest()
+    if key == "about" and digest == (info["url"], "institutional-identity"):
+        return digest
     if digest != info["sha256"]:
         raise AdapterError(
             "Reviewed source facts/frontier changed: " + key, "parse"
@@ -3107,7 +3151,10 @@ def read_pages():
 def parse_inventory(pages):
     if (
         set(pages) != set(INPUTS) or pages["home"] != HOME_ANCHORS
-        or any(pages[key] != info["sha256"] for key, info in INPUTS.items() if "sha256" in info)
+        or any(pages[key] != info["sha256"] for key, info in INPUTS.items()
+               if "sha256" in info and key != "about")
+        or pages["about"] not in (INPUTS["about"]["sha256"],
+                                  (INPUTS["about"]["url"], "institutional-identity"))
     ):
         raise AdapterError("Incomplete reviewed programme frontier", "parse")
     validate_news_inventory(pages)

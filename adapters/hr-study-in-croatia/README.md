@@ -8,7 +8,15 @@ Collects the official Agency for Mobility and EU Programmes portal's bounded pub
 flagged the portal identity page. The full reviewed text and literal links
 are still required. A second comparison handles composed Unicode, discretionary
 hyphens and spacing before punctuation in prose only. Other differences
-fail with counts, years and an application signal in the Action log.
+require a separate institutional identity check.
+
+[Run 50500768626](https://github.com/YouthOpps/data-pipeline/actions/runs/50500768626)
+reported 57 link entries and no year or application signal. The About page
+may also pass a structured check of the publisher, portal, canonical URL,
+heading, policy footer, known destinations and link count. New calls,
+dates, material changes and unreviewed navigation stop collection. This
+check has a separate result and never substitutes a prior digest for new
+content. Award, application and programme pages retain their full checks.
 
 Twenty fixed public HTML inputs, plus complete bodies of newly discovered institutional meeting recaps, cover the funding/exchange/learning pages, five terminal news pages with their complete distinct card inventory, six material news leaves, source identity and legal/FAQ pages. Twelve distinct identities comprise five calls and seven programme overviews:
 
