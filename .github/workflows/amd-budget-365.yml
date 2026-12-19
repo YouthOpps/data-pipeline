@@ -1,0 +1,83 @@
+name: AMD bounded timeout QA
+on:
+  push:
+    branches: ['issue/365-actions-history-50515890791']
+    paths: ['.github/workflows/amd-budget-365.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: YouthOpps/ai-workspace
+          ref: 75812a305ff9d157ea67ca68159e76d399e24ba0
+          submodules: recursive
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - working-directory: data-pipeline
+        run: |
+          set -eu
+          git fetch origin main
+          test "$(git rev-parse FETCH_HEAD)" = "24ae428a4e85a6b258e00e3b4c0510b5bac6ce52"
+          git switch -c issue/365-amd-budget FETCH_HEAD
+          cd adapters/amd
+          python -B - <<'PY'
+          from pathlib import Path
+          def replace(name, old, new):
+              path = Path(name)
+              content = path.read_text()
+              assert content.count(old) == 1
+              path.write_text(content.replace(old, new))
+          replace("adapter.py", "Give a slow robots endpoint more time on the final attempt.", "Allow a slower final response within the remaining budget.")
+          replace("adapter.py", "limit = 60 if robots and attempt == 2 else 30", "limit = 60 if attempt == 2 else 30")
+          replace("README.md", """The final robots attempt allows up to 60 seconds of socket inactivity within
+          the remaining budget. The first two attempts and inventory requests keep
+          their 30-second limit.""", """Robots and inventory requests allow 30 seconds of socket inactivity on
+          each of the first two attempts and 60 seconds on the final attempt,
+          always capped by the remaining runtime budget.""")
+          PY
+          git diff --check
+          git diff > "$RUNNER_TEMP/amd.patch"
+          cat "$RUNNER_TEMP/amd.patch"
+          python -B - <<'PY'
+          from types import SimpleNamespace
+          from unittest.mock import Mock
+          import adapter as a
+          a._FIRST_WIRE = True
+          a._QUIET_UNTIL = 0
+          a._ROBOTS = {a.HOST: "live"}
+          a.robots_decision = a.check_policy_age = a.pace = Mock()
+          a.policy_available = lambda state: False
+          for robots in (False, True):
+              for remaining in (120, 40, 15):
+                  for blocked in (True, False):
+                      a._FAILED = False
+                      a.check_time = lambda: remaining
+                      state = dict(blocked=blocked, pending=None, starts=[], completed=0, inventory_completed=0, not_before=0)
+                      a._JOURNAL = SimpleNamespace(state=state, fatal=False, save=Mock(), verify=Mock())
+                      a._OPENER = Mock()
+                      a._OPENER.open.side_effect = TimeoutError()
+                      url = "https://" + a.HOST + "/robots.txt" if robots else a.inventory_url("student", 1)
+                      try:
+                          a.fetch_source(url, inventory=not robots, robots=robots)
+                      except a.AdapterError as error:
+                          assert ("barrier" if blocked else "three attempts") in str(error), error
+                      else:
+                          raise AssertionError("Unexpected successful collection")
+                      limits = [call.kwargs["timeout"] for call in a._OPENER.open.call_args_list]
+                      assert limits == ([] if blocked else [min(t, remaining) for t in (30, 30, 60)]), limits
+                      assert state["blocked"] == blocked
+                      if not blocked:
+                          assert state["not_before"] >= state["completed"] + 120
+          print("12 offline timeout, budget, backoff and refusal checks passed")
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: amd-budget-candidate
+          path: ${{ runner.temp }}/amd.patch
+          if-no-files-found: error
