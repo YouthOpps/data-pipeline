@@ -443,3 +443,10 @@ unaccepted while full source collection is unavailable. The precise
 retains all 242 start observations and strongest limits through the unchanged
 maintenance merge. Last-good records remain available and normal daily checks
 resume after this state transfer.
+
+Official GET inputs returning HTTP 500 receive the same single retry as HTTP
+503, with a persisted minimum 30-second delay. Existing stronger publisher
+limits, Retry-After, physical and inventory spacing still apply. A second
+failure stops collection and preserves last-good data. Access refusals and
+rate limits retain their existing stop behavior. Calendar POST requests are
+unchanged by this GET retry extension.
