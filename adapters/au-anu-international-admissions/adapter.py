@@ -1556,8 +1556,15 @@ request_bytes = infrastructure_request_bytes
 
 
 def workflow_api(path):
-    status, _, body = infrastructure_request_bytes(
-        _WORKFLOW_API + path, headers=github_headers("GITHUB_TOKEN"))
+    for attempt in range(2):
+        try:
+            status, _, body = infrastructure_request_bytes(
+                _WORKFLOW_API + path, headers=github_headers("GITHUB_TOKEN"))
+            break
+        except ConnectionResetError:
+            if attempt:
+                raise
+            CLOCK.sleep(2)
     require(status == 200, "GitHub workflow metadata unavailable")
     payload = json.loads(body)
     require(type(payload) is dict, "Unexpected GitHub workflow response")
@@ -1695,7 +1702,39 @@ def owned_state(owner, expected_artifact=None, expected_adapter=None):
     return healthy_state(envelope["state"])
 
 
+def recover_december_preflight(history):
+    """Restore the exact prior state after the reviewed GitHub disconnect."""
+    run, _, head = owner = history[0]
+    predecessor = (50273064540, 1, head)
+    require(len(history) >= 2 and history[1] == predecessor,
+            "ANU preflight predecessor changed")
+    job = exact_job(owner)
+    require(job["id"] == 155735482287 and job["status"] == "completed"
+            and job["conclusion"] == "failure"
+            and 0 <= epoch(job["completed_at"]) - epoch(job["started_at"]) < 58,
+            "ANU interruption outside the startup quiet period")
+    inventory = workflow_api(f"/actions/runs/{run}/artifacts?per_page=100")
+    require(inventory.get("total_count") == 0 and inventory.get("artifacts") == [],
+            "Unexpected ANU interruption artifact")
+    adapter_hash = "2f9ee1985d27e89a770f8d302c84e10394012fcda0414093d827fecfc8083fd1"
+    workflow_hash = "eadafcbbe3984d50c588e754dbfd5e20f7fbf552142cfa0bc05bc60be3e0eeec"
+    require(digest(immutable_file(head, WORKFLOW_PATH)) == workflow_hash,
+            "ANU interruption workflow changed")
+    previous_job = exact_job(predecessor)
+    require(previous_job["id"] == 155060044637
+            and previous_job["conclusion"] == "success"
+            and epoch(previous_job["completed_at"]) < epoch(job["started_at"]),
+            "ANU predecessor job changed")
+    archive = (17215158284,
+               "sha256:71746a4838990ce97b5239e0c62c53131535bb43354495cb712b5a810f1157d7",
+               863)
+    return owned_state(predecessor, archive, adapter_hash)
+
+
 def hosted_seed(history):
+    if history and history[0] == (
+            50472159814, 1, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857"):
+        return recover_december_preflight(history)
     if history:
         return owned_state(history[0])
     approval = FIRST_HOSTED_APPROVAL
