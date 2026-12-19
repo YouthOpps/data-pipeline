@@ -106,6 +106,50 @@ class IndexingDenied(SourceFormatError):
     """An applicable publisher directive declines indexing."""
 
 
+class ClosedSeason(SourceFormatError):
+    """A fresh closed window still requires authenticated expiry evidence."""
+
+    def __init__(self, latest_year):
+        super().__init__('The official application window is closed')
+        self.latest_year = latest_year
+
+
+_CLOSED = re.compile(
+    r'(?:(?:the )?(?:applications?|application (?:window|period)) )?'
+    r'(?:(?:is|are|has|have) )?(?:(?:now|currently|already) )?'
+    r'(?:closed|ended|over)[.!]?', re.I
+)
+
+
+def check_closed_season(rows):
+    """Allow only an unqualified closure without competing intake information."""
+    closed = False
+    unresolved = False
+    for index, row in enumerate(rows):
+        label, separator, details = row.partition(':')
+        key = label.strip().casefold()
+        if key not in {'application window', 'application period'}:
+            continue
+        value = details.strip() or (rows[index + 1] if index + 1 < len(rows) else '')
+        if not separator or not _CLOSED.fullmatch(value):
+            unresolved = True
+        elif key == 'application window':
+            closed = True
+    if not closed:
+        return
+    material = ' '.join(rows)
+    if unresolved or WINDOW.search(material) or re.search(
+        r'\b(?:applications? (?:are |is |will )?(?:open|accepted|start)|'
+        r'apply now|application deadline|next (?:round|call|cohort)|'
+        r'(?:apply|applications?) (?:by|until|from|between|before)|'
+        r'(?:applications?|application (?:window|period)) (?:will |re)?opens?)\b',
+        material, re.I,
+    ):
+        raise SourceFormatError('Conflicting application evidence alongside closure')
+    years = [int(year) for year in re.findall(r'\b20[0-9]{2}\b', material)]
+    raise ClosedSeason(max(years, default=0))
+
+
 @dataclass(frozen=True)
 class Fellowship:
     opening: date
@@ -210,6 +254,7 @@ def extract_facts(document):
         raise SourceFormatError('Application heading is absent, repeated or changed')
 
     rows = [canonical_text(block) for block in parser.blocks]
+    check_closed_season(rows)
     windows = {}
     for index, row in enumerate(rows):
         label, separator, details = row.partition(':')
@@ -2153,7 +2198,7 @@ def publish_checked(snapshot, files):
 
 def metadata(attempt, previous, records, *, checked_at, failure=None):
     failed = failure is not None
-    return {
+    result = {
         "display_name": DISPLAY_NAME,
         "source": SOURCE_ID,
         "source_url": SOURCE_URL,
@@ -2172,6 +2217,36 @@ def metadata(attempt, previous, records, *, checked_at, failure=None):
         "failure_stage": "collection" if failed else None,
         "error": "The source could not produce a validated current fellowship cohort" if failed else None,
     }
+    if failed and not records and "closed_cohort" in previous:
+        result["closed_cohort"] = previous["closed_cohort"]
+    return result
+
+
+def closed_metadata(attempt, previous, old, signal, checked_at):
+    """Bind the publisher's fresh closure to one previously validated intake."""
+    validate_records(old, allow_empty=True)
+    if (previous.get('source') != SOURCE_ID or previous.get('source_url') != SOURCE_URL
+            or type(previous.get('record_count')) is not int
+            or previous.get('record_count') != len(old) or not previous.get('last_success_at')
+            or previous.get('status') not in ('success', 'fail')):
+        raise SourceFormatError('Missing prior fellowship publication')
+    if old:
+        cohort = {'id': old[0]['id'], 'deadline': old[0]['deadline']}
+    else:
+        cohort = previous.get('closed_cohort')
+    if not isinstance(cohort, dict) or set(cohort) != {'id', 'deadline'}:
+        raise SourceFormatError('Missing verified closed fellowship cohort')
+    match = re.fullmatch(rf'{SOURCE_ID}-(20\d{{2}})', cohort['id'])
+    cutoff = datetime.fromisoformat(cohort['deadline'].replace('Z', '+00:00'))
+    if (not isinstance(signal, ClosedSeason) or not match
+            or checked_time(cutoff) != cohort['deadline']
+            or not int(match[1]) - 1 <= cutoff.year <= int(match[1])
+            or cutoff > attempt or signal.latest_year > int(match[1])):
+        raise SourceFormatError('Closure conflicts with prior expiry or cohort')
+    result = metadata(attempt, previous, [], checked_at=checked_at)
+    result['closed_cohort'] = cohort
+    result['message'] = 'ETH confirms the application window is closed after the previous cutoff'
+    return result
 
 
 def bound_snapshot(snapshot):
@@ -2192,7 +2267,12 @@ def publish():
     old, previous = bound_snapshot(snapshot)
     attempt = datetime.now(timezone.utc)
     try:
-        records = collect(publishing=True)
+        try:
+            records = collect(publishing=True)
+        except ClosedSeason as signal:
+            result = closed_metadata(attempt, previous, old, signal, datetime.now(timezone.utc))
+            publish_checked(snapshot, {"data.json": [], "metadata.json": result})
+            return
         by_id = {record["id"]: record for record in old}
         for record in records:
             before = by_id.get(record["id"])

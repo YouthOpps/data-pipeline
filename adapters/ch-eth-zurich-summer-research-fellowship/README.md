@@ -10,6 +10,19 @@ occurrence. A malformed or conflicting repetition fails collection.
 [Run 50401459565](https://github.com/YouthOpps/data-pipeline/actions/runs/50401459565)
 received HTTP 200 for the application page but reported only a format error.
 The Action now identifies the failed parser check without logging page text.
+
+## Closed application season
+
+[Run 50500256371](https://github.com/YouthOpps/data-pipeline/actions/runs/50500256371)
+found a closure indicator with no range, clock, time zone or year in the
+application window. Production can retire an expired cohort only after a
+fresh, explicit closed-window statement on the verified official page.
+An unresolved period, competing application information, newer cohort year,
+missing prior publication or future deadline fails the refresh. The atomic
+publication replaces expired data with an empty list and keeps only the
+verified cohort ID and cutoff as closure evidence in metadata. Later closed
+refreshes still require the official statement. A new complete cohort resumes
+the ordinary validation path. The nonpublishing live test requires one record.
 The closing zone accepts CET or CEST and their full English names.
 [Hosted check 50499044111](https://github.com/YouthOpps/data-pipeline/actions/runs/50499044111)
 exposed the previous rejection of CET. The offset must still match Zürich
