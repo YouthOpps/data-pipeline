@@ -9,3 +9,16 @@ The [original GitHub Actions research](https://github.com/YouthOpps/ai-workspace
 The source workflow runs at 19:49 UTC daily, on matching main-branch pushes, and through authorized manual dispatch. It serializes requests and retains the most recent source-owned pacing state. Collection rereads the sole unpaginated document because the publisher's incremental change semantics are unverified. There is a 30-second inventory-page guard across the retained source allowance and separate physical request spacing from completed responses. The crawler never accesses the portal or submits applications.
 
 The sole collection test runs on the reviewed isolated GitHub Actions workflow with `python -B adapters/at-tu-graz-msc-selection/test_adapter.py`. It requires the approved hosted scope and validates a full nonempty result as JSON, with no publication credential. The main-branch production workflow runs `python -B adapters/at-tu-graz-msc-selection/adapter.py --publish`. It atomically replaces only this source's data and metadata after a successful full validation, removing expired records. A complete successful retrieval can publish a filtered-empty list if the whole cohort has expired. A failed retrieval or validation keeps the previous data and success timestamp. An initial failure creates no published folder.
+
+## Reviewed robots disconnect
+
+[Production attempt 44188894402](https://github.com/YouthOpps/data-pipeline/actions/runs/44188894402/job/134412688788)
+reserved the robots request and then reported RemoteDisconnected. The original
+Python 3.12 transport reached EOF while reading a status line. It received no
+final status. The failed request still counts against all limits. The exact
+archive, adapter, journal, job and completion time must match before this one
+reservation can use the job end as a conservative completion bound. The original
+archive stays unchanged. All nine timing observations, restrictions, historical
+policy and unknown-history flags remain. Startup still waits at least 60 seconds
+and obtains new robots rules before requesting the application page.
+Any other pending owner or blocked state still prevents collection.
