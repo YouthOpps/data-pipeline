@@ -1919,6 +1919,15 @@ def job_sitemap(index_document):
         raise AdapterError("The published sitemap partition inventory changed")
     return jobs
 
+def unique_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise AdapterError("Duplicate Qualcomm structured field")
+        result[key] = value
+    return result
+
+
 class JobPostingMarkup(HTMLParser):
     """Read JSON-LD script elements without executing publisher code."""
 
@@ -1926,9 +1935,17 @@ class JobPostingMarkup(HTMLParser):
         super().__init__(convert_charrefs=False)
         self.fragments = None
         self.postings = []
+        self.noindex = False
 
     def handle_starttag(self, tag, attrs):
-        if tag == "script" and dict(attrs).get("type", "").lower() == "application/ld+json":
+        fields = dict(attrs)
+        if tag == "meta" and (fields.get("name") or "").strip().casefold() in {
+                "robots", "youthoppsbot", "youthopps"}:
+            directives = re.split(r"[,\s]+", (fields.get("content") or "").casefold())
+            if {"none", "noindex"}.intersection(directives):
+                self.noindex = True
+        mime = (fields.get("type") or "").partition(";")[0].strip().lower()
+        if tag == "script" and mime == "application/ld+json":
             self.fragments = []
 
     def handle_data(self, data):
@@ -1938,7 +1955,7 @@ class JobPostingMarkup(HTMLParser):
     def handle_endtag(self, tag):
         if tag != "script" or self.fragments is None:
             return
-        value = json.loads("".join(self.fragments))
+        value = json.loads("".join(self.fragments), object_pairs_hook=unique_fields)
         self.fragments = None
         queue = list(value) if isinstance(value, list) else [value]
         while queue:
@@ -1946,10 +1963,21 @@ class JobPostingMarkup(HTMLParser):
             if not isinstance(node, dict):
                 continue
             kinds = node.get("@type", [])
-            if "JobPosting" in ([kinds] if isinstance(kinds, str) else kinds):
-                self.postings.append(node)
-            if isinstance(node.get("@graph"), list):
-                queue.extend(node["@graph"])
+            if isinstance(kinds, str):
+                kinds = [kinds]
+            if not isinstance(kinds, list) or not all(isinstance(kind, str) for kind in kinds):
+                raise AdapterError("Invalid Qualcomm structured type")
+            if {"JobPosting", "https://schema.org/JobPosting",
+                    "http://schema.org/JobPosting"}.intersection(kinds):
+                if not self.postings or json.dumps(
+                        self.postings[0], sort_keys=True, allow_nan=False) != json.dumps(
+                            node, sort_keys=True, allow_nan=False):
+                    self.postings.append(node)
+            if "@graph" in node:
+                graph = node["@graph"]
+                if not isinstance(graph, (list, dict)):
+                    raise AdapterError("Malformed Qualcomm JSON-LD graph")
+                queue.extend(graph if isinstance(graph, list) else [graph])
 
 
 def posting_countries(posting):
@@ -2014,8 +2042,11 @@ def classify_detail(native_id, original_url, document):
     parser = JobPostingMarkup()
     parser.feed(document.decode("utf-8") if isinstance(document, bytes) else document)
     parser.close()
+    if parser.noindex:
+        return None, "publisher-noindex"
     if len(parser.postings) != 1:
-        raise AdapterError("Missing or ambiguous job detail")
+        raise AdapterError(
+            f"Qualcomm job {native_id} has {len(parser.postings)} distinct posting entries")
     job = parser.postings[0]
     if (not isinstance(job.get("url"), str) or detail_identity(job["url"]) != detail_identity(original_url)
             or detail_identity(original_url)[0] != native_id):
