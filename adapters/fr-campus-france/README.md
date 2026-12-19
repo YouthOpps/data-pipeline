@@ -141,7 +141,16 @@ Retained slow spacing may exhaust these caps. An exhausted budget is a failure,
 not permission to shorten a guard or retry the source.
 
 Before publisher access, the full workflow-specific run/attempt/job history is
-validated and the newest qualified owned state is authenticated. Issue #417
+validated and the newest qualified owned state is authenticated. The
+workflow listing supplies each latest attempt's explicit identity, status and
+start time. Earlier attempts use the numbered endpoint. Every completed attempt
+still requires the full, paginated exact-attempt job inventory. The latest job
+completion determines ordering. Before accepting this history, the adapter
+reads the listing again and rejects changed runs, attempts, heads, start times,
+statuses or conclusions. For 68 runs on one list page this saves 66 GitHub API
+requests. Publisher timing, scope and archive requirements are unchanged.
+
+Issue #417
 permits only the exact 24 immutable pre-request failures between the last owned
 artifact and this migration. Their exact job, head, source/workflow and retained
 log pins are checked; an unexpected attempt, artifact or changed owner blocks
