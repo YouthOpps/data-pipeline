@@ -14,6 +14,11 @@ The closing zone accepts CET or CEST and their full English names.
 [Hosted check 50499044111](https://github.com/YouthOpps/data-pipeline/actions/runs/50499044111)
 exposed the previous rejection of CET. The offset must still match Zürich
 on the closing date.
+The closing clock may follow a comma or “at”. Zone parentheses must be
+balanced and the final full stop is optional. [Run 50499218024](https://github.com/YouthOpps/data-pipeline/actions/runs/50499218024)
+could not parse the application window. For unmatched windows, the Action
+reports only the number of explicit years and whether a range, clock, zone
+or closure indicator is present. A closure indicator cannot supply a deadline.
 
 - [Application page](https://inf.ethz.ch/studies/summer-research-fellowship/how-to-apply.html)
 - [Programme](https://inf.ethz.ch/studies/summer-research-fellowship.html)
