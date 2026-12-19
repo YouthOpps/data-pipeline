@@ -176,6 +176,11 @@ university web domain. A singular administrative application reference
 does not constitute a new call. A call to apply, application form, deadline
 or new round still blocks collection. University mail links are references
 only. They are never fetched. Diagnostics exclude addresses and document paths.
+[Run 50503766266](https://github.com/YouthOpps/data-pipeline/actions/runs/50503766266)
+reported an 1185-character reporting section with a 30-day obligation and
+two references to Charles Abroad and Instagram. This exact HTTPS host pair
+is recognized only within those post-mobility instructions. Application
+destinations remain excluded. Neither site is contacted or indexed.
 The verified final contact-only section and changing content footer are excluded;
 the contact structure is checked so an added section is not silently discarded.
 The 15 October 2026 review verified the inter-university-scholarship funding

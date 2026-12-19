@@ -1376,6 +1376,19 @@ def post_mobility_obligations(data, today):
             or intervals != ["30 days"] or len(links) != 2 or excludes.search(prose)
             or not re.search(r"\b(?:report|confirmation|certificate)\b", prose, re.I)):
         return False
+    # These are references in an expired call's reporting instructions.
+    # Never follow or publish the destinations as application routes.
+    references = {"www.charlesabroad.cz", "www.instagram.com"}
+    if {urllib.parse.urlsplit(url).netloc for _, url in links} == references:
+        if len(prose) != 1185:
+            return False
+        for caption, destination in links:
+            target = urllib.parse.urlsplit(destination)
+            if (target.scheme != "https" or excludes.search(caption)
+                    or re.search(r"apply|application|register|new-call",
+                                 urllib.parse.unquote(destination), re.I)):
+                return False
+        return True
     for caption, destination in links:
         target = urllib.parse.urlsplit(destination)
         if (target.scheme == "mailto" and not target.query and not target.netloc
@@ -1416,6 +1429,8 @@ def reviewed_completion(text):
         "application_deadline": bool(re.search(
             r"\bapplication (?:deadline|period|round)\b", prose, re.I
         )),
+        "completion_digest": hashlib.sha256(canonical.encode()).hexdigest(),
+        "applications_plural": bool(re.search(r"\bapplications\b", prose, re.I)),
         "official_links": sum(
             (urllib.parse.urlsplit(url).hostname or "").endswith(".cuni.cz")
             or urllib.parse.urlsplit(url).hostname == "cuni.cz"
