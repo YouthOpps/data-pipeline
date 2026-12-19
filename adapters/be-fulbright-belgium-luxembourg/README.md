@@ -256,11 +256,18 @@ guarantee export after an overlong collection, runner death or an
 uninterruptible native call; the existing job timeout remains the outer bound.
 No API call receives a fresh deadline.
 
+After collection the adapter reads a fresh main snapshot before writing. It
+stops if either source file changed and accepts an already committed desired
+pair without writing. This avoids starting from a stale parent when unrelated
+producers publish during collection. The [December 19 run](https://github.com/YouthOpps/data-pipeline/actions/runs/50500553365)
+lost all three previous reference races despite completing collection.
+
 Only an actual, classified non-fast-forward reference response can retry,
 after checking that the desired outcome has not landed and this source pair is
-still unchanged. The first two retries add 1–2 and 2–4 seconds after the
-ordinary GitHub pacing gate, before reserving the actual request start, within
-the existing three attempts and original write deadline. Authentication,
+still unchanged. Up to five retries add randomized delays of 1–2, 2–4,
+4–8, 8–16 and 8–16 seconds after the ordinary GitHub pacing gate, within
+six total write attempts and the original write deadline. They reuse the
+validated payload without making further publisher requests. Authentication,
 non-CAS and unclassified failures stop without another write attempt. Terminal
 publication errors latch a per-process write stop, including later
 failure-metadata fallback; bounded read-only outcome checks remain available.

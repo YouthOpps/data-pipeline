@@ -1571,6 +1571,7 @@ _PUBLICATION_WINDOW = None
 _PUBLICATION_IDENTITY = None
 _PUBLICATION_FAILURE = None
 _PUBLICATION_RETRY_JITTER = 0
+_PUBLICATION_ATTEMPTS = 6
 
 
 @contextlib.contextmanager
@@ -1781,9 +1782,10 @@ def publication_window():
 def wait_for_publication_retry(attempt):
     """Queue padding after the next write reaches its ordinary pacing gate."""
     global _PUBLICATION_RETRY_JITTER
-    if attempt not in (0, 1):
+    if not 0 <= attempt < _PUBLICATION_ATTEMPTS - 1:
         raise AdapterError("Publication retry limit reached", "publish")
-    delay = random.uniform(1, 2) if attempt == 0 else random.uniform(2, 4)
+    floor = min(2 ** attempt, 8)
+    delay = random.uniform(floor, 2 * floor)
     deadline = publication_window()["write"]
     if deadline - time.monotonic() <= delay:
         raise AdapterError("No publication retry headroom remains", "publish")
@@ -1993,7 +1995,21 @@ def publish_files(snapshot, files):
         raise _PUBLICATION_FAILURE
     expected = snapshot["files"].copy()
     desired = {**expected, **files}
-    for attempt in range(3):
+    # Other producers can move main while the source inventory is collected.
+    # Check both source files before spending a write on the original head.
+    try:
+        snapshot = read_snapshot()
+    except Exception as error:
+        raise stop_publication(
+            AdapterError("Could not verify the current source pair", "publish")
+        ) from error
+    if snapshot["files"] == desired:
+        return
+    if snapshot["files"] != expected:
+        raise stop_publication(
+            AdapterError("Source changed during collection", "publish")
+        )
+    for attempt in range(_PUBLICATION_ATTEMPTS):
         candidate = None
         try:
             tree = github(
@@ -2043,7 +2059,8 @@ def publish_files(snapshot, files):
                 )
                 raise stop_publication(
                     AdapterError(
-                        f"Publication attempt {attempt + 1}/3 failed: "
+                        f"Publication attempt {attempt + 1}/"
+                        f"{_PUBLICATION_ATTEMPTS} failed: "
                         f"{safe_error(error)}; outcome verification "
                         f"failed: {detail}",
                         "publish",
@@ -2072,7 +2089,7 @@ def publish_files(snapshot, files):
                     )
                 ) from error
             snapshot = latest
-            if attempt == 2:
+            if attempt + 1 == _PUBLICATION_ATTEMPTS:
                 raise stop_publication(
                     AdapterError(
                         f"Publication failed after {attempt + 1} attempts; "
