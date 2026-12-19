@@ -188,3 +188,15 @@ The log cannot replace an owned journal or clear earlier access restrictions.
 If an upload fails, Actions retries only the very same attempt's file and
 artifact name once. It never overwrites an existing artifact. A failed
 collection still fails the job. No old snapshot is used as a new allowance.
+
+[Run 50510290175](https://github.com/YouthOpps/data-pipeline/actions/runs/50510290175)
+failed before a trusted state or handoff was available. Preparation now
+revalidates the private handoff after journal cleanup. Only its explicit
+handoff signal permits token creation and publication. A successful prepare
+without that signal fails the job independently. A failed prepare with a
+valid failure handoff can still record failure metadata.
+
+Upload requires a verified export from the last phase that actually ran.
+A missing, invalidated or replaced file is never announced. A preflight
+failure with no verified export remains a failure and skips the unrelated
+publication and upload steps. No missing artifact releases earlier holds.

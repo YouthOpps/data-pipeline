@@ -2341,6 +2341,52 @@ def export_family_artifact():
                 raise journal_failure()
             offset += written
         os.fsync(descriptor)
+        proof = pacing_generation(os.fstat(descriptor))
+    return proof
+
+
+def pacing_generation(info):
+    """Pin only a complete private regular file from this export."""
+    if (
+        not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+        or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1
+        or not 0 < info.st_size <= 16384
+    ):
+        raise AdapterError("Invalid exported pacing state", "access")
+    return (info.st_dev, info.st_ino, info.st_size, info.st_ctime_ns,
+            info.st_mtime_ns)
+
+
+def announce_phase(proof, phase, result):
+    """Signal only after successful file and journal cleanup."""
+    if proof is None or _JOURNAL_FAILED or _PUBLISHER_GATE_FAILED:
+        if result == 0:
+            raise AdapterError("Phase ended without a trusted export", "access")
+        return
+    path = os.environ["YO_PACING_ARTIFACT_PATH"]
+    if pacing_generation(os.stat(path, follow_symlinks=False)) != proof:
+        raise AdapterError("Pacing export changed after closure", "access")
+    output = os.environ.get("GITHUB_OUTPUT")
+    if not output:
+        raise AdapterError("Missing hosted output channel", "publish")
+    descriptor = os.open(output, os.O_APPEND | os.O_WRONLY | os.O_NOFOLLOW
+                         | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "a") as stream:
+        info = os.fstat(descriptor)
+        if (
+            not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_uid != os.getuid() or info.st_mode & 0o022
+            or info.st_size != 0
+        ):
+            raise AdapterError("Unsafe hosted output channel", "publish")
+        stream.write("pacing_ready=true\n")
+        if phase == "prepare" and result is not None:
+            payload = read_handoff()
+            if payload["result"] != ("success" if result == 0 else "failure"):
+                raise AdapterError("Prepared result differs from handoff", "publish")
+            stream.write("handoff_ready=true\n")
+        stream.flush()
+        os.fsync(descriptor)
 
 
 def github(method, path, payload=None, missing_ok=False):
@@ -2997,10 +3043,6 @@ def prepare_phase():
     }
     write_handoff(payload)
     read_handoff()
-    output = os.environ.get("GITHUB_OUTPUT")
-    if output:
-        with open(output, "a") as file:
-            file.write("handoff_ready=true\n")
     print(
         json.dumps(
             {
@@ -3101,17 +3143,21 @@ def main():
     args = parser.parse_args()
     phase = os.environ.get("YO_PHASE")
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
+    if phase == "missing-handoff":
+        raise AdapterError("Successful prepare lacks a verified handoff", "publish")
     if (
         phase not in (None, "prepare", "publish")
         or (phase and (not hosted or not args.publish))
         or (hosted and args.publish and phase is None)
     ):
         raise AdapterError("Invalid source workflow phase", "publish")
+    proof = result = None
     try:
         with collection_lock():
             try:
                 if phase == "publish":
-                    return publish_phase()
+                    result = publish_phase()
+                    return result
                 if hosted and args.publish:
                     try:
                         restore_family_artifact()
@@ -3124,14 +3170,23 @@ def main():
                         pass
                 _STATE_TRUSTED = True
                 if phase == "prepare":
-                    return prepare_phase()
+                    result = prepare_phase()
+                    return result
                 set_collection_deadline()
                 return run_refresh(args.publish)
             finally:
-                export_family_artifact()
+                proof = export_family_artifact()
     finally:
-        if phase == "publish":
-            delete_handoff()
+        primary = sys.exc_info()[1]
+        try:
+            if phase:
+                announce_phase(proof, phase, result if primary is None else None)
+        except Exception:
+            if primary is None:
+                raise
+        finally:
+            if phase == "publish":
+                delete_handoff()
 
 
 class HeaderRateLimitStop(AdapterError):
