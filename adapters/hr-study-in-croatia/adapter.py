@@ -3044,6 +3044,17 @@ def home_promotional_copy(main):
     return allowed, frames
 
 
+def homepage_resource(node):
+    """Preconnect is an inert origin hint. Do not follow it."""
+    role = node.attrs.get("rel")
+    if role != "preconnect":
+        return role in HOME_HEAD_LINK_ROLES
+    target = urllib.parse.urlsplit(node.attrs.get("href", ""))
+    return bool(target.scheme == "https" and target.hostname
+                and target.username is None and target.password is None
+                and target.path in {"", "/"} and not target.query and not target.fragment)
+
+
 def home_frontier(body):
     """Review the landing routes and policy links without pinning asset builds."""
     root = document_root(body.decode("utf-8", "strict"))
@@ -3061,7 +3072,7 @@ def home_frontier(body):
         or one(nodes(main, "h1"), "homepage heading").text() != "Study in Croatia"
         or any(nodes(root, tag) for tag in ("base", "form", "area", "object", "embed"))
         or set(nodes(root, "link")) != head_links
-        or any(link.attrs.get("rel") not in HOME_HEAD_LINK_ROLES for link in head_links)
+        or any(not homepage_resource(link) for link in head_links)
         or set(nodes(root, "a")) != set(nodes(content, "a"))
         or any(not link.attrs.get("href") for link in nodes(content, "a"))
         or nodes(root, "div", "DidYouKnowCnt") or nodes(root, "div", "NewsOsobnaDatum")
@@ -3219,6 +3230,121 @@ def validate_news_inventory(pages):
 
 POLICY_PAGES = ("cookies", "disclaimer", "privacy")
 
+POLICY_RISK = re.compile(
+    r"\b(?:robots?|bots?|crawlers?|crawl(?:ing)?|spiders?|scrap(?:e|ers?|ing)|"
+    r"automated (?:means|tools?|use|systems?|processes?)|machine.readable|"
+    r"harvest(?:ing)?|data mining|text mining|bulk (?:use|access|downloads?)|"
+    r"republication|redistribut\w*|reproduc\w*|copying|re.use|reuse|"
+    r"resale|commercial (?:use|purposes?)|(?:extract|download|copy) (?:any|the) content|"
+    r"terms (?:of (?:use|service)|and conditions)|prior written (?:consent|permission)|"
+    r"prohibited|forbidden|may not (?:access|copy|use|collect)|"
+    r"access (?:denied|blocked)|licen[cs]ing|database rights?)\b", re.I
+)
+
+
+def policy_identity(body, key, digest):
+    """Check policy purpose, route identity and material restrictions independently."""
+    root = news_document(body)
+    main = one(nodes(root, "main"), "policy main")
+    footer = one(nodes(root, "footer"), "policy footer")
+    portal = one(nodes(root, "title"), "policy title").text().casefold()
+    heading = " ".join(node.text() for node in nodes(main, "h1")).casefold()
+    text = main.text().casefold()
+    expected = INPUTS[key]["url"]
+    path = urllib.parse.urlsplit(expected).path
+    short = "/" + path.rstrip("/").rsplit("/", 1)[-1] + "/"
+    canonical = [node.attrs.get("href") for node in nodes(root, "link")
+                 if node.attrs.get("rel") == "canonical"]
+    aliases = {expected, path, short, SOURCE_URL.rstrip("/") + short}
+    aliases |= {url.rstrip("/") for url in aliases}
+    denied = sorted(set(match[0].lower() for match in POLICY_RISK.finditer(root.text())))
+    errors = re.compile(r"\b(?:404|page not found|page (?:does not|doesn.t) exist)\b")
+    if key == "disclaimer":
+        # A real disclaimer replacing the observed missing page requires review.
+        subject = bool(errors.search(heading + " " + portal)
+                       and errors.search(text) and len(text) <= 1000
+                       and not re.search(r"\b(?:disclaims?|liability|copyright|rights reserved)\b", text))
+    elif key == "cookies":
+        subject = ("cookie" in heading and text.count("cookie") >= 5
+                   and "browser" in text and len(text) >= 500)
+    elif key == "privacy":
+        subject = ("privacy" in heading and "personal data" in text
+                   and "processing" in text and len(text) >= 500)
+    else:
+        raise AdapterError("Unexpected policy role", "parse")
+    checks = {
+        "subject": subject,
+        "portal": "study in croatia" in portal,
+        "canonical": len(canonical) == 1 and canonical[0] in aliases,
+        "footer": HOME_POLICY_ANCHORS <= home_anchors(footer),
+        "static": not any(nodes(root, tag) for tag in (
+            "base", "form", "area", "object", "embed", "iframe"
+        )),
+        "no_calls": not NEWS_CALL_SIGNAL.search(text),
+        "no_restrictions": not denied,
+    }
+    print("Croatia policy checks:", json.dumps({
+        "key": key, "digest": digest, "checks": checks,
+        "markers": denied[:12], "main_length": len(text),
+        "canonical_count": len(canonical),
+        "explicit_404": bool(errors.search(heading + " " + portal)),
+        "topics": [term for term in (
+            "personal data", "cookies", "browser", "data protection", "processing",
+            "privacy", "404", "not found", "disclaimer", "accessibility"
+        ) if term in text],
+        "link_hosts": public_hosts(main),
+    }), file=sys.stderr)
+    if not all(checks.values()):
+        raise AdapterError("Review Croatia policy evidence: " + key, "access")
+    return expected, "verified-policy"
+
+
+def public_hosts(main):
+    """Report hostname identifiers only, never email, paths or query values."""
+    hosts = set()
+    for link in nodes(main, "a"):
+        target = urllib.parse.urlsplit(link.attrs.get("href", ""))
+        if target.scheme in {"http", "https"} and re.fullmatch(
+            r"[a-z0-9.-]{1,80}", target.hostname or ""
+        ):
+            hosts.add(target.hostname)
+    return sorted(hosts)[:20]
+
+
+def article_evidence(root, main, key):
+    """Summarize the known programme fields without printing publisher prose."""
+    for node in nodes(root, "div", "NewsOsobnaDatum"):
+        node.children = []
+    for node in nodes(root, "div", "DidYouKnowCnt"):
+        node.children = []
+    text = main.text().casefold()
+    lexical = re.sub(r"[\W_]+", " ", text)
+    terms = (
+        "accredited", "public", "teachers", "research", "foreign", "july", "august",
+        "october", "september", "before", "mobility", "bilateral", "summer", "tuition",
+        "north macedonia", "citizens", "domestic", "advanced", "erasmus", "ceepus",
+        "freemover", "network", "traineeship", "semester", "agreement", "living abroad",
+        "full time", "monthly", "months", "electronic", "paper", "beginner", "rijeka",
+        "online", "heritage", "mathematics", "second", "passport", "motivation", "cv",
+        "b2", "interview", "payment", "dentistry", "dental", "entrance", "biology",
+        "physics", "chemistry", "enrolment", "application", "deadline", "extension",
+        "postponed", "cancelled", "reopened", "amended", "withdrawn", "expired",
+    )
+    return {
+        "dates": sorted(set(re.findall(
+            r"\b[0-3]?\d(?:st|nd|rd|th)?\.? (?:january|february|march|april|may|june|"
+            r"july|august|september|october|november|december)(?:,? 20\d\d)?\b", text
+        )))[:24],
+        "terms": [term for term in terms if " " + term + " " in " " + lexical + " "],
+        "quantities": [value for value in ("24", "35", "40", "120", "175", "2000")
+                       if re.search(r"\b" + value + r"\b", text)],
+        "known_titles": [
+            re.sub(r"[\W_]+", " ", row["title"].casefold()).strip() in lexical
+            for row in PROFILES if row["url"] == INPUTS[key]["url"]
+        ],
+        "link_hosts": public_hosts(main),
+    }
+
 
 class ChangedArticle(AdapterError):
     """Only an already assessed, non-policy article has changed."""
@@ -3230,6 +3356,7 @@ def report_article_change(body, key, digest):
     main = one(nodes(root, "main"), "changed article main")
     text = main.text()
     print("Changed Croatia article:", json.dumps({
+        "evidence": article_evidence(root, main, key),
         "key": key,
         "digest": digest,
         "article_length": len(text),
@@ -3274,6 +3401,8 @@ def read_input(key, *, static_only=False):
     if key == "about" and digest == (info["url"], "institutional-identity"):
         return digest
     if digest != info["sha256"]:
+        if key in POLICY_PAGES:
+            return policy_identity(body, key, digest)
         if info["format"] == "html":
             report_article_change(body, key, digest)
             if key not in POLICY_PAGES and key != "about":
@@ -3305,7 +3434,10 @@ def parse_inventory(pages):
     if (
         set(pages) != set(INPUTS) or pages["home"] != HOME_ANCHORS
         or any(pages[key] != info["sha256"] for key, info in INPUTS.items()
-               if "sha256" in info and key != "about")
+               if "sha256" in info and key != "about" and key not in POLICY_PAGES)
+        or any(pages[key] not in (
+            INPUTS[key]["sha256"], (INPUTS[key]["url"], "verified-policy")
+        ) for key in POLICY_PAGES)
         or pages["about"] not in (INPUTS["about"]["sha256"],
                                   (INPUTS["about"]["url"], "institutional-identity"))
     ):
