@@ -228,8 +228,14 @@ def current_rows(content):
         ]
         links = [url for url, _ in dict.fromkeys(references)]
         routes = frozenset(links)
-        if not links or len(routes) != len(links) or not cells[0].text() or not cells[3].text():
+        anchored = all(_PARTNER_ANCHOR.fullmatch(link) for link in links)
+        if (not links or len(routes) != len(links) or not cells[0].text()
+                or (not cells[3].text() and not anchored)):
+            paths = [urllib.parse.urlsplit(link).path for link in links
+                     if link.startswith("https://ut.ee/en/")]
             print("Tartu current row review:", json.dumps({
+                "official_paths": sorted({path for path in paths
+                                          if re.fullmatch(r"/en/[a-z0-9/-]{1,90}", path)})[:8],
                 "links": len(links),
                 "destinations": len(routes),
                 "empty": [i for i, cell in enumerate(cells) if not cell.text()],
@@ -244,7 +250,7 @@ def current_rows(content):
         if not (
             links in ([_PARTNERS_URL], [_ENLIGHT_URL])
             or routes in _ANNOUNCED_ROUTES
-            or all(_PARTNER_ANCHOR.fullmatch(link) for link in links)
+            or anchored
         ):
             paths = [urllib.parse.urlsplit(link).path for link in links
                      if link.startswith("https://ut.ee/en/")]
@@ -303,13 +309,15 @@ def partner_records(content, cells, anchors=()):
             continue
         # The current parent listing, not an old accordion, decides inclusion.
         stated = cells[3].text()
-        if match[2] != stated and not match[2].startswith(stated + " "):
+        if not stated and not anchors:
+            continue
+        if stated and match[2] != stated and not match[2].startswith(stated + " "):
             continue
         anchor = node.attrs.get("aria-controls")
         if anchors and anchor not in anchors:
             continue
         body = by_id.get(anchor)
-        if not body or not country:
+        if not body or not body.text() or not country:
             raise AdapterError("Dated exchange call has no detail or country", "parse")
         title, deadline = match[1], date_deadline(match[2])
         url = _PARTNERS_URL + "#" + anchor
@@ -331,6 +339,7 @@ def partner_records(content, cells, anchors=()):
     if anchors:
         expected = {_PARTNERS_URL + "#" + anchor for anchor in anchors}
         if len(records) != len(anchors) or {r["url"] for r in records} != expected:
+            print("Tartu partner coverage:", len(records), "of", len(anchors), file=sys.stderr)
             raise AdapterError("Current partner anchor inventory differs", "parse")
         return records
     # Every named destination in the parent call must be represented.
@@ -5549,29 +5558,29 @@ _SEMANTIC_GUARD_SITES = frozenset(
         ('date_deadline', 167),
         ('current_rows', 188),
         ('current_rows', 203),
-        ('current_rows', 243),
-        ('current_rows', 253),
-        ('current_rows', 257),
-        ('partner_records', 313),
-        ('partner_records', 334),
-        ('partner_records', 350),
-        ('partner_records', 354),
-        ('enlight_records', 369),
-        ('enlight_records', 373),
-        ('enlight_records', 375),
-        ('enlight_records', 388),
+        ('current_rows', 249),
+        ('current_rows', 259),
+        ('current_rows', 263),
+        ('partner_records', 321),
+        ('partner_records', 343),
+        ('partner_records', 359),
+        ('partner_records', 363),
+        ('enlight_records', 378),
+        ('enlight_records', 382),
+        ('enlight_records', 384),
         ('enlight_records', 397),
-        ('enlight_records', 399),
-        ('enlight_records', 420),
-        ('enlight_records', 434),
-        ('upcoming_records', 448),
-        ('upcoming_records', 467),
-        ('upcoming_records', 473),
-        ('upcoming_records', 480),
-        ('upcoming_records', 490),
-        ('upcoming_records', 495),
-        ('upcoming_records', 521),
-        ('collect_body', 534),
+        ('enlight_records', 406),
+        ('enlight_records', 408),
+        ('enlight_records', 429),
+        ('enlight_records', 443),
+        ('upcoming_records', 457),
+        ('upcoming_records', 476),
+        ('upcoming_records', 482),
+        ('upcoming_records', 489),
+        ('upcoming_records', 499),
+        ('upcoming_records', 504),
+        ('upcoming_records', 530),
+        ('collect_body', 543),
     }
 )
 

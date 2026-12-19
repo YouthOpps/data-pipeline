@@ -31,9 +31,15 @@ Unrecognized routes still fail, with bounded official route paths in logs.
 [Run 50500512146](https://github.com/YouthOpps/data-pipeline/actions/runs/50500512146)
 failed the current-row evidence check. Identical link-and-label repetitions
 within a row count once. Missing optional target or funding notes make
-no claims. A labelled programme and deadline are mandatory. The sole
+no claims. A labelled programme and verified deadline are mandatory. The sole
 four-dash placeholder may use simple formatting or typographic dashes.
 Other unresolved rows report structural counts without source prose.
+
+[Run 50500943892](https://github.com/YouthOpps/data-pipeline/actions/runs/50500943892)
+encountered seven distinct links in a row without a shared deadline. Only
+explicit links to individual partner accordions can omit the shared date.
+Each must resolve to one nonempty detail with its own complete deadline and
+known host country. Missing destinations and conflicting parent dates fail.
 The current section may be titled “Competitions currently open” or “Application
 rounds currently open.” The publisher's four-dash row explicitly reports zero
 open rounds. The adapter can still index officially announced upcoming rounds
