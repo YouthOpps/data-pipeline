@@ -28,6 +28,12 @@ Partner links with accordion IDs must resolve to matching dated details on
 the single official partner page. Every linked destination must be retained.
 The adapter never requests fragments or follows new programme URLs.
 Unrecognized routes still fail, with bounded official route paths in logs.
+[Run 50500512146](https://github.com/YouthOpps/data-pipeline/actions/runs/50500512146)
+failed the current-row evidence check. Identical link-and-label repetitions
+within a row count once. Missing optional target or funding notes make
+no claims. A labelled programme and deadline are mandatory. The sole
+four-dash placeholder may use simple formatting or typographic dashes.
+Other unresolved rows report structural counts without source prose.
 The current section may be titled “Competitions currently open” or “Application
 rounds currently open.” The publisher's four-dash row explicitly reports zero
 open rounds. The adapter can still index officially announced upcoming rounds
