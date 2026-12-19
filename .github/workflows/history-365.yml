@@ -1,0 +1,59 @@
+name: Source history audit 365
+on:
+  push:
+    branches: ['issue/365-actions-history-50515890791']
+    paths: ['.github/workflows/history-365.yml']
+permissions:
+  actions: read
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: YouthOpps/ai-workspace
+          ref: 75812a305ff9d157ea67ca68159e76d399e24ba0
+          submodules: recursive
+          fetch-depth: 1
+          persist-credentials: false
+        continue-on-error: true
+      - name: Trace latest failed source runs and artifact gaps
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request, time
+          def get(path):
+              req = urllib.request.Request("https://api.github.com/repos/YouthOpps/data-pipeline/actions/" + path,
+                  headers={"Authorization":"Bearer " + os.environ["GH_TOKEN"]})
+              with urllib.request.urlopen(req,timeout=30) as resp:
+                  return json.load(resp)
+          for page in range(1,10):
+              items = get(f"workflows?per_page=100&page={page}")["workflows"]
+              for w in items:
+                  if w["state"] != "active" or not w["path"].startswith(".github/workflows/fetch-"):
+                      continue
+                  runs = get(f"workflows/{w['id']}/runs?branch=main&per_page=100")["workflow_runs"]
+                  if not runs:
+                      print("NO_RUN", w["path"])
+                      continue
+                  top = runs[0]
+                  print("LATEST", w["path"], top["id"], top["run_attempt"], top["conclusion"], flush=True)
+                  if top["conclusion"] == "success":
+                      continue
+                  gap = []
+                  for run in runs:
+                      if run["status"] != "completed":
+                          continue
+                      artifacts = get(f"runs/{run['id']}/artifacts?per_page=100")["artifacts"]
+                      names = [a["name"] for a in artifacts if not a["expired"] and a["name"].endswith("-"+str(run["run_attempt"]))]
+                      if names:
+                          print("RETAINED", w["path"], run["id"], run["run_attempt"], names, flush=True)
+                          break
+                      gap.append(run["id"])
+                  print("GAP", w["path"], len(gap), gap[-3:], flush=True)
+              if len(items) < 100:
+                  break
+          PY
