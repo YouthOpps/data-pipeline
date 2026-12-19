@@ -48,9 +48,18 @@ change feed or safe early-stop boundary is established, so collection is full.
 Potential-only registration advertisements are excluded. Both inspected PhD
 internship and hardware co-op samples explicitly said the exact role might not
 be open; accepting registrations does not turn them into confirmed vacancies.
+The collector reads JSON-LD scripts regardless of MIME case or parameters,
+including arrays, explicit graphs and type lists. Only identical JobPosting
+objects may repeat across scripts or nodes. Conflicting postings and duplicate
+JSON keys stop the refresh. Missing structured data requires review even when
+the page displays a closure message. Diagnostics include the requisition ID,
+bounded numeric application counters and a visible closure-message flag.
+
 For remaining candidates, the captured current `phApp.ddo.jobDetail` must agree
 with the structured identity and report `postingStatus: OPEN`, with an exact
-native-ID application action. The advertised Workday action is inspected as
+native-ID application action. A matching application explicitly marked CLOSED
+is excluded. Missing or unknown statuses stop the refresh.
+The advertised Workday action is inspected as
 text only; the collector does not request it. This check does not override the
 potential-only exclusion.
 
