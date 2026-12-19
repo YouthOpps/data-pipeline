@@ -40,6 +40,12 @@ encountered seven distinct links in a row without a shared deadline. Only
 explicit links to individual partner accordions can omit the shared date.
 Each must resolve to one nonempty detail with its own complete deadline and
 known host country. Missing destinations and conflicting parent dates fail.
+
+[Run 50501453054](https://github.com/YouthOpps/data-pipeline/actions/runs/50501453054)
+resolved none of seven fragments as direct panel IDs. A fragment may also
+identify the unique wrapper containing one button. Its control must identify
+the actual nonempty panel. Dated titles can use an optional colon, date
+punctuation or the short label “deadline”. Ambiguous destinations still fail.
 The current section may be titled “Competitions currently open” or “Application
 rounds currently open.” The publisher's four-dash row explicitly reports zero
 open rounds. The adapter can still index officially announced upcoming rounds

@@ -287,12 +287,31 @@ def partner_records(content, cells, anchors=()):
     """Expand the current exchange call into explicitly dated universities."""
     nodes = list(content.walk())
     by_id = {n.attrs["id"]: n for n in nodes if n.attrs.get("id")}
+    buttons = {}
+    for anchor in anchors:
+        targets = [n for n in nodes if n.attrs.get("id") == anchor]
+        if len(targets) != 1:
+            continue
+        contained = [n for n in targets[0].walk() if n.tag == "button"]
+        direct = [n for n in nodes if n.tag == "button"
+                  and n.attrs.get("aria-controls") == anchor]
+        candidates = set(direct or contained)
+        if len(candidates) == 1:
+            button = candidates.pop()
+            target = button.attrs.get("aria-controls")
+            panels = [n for n in nodes if target and n.attrs.get("id") == target]
+            if len(panels) != 1 or (not direct and panels[0] not in targets[0].walk()):
+                continue
+            if button in buttons:
+                raise AdapterError("Multiple partner targets for one button", "parse")
+            buttons[button] = anchor
+    counts = {"linked_buttons": len(buttons), "titles": 0, "dated": 0}
     country = None
     records = []
     for node in nodes:
         if node.tag in ("h2", "h3"):
             country = _COUNTRIES.get(node.text())
-        if node.tag != "button":
+        if node.tag != "button" or (anchors and node not in buttons):
             continue
         titles = [
             n.text()
@@ -301,25 +320,29 @@ def partner_records(content, cells, anchors=()):
         ]
         if len(titles) != 1:
             continue
+        counts["titles"] += 1
         match = re.fullmatch(
-            r"(.+) \(application deadline (\d{1,2} [A-Za-z]+ \d{4})\)",
-            titles[0],
+            r"(.+?)\s*\((?:application )?deadline:?\s+"
+            r"(\d{1,2}\.? [A-Za-z]+,? \d{4})\)\.?",
+            titles[0], re.I,
         )
         if not match:
             continue
+        counts["dated"] += 1
+        published = match[2].replace(".", "").replace(",", "")
         # The current parent listing, not an old accordion, decides inclusion.
         stated = cells[3].text()
         if not stated and not anchors:
             continue
-        if stated and match[2] != stated and not match[2].startswith(stated + " "):
+        stated = stated.replace(".", "").replace(",", "")
+        if stated and published != stated and not published.startswith(stated + " "):
             continue
-        anchor = node.attrs.get("aria-controls")
-        if anchors and anchor not in anchors:
-            continue
-        body = by_id.get(anchor)
+        target = node.attrs.get("aria-controls")
+        anchor = buttons.get(node, target)
+        body = by_id.get(target)
         if not body or not body.text() or not country:
             raise AdapterError("Dated exchange call has no detail or country", "parse")
-        title, deadline = match[1], date_deadline(match[2])
+        title, deadline = match[1], date_deadline(published)
         url = _PARTNERS_URL + "#" + anchor
         record = make_record(
             "Exchange studies: " + title,
@@ -339,7 +362,9 @@ def partner_records(content, cells, anchors=()):
     if anchors:
         expected = {_PARTNERS_URL + "#" + anchor for anchor in anchors}
         if len(records) != len(anchors) or {r["url"] for r in records} != expected:
-            print("Tartu partner coverage:", len(records), "of", len(anchors), file=sys.stderr)
+            counts.update({"records": len(records), "expected": len(anchors),
+                           "present": sum(anchor in by_id for anchor in anchors)})
+            print("Tartu partner coverage:", json.dumps(counts), file=sys.stderr)
             raise AdapterError("Current partner anchor inventory differs", "parse")
         return records
     # Every named destination in the parent call must be represented.
@@ -5561,26 +5586,27 @@ _SEMANTIC_GUARD_SITES = frozenset(
         ('current_rows', 249),
         ('current_rows', 259),
         ('current_rows', 263),
-        ('partner_records', 321),
-        ('partner_records', 343),
-        ('partner_records', 359),
-        ('partner_records', 363),
-        ('enlight_records', 378),
-        ('enlight_records', 382),
-        ('enlight_records', 384),
-        ('enlight_records', 397),
-        ('enlight_records', 406),
-        ('enlight_records', 408),
-        ('enlight_records', 429),
-        ('enlight_records', 443),
-        ('upcoming_records', 457),
-        ('upcoming_records', 476),
+        ('partner_records', 306),
+        ('partner_records', 344),
+        ('partner_records', 368),
+        ('partner_records', 384),
+        ('partner_records', 388),
+        ('enlight_records', 403),
+        ('enlight_records', 407),
+        ('enlight_records', 409),
+        ('enlight_records', 422),
+        ('enlight_records', 431),
+        ('enlight_records', 433),
+        ('enlight_records', 454),
+        ('enlight_records', 468),
         ('upcoming_records', 482),
-        ('upcoming_records', 489),
-        ('upcoming_records', 499),
-        ('upcoming_records', 504),
-        ('upcoming_records', 530),
-        ('collect_body', 543),
+        ('upcoming_records', 501),
+        ('upcoming_records', 507),
+        ('upcoming_records', 514),
+        ('upcoming_records', 524),
+        ('upcoming_records', 529),
+        ('upcoming_records', 555),
+        ('collect_body', 568),
     }
 )
 
