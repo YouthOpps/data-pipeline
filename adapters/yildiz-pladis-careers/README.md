@@ -388,3 +388,9 @@ state is cleared. This guard/custody change does not recover current
 collection, claim successful publication or complete issue #540. The
 prospective long-runtime/App-token changes remain separate and unaccepted for
 complete collection.
+
+When a sitemap location is rejected, its one-based XML entry position and
+SHA-256 of the stripped UTF-8 location are included with the validation reason.
+A reviewer can compare these with a separately authorized inventory capture.
+The candidate location is never requested by the rejection handler. The full
+URL and publisher content stay out of logs and public failure metadata.
