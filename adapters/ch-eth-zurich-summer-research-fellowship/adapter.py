@@ -89,7 +89,10 @@ MONTHS = ('January', 'February', 'March', 'April', 'May', 'June',
           'July', 'August', 'September', 'October', 'November', 'December')
 DAY = r'(\d{1,2})(?:st|nd|rd|th)? (' + '|'.join(MONTHS) + r')'
 DATE_RANGE = DAY + r'(?: (20\d{2}))?\s*[–—-]\s*' + DAY + r' (20\d{2})'
-WINDOW = re.compile(DATE_RANGE + r' at (\d{2}):(\d{2}) \((Central European (?:Summer )?Time|CES?T)\)\.', re.I)
+WINDOW = re.compile(
+    DATE_RANGE + r'(?: at |,\s*)(\d{2}):(\d{2}) '
+    r'\(?(Central European (?:Summer )?Time|CES?T)\)?\.?', re.I
+)
 PROGRAMME = re.compile(r'The programme will take place from ' + DATE_RANGE + r'\.', re.I)
 STIPEND = re.compile(r'\bstipend of CHF ([0-9]{1,3}(?:[ ,’\u00a0][0-9]{3})+|[0-9]+)\b', re.I)
 APPLICATION_PATH = re.compile(r'/app/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
@@ -212,9 +215,21 @@ def extract_facts(document):
         label, separator, details = row.partition(':')
         key = label.casefold()
         if key in {'application window', 'application period'} and separator:
-            match = WINDOW.fullmatch(details.strip() or (rows[index + 1] if index + 1 < len(rows) else ''))
+            value = details.strip() or (rows[index + 1] if index + 1 < len(rows) else '')
+            match = WINDOW.fullmatch(value)
+            if value.count('(') != value.count(')'):
+                match = None
             if match is None:
-                raise SourceFormatError('Unrecognized date or time for ' + key)
+                indicators = {
+                    'range': bool(re.search(DATE_RANGE, value, re.I)),
+                    'clock': bool(re.search(r'\b\d{1,2}[:.]\d{2}\b', value)),
+                    'zone': bool(re.search(r'\b(?:Central European (?:Summer )?Time|CES?T)\b',
+                                           value, re.I)),
+                    'closed': bool(re.search(r'\b(?:closed|ended|over)\b', value, re.I)),
+                    'years': len(re.findall(r'\b20\d{2}\b', value)),
+                }
+                raise SourceFormatError('Unrecognized date or time for ' + key
+                                        + ': ' + json.dumps(indicators, sort_keys=True))
             if key in windows and windows[key].groups() != match.groups():
                 raise SourceFormatError('Conflicting repetitions of ' + key)
             windows[key] = match
