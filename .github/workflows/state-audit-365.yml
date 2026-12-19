@@ -1,0 +1,54 @@
+name: Check retained source state and service runs
+on:
+  push:
+    branches: ['issue/365-actions-history-50515890791']
+    paths: ['.github/workflows/state-audit-365.yml']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python - <<'PY'
+          import hashlib, io, json, os, subprocess, zipfile
+          def api(path):
+              return subprocess.check_output(["gh","api","repos/YouthOpps/"+path])
+          def summary(data, prefix=""):
+              if not isinstance(data, dict):
+                  return
+              for key, value in data.items():
+                  if key in {"blocked","pending","hold","refused","unassessed_response_failure","refusal","rate_failures","embargo","not_before","until","unresolved","access_blocked","refusal_status","strikes","fatal","pending_request","unassessed","request_pending","pending_failure","barrier"}:
+                      print(prefix+key, value if isinstance(value,(bool,int,float)) else bool(value))
+                  if isinstance(value,dict):
+                      summary(value,prefix+key+".")
+          for run in [50504046656,44653828595,50501300180,40674362013,39449673588,46822260377,50510874720,48421821001,44633700508,46206500596,39212338459,46685516064,43750065747]:
+              path = "data-pipeline/actions/"
+              info = json.loads(api(path+f"runs/{run}/artifacts"))["artifacts"]
+              for item in info:
+                  if "pacing-state" not in item["name"]:
+                      continue
+                  assert item["size_in_bytes"] < 1000000
+                  raw = api(path+f"artifacts/{item['id']}/zip")
+                  assert item["digest"]=="sha256:"+hashlib.sha256(raw).hexdigest()
+                  with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+                      member, = archive.infolist()
+                      assert member.file_size < 2000000
+                      data = json.loads(archive.read(member))
+                  print("OWNER",run,item["name"],item["id"],sorted(data.keys())[:30])
+                  summary(data)
+          for repo in ["data-pipeline","ai-workspace","youthopps.github.io","data-source"]:
+              path = repo+"/actions/"
+              workflows = json.loads(api(path+"workflows?per_page=100"))
+              print("WORKFLOWS",repo,workflows["total_count"])
+              for w in workflows["workflows"]:
+                  if w["state"]!="active" or w["path"].startswith(".github/workflows/fetch-"):
+                      continue
+                  runs=json.loads(api(path+f"workflows/{w['id']}/runs?branch=main&per_page=1"))["workflow_runs"]
+                  if runs:
+                      print("SERVICE",repo,w["path"],runs[0]["id"],runs[0]["conclusion"])
+          PY
