@@ -5057,6 +5057,9 @@ def attempt_completion(identity, attempt, head):
                 or job.get("status") != "completed"
             ):
                 raise ValueError("Untrusted exact-attempt job")
+            if (count == 1 and page == 1 and attempt == 1
+                    and job.get("name") == "collect" and job.get("conclusion") == "failure"):
+                _HELD_JOBS[identity] = job["id"]
             jobs_seen.add(job["id"])
             value = datetime.fromisoformat(
                 job["completed_at"].replace("Z", "+00:00")
@@ -5900,6 +5903,9 @@ def local_workflow_definition():
 
 def scan_family_history():
     """Read complete producer history and rank exact job completion."""
+    global _HELD_SEQUENCE
+    _HELD_SEQUENCE = ()
+    _HELD_JOBS.clear()
     global _SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS
     _SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS = {}, {}, {}
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
@@ -6027,6 +6033,8 @@ def scan_family_history():
         raise AdapterError("Existing publisher history missing", "access")
     if len(ordered) > 1 and ordered[-1][0] == ordered[-2][0]:
         raise AdapterError("Ambiguous actual family completion", "access")
+    boundary = next((event[0] for event in ordered if event[2] == _HELD_OWNER), float("inf"))
+    _HELD_SEQUENCE = tuple(row for row in ordered if row[0] >= boundary or row[2] >= _HELD_OWNER)
     return ordered[-1][2:]
 
 
@@ -6638,6 +6646,116 @@ def reviewed_migration_state():
 
 
 
+# Issue 512. The 25 failed jobs below all stopped inside prepare_collection.
+# Columns bind the original run, job, revision and complete original log.
+_HELD_OWNER = 45206586727
+_HELD_HEAD = "5f4d0f7c6b485a88e9f2901d6fe515ca5c1094db"
+_HELD_GAPS = (
+    (45425566602, 138556484200, "5f4d0f7c6b485a88e9f2901d6fe515ca5c1094db",
+     "0f1de46d505b0a72b8e63a3566c0ed0fd297d382858a27f8a35a1aa8db03f70a"),
+    (45642540375, 139304763837, "5f4d0f7c6b485a88e9f2901d6fe515ca5c1094db",
+     "f27822932bd409a793f6bb5f26df0d80e95304a426da11514b1df4592c4e64b7"),
+    (45840870179, 139981839786, "d0c2731027b50c6e85928883133c38cfe8153053",
+     "17ca7dde31138564b5a5ca5782dff8cff7e8c676ce88f61e2a8be2cc6e9cc258"),
+    (46016687015, 140565493523, "a9451c5a168699394f80c361230e0af0dd17067d",
+     "22d192a63a33b2ee680af49a3a162104c6b94ddcc247930dc969417b0a8727e0"),
+    (46151311967, 140998350001, "feb554281b91bf8822731c535716e11d4221cb7c",
+     "0d74b782b55d788e4ea93d87c0315ace16c930a82bbd0b07d953cd7e3edeb7f7"),
+    (46269853246, 141368086293, "44262b9f104c53c3dfb63d0b7849d213fdb6a5d5",
+     "08d08720fdb8843c8c12dbc6be4d314ff294aaf84a6d7f189dc1c052275eb2c8"),
+    (46461835767, 141999865816, "109145d7a5e39a416d925ceeeff36b102ef2fd80",
+     "e4face022eb2823b97bf7d2d331d1a6799a7f919a36bcfa706908511d14b71f6"),
+    (46768966776, 143077109673, "345d1569b0963a906aaf9a671cecd62c3a4acd04",
+     "4d57b262f665264a515ddc54a4af82c29907fafb42923739032c555df3f1fe79"),
+    (47035700916, 144011228114, "903983748b6399b6eb4f72407c96489ef2a9126c",
+     "3080ffb47df3dc981231a5aae18dbc89d01ef8fb9c294fa14a36ee7c81a37e5b"),
+    (47275564949, 144848364803, "ed142c4bd3095dafa8ec924d4a58b235d120f0ad",
+     "68c85e4b16f06ba9c0a64a2294e1ac2daa571ba28f909c11db46794d6128b91a"),
+    (47527693541, 145697791380, "ed142c4bd3095dafa8ec924d4a58b235d120f0ad",
+     "c676433e10a661da2f4ef644e84384379d32bce4239f386946782f3960e0d5b3"),
+    (47658776326, 146111250982, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "e8fa1ddc6e29fdb15ce1e304e16caf5fa2c7a40ff3c36c70dbf22b1d45c7d181"),
+    (47867649735, 146798218523, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "1a14c7d9e7e53e81849e89236021aa69cc1affbcb3618cd1d87b36d6abf463fe"),
+    (48101836893, 147602939166, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "e5132a110fbc04016818c867dd06d0914a224dd537b92cd4c09a10d9d22a73cf"),
+    (48375843886, 148560197356, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "2d6aff3c07fa0f8cbee18a951e38a7273ed5e266817ca1c8bb0c1a06eea0b541"),
+    (48640208467, 149487390969, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "b9a36a55c489cc91918d1ca23420cdef702ce824a737de3cf7fb18e9a7f4ff40"),
+    (48880961587, 150322080528, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "00c83451f631c0c4b76ef4b7d7516d9671d86a5f30129ad07b06fe2102815d1c"),
+    (49021407663, 150783666912, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "eca11e795d3b858fd4dec39664b1b24e02e7dadadd6f91a6e3163f8583e3954b"),
+    (49154508458, 151208791606, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "9c0592fb5c2cfafbe987cfc45b9d4423dd8fa62e1fec81b51e60adadd694261b"),
+    (49402007782, 152054072173, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "58e0d4e6f5b6884f8c4dfc2551820dd43e996d73ea9ef324cbe7d220d96fdfb2"),
+    (49687304985, 153051829259, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "c554e203a446034576516344f07c0178d7f25b71247c49e9efcc40c5aac23209"),
+    (49836355898, 153557725349, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "eaf9759bc77c59f6cc59beef08b27458641bb2214ed0b46e6ae4b426efe57ad2"),
+    (50041101605, 154263180197, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "9fa2164805a94c730a54174951aefd1017165fa2d31f2b9942e24a5eb377730e"),
+    (50280313535, 155084645610, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "edf429a1ffdbf3ffb039091af4bd63ff203744d2e1d37215ea2c1954ed03e35f"),
+    (50475997983, 155747420100, "4fd2f17b0a35a73cf87bb1013b5a636e1cf00857",
+     "ba4d300c46b7a02e35be58ba36ab45ceb823e420f402edc3007d17f983c4f141"),
+)
+_HELD_ZIP = "sha256:384fb33fba50b2b179d293107277f725b81d67a661338cbb5f079ca1f32a5fb1"
+_HELD_DIGEST = "6131dcdf7fa2b9e0e4ed91c793dd9869d904e673b43cef799ef8a4c45ad5befe"
+_HELD_SEQUENCE = ()
+
+
+def restore_refusal_only(latest):
+    """Preserve the October content denial across the reviewed no-contact jobs."""
+    if latest != (_HELD_GAPS[-1][0], 1, SOURCE_ID):
+        raise AdapterError("Unexpected Harno recovery boundary", "access")
+    expected = [(_HELD_OWNER, 137803853285, _HELD_HEAD)]
+    expected.extend((rid, job, head) for rid, job, head, _ in _HELD_GAPS)
+    if len(_HELD_SEQUENCE) != len(expected):
+        raise AdapterError("Harno interruption history changed", "access")
+    previous = 0
+    for (rid, job, head), (finished, began, identity, attempt, source) in zip(
+        expected, _HELD_SEQUENCE
+    ):
+        if (
+            (identity, attempt, source) != (rid, 1, SOURCE_ID)
+            or _ATTEMPT_HEADS.get((rid, 1)) != head
+            or not previous < began <= finished
+            or _HELD_JOBS.get(rid) != job
+        ):
+            raise AdapterError("Harno interruption proof mismatch", "access")
+        previous = finished
+        inventory = workflow_api(f"/actions/runs/{rid}/artifacts?per_page=100")
+        if rid == _HELD_OWNER:
+            if inventory.get("total_count") != 1 or len(inventory["artifacts"]) != 1:
+                raise AdapterError("Harno refusal archive missing", "access")
+            item = inventory["artifacts"][0]
+            if (
+                item.get("id") != 14833274687
+                or item.get("name") != "ee-harno-pacing-state-1"
+                or item.get("expired") is not False
+                or item.get("digest") != _HELD_ZIP
+                or item.get("workflow_run", {}).get("id") != rid
+                or item.get("workflow_run", {}).get("head_sha") != head
+            ):
+                raise AdapterError("Harno refusal owner changed", "access")
+        elif inventory.get("total_count") != 0 or inventory.get("artifacts") != []:
+            raise AdapterError("Unexpected Harno interruption artifact", "access")
+    state = download_inert_artifact((_HELD_OWNER, 1, SOURCE_ID), 14833274687, _HELD_ZIP)
+    encoded = json.dumps(state, sort_keys=True, separators=(",", ":")).encode()
+    if (
+        state["blocked"] is not True or state["in_flight"] is not False
+        or hashlib.sha256(encoded).hexdigest() != _HELD_DIGEST
+    ):
+        raise AdapterError("Original Harno refusal is not intact", "access")
+    return state
+
+
+_HELD_JOBS = {}
+
+
 def restore_family_artifact():
     """Exact reviewed zero-artifact ancestry, then strict newest owned state."""
     global _RESTORED, _STATE_TRUSTED, _RESTORED_LATEST, _RESTORED_HISTORY
@@ -6645,7 +6763,9 @@ def restore_family_artifact():
     _STATE_TRUSTED = False
     latest = latest_family_run()
     run_id, attempt, source = latest
-    if run_id in _LEGACY_ATTEMPTS:
+    if latest == (_HELD_GAPS[-1][0], 1, SOURCE_ID):
+        incoming = restore_refusal_only(latest)
+    elif run_id in _LEGACY_ATTEMPTS:
         expected = {
             (identity, 1): (value["head_sha"], value["workflow_id"])
             for identity, value in _LEGACY_ATTEMPTS.items()
@@ -6803,6 +6923,8 @@ def main():
         try:
             # Trusted continuity precedes the original data-source snapshot.
             prepare_collection()
+            if _RESTORED_LATEST == (_HELD_GAPS[-1][0], 1, SOURCE_ID):
+                raise AdapterError("Harno content 403 preserved across 25 preflight failures", "access")
             return run_body(args.publish)
         finally:
             # Export remains possible after a transient snapshot failure.

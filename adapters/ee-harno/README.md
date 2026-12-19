@@ -499,3 +499,20 @@ Each successful truncate, short write, and fsync now receives an exact-byte
 readback acknowledgement before the next mutation. Failure invalidation also
 requires that last acknowledged full generation; an external stronger generation
 arriving during a partial write is preserved and makes the run fail closed.
+
+## Retained content refusal after preflight interruptions (#512)
+
+[Authenticated Actions review](https://github.com/YouthOpps/data-pipeline/actions/runs/50510113857)
+verified the 25 failed jobs following run 45206586727. Two failed in the
+exact-attempt metadata check. The other 23 found no latest state. All stopped
+before publisher access with the same adapter and workflow bytes. The fixed
+run, job, revision and complete log digests are recorded in the adapter.
+
+The one-time transition verifies chronological membership, ownership and
+artifact inventories. It accepts only the original blocked ZIP and its exact
+blocked state. The original owner remains run 45206586727. The new job merges
+the restrictions into its own journal and exports them before failing with an
+explicit content refusal. Neither data publication nor publisher access occurs
+during this transition. A changed history or receipt still fails closed.
+Future jobs require the newest verified archive. The Ustus Agur HTTP 403
+remains in force until supported access can be established.
