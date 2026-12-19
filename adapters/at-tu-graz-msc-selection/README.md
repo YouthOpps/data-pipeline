@@ -28,3 +28,9 @@ a short or full second academic year, and conventional range separators. The
 registration window must still belong to one explicit academic year. It cannot
 come from ranking dates. Diagnostics expose only the validation rule, field
 counts, closure indicator and bounded registration dates.
+
+[December calendar review](https://github.com/YouthOpps/data-pipeline/actions/runs/50501300180)
+found two year headings and one registration period. Only the heading directly
+governing the one dated registration item supplies the intake year. Older headings
+without registration instructions can coexist. An incomplete newer cycle,
+competing registrations, malformed years and unrelated sections stop publication.
