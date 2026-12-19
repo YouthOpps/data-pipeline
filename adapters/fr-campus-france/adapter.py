@@ -3087,7 +3087,50 @@ def inspect_public_client(script):
     }), file=sys.stderr)
 
 
+_DECEMBER_CLIENT_SHA256 = (
+    "d95525b67c4e9078df7bae26868d07572a280ca40787fedbee3a606ca6a21ee5"
+)
+
+
+def current_public_catalogue(script):
+    """Bind the migrated UI to the reviewed complete catalogue service."""
+    return (
+        hashlib.sha256(script.encode()).hexdigest() == _DECEMBER_CLIENT_SHA256
+        and SERVICE_URL in script
+        and script.count("sgetgrants/") == 1
+        and "bourseId" in script
+        and "typeListId" in script
+    )
+
+
+def support_type_pairs(script):
+    """Read IDs and literal English labels only within the same leaf object."""
+    pairs = []
+    id_field = re.compile(
+        r"""(?:^|,)\s*["']?(?:id|typeId|type_id|key|value|code|codeType|idType)"""
+        r"""["']?\s*:\s*["']?([1-9][0-9]*)["']?\s*(?=,|$)""",
+        re.I,
+    )
+    labels = {
+        key: re.compile(r"""["']""" + re.escape(label) + r"""["']""")
+        for key, label in TYPE_LABELS.items()
+    }
+    for match in re.finditer(r"\{([^{}]{1,512})\}", script):
+        atom = match[1]
+        identifiers = id_field.findall(atom)
+        if not identifiers:
+            continue
+        for key, pattern in labels.items():
+            if pattern.search(atom):
+                if len(identifiers) != 1:
+                    return []
+                pairs.append((identifiers[0], TYPE_LABELS[key]))
+    return pairs
+
+
 def reviewed_routes(script):
+    if current_public_catalogue(script):
+        return True
     return (
         'apiUrl:"' + SERVICE_URL + '"' in script
         and 'rootUrl:"https://campusbourses.campusfrance.org/"' in script
@@ -3099,6 +3142,13 @@ def reviewed_routes(script):
 def read_configuration(script):
     if not reviewed_routes(script):
         raise AdapterError("Reviewed public UI routes changed", "access")
+    if current_public_catalogue(script):
+        pairs = support_type_pairs(script)
+        if len(pairs) != 6 or dict(pairs) != TYPE_LABELS:
+            raise ContentReviewDeferred(
+                "Unverified programme support types in current public client"
+            )
+        return
     match = re.search(
         r'factory\("IwType",\[function\(\)\{var l=\[(.*?)\];return',
         script,
@@ -4495,6 +4545,10 @@ class ContentReviewDeferred(AdapterError):
         self.url = _LAST_RESPONSE_URL
 
 
+class ProgrammeReviewDeferred(ContentReviewDeferred):
+    """An assessed public programme page did not confirm the prior link."""
+
+
 class BundleReviewDeferred(ContentReviewDeferred):
     """The fully assessed homepage did not name a unique reviewed bundle."""
 
@@ -4810,6 +4864,12 @@ def clean_semantic_deferral(error):
     if homepage:
         if error.url != SOURCE_URL:
             return False
+    elif type(error) is ProgrammeReviewDeferred:
+        if not re.fullmatch(
+            re.escape(WEBSITE_URL) + r"ws/cfgrant\.php\?id=[1-9][0-9]{0,11}_en",
+            error.url,
+        ):
+            return False
     elif (type(error) is not ContentReviewDeferred
           or not error.url.startswith(WEBSITE_URL)
           or not _SCRIPT_PATH.fullmatch(error.url[len(WEBSITE_URL):])):
@@ -4829,6 +4889,64 @@ def clean_semantic_deferral(error):
             and state["request_started"] >= state["flight_started"]
         )
     return valid and not _GUARD_FATAL
+
+
+class ProgrammePage(HTMLParser):
+    """Match the publisher's page identity without retaining descriptions."""
+
+    def __init__(self):
+        super().__init__()
+        self.titles = []
+        self.urls = []
+        self.title = None
+
+    def handle_starttag(self, tag, attrs):
+        fields = dict(attrs)
+        if tag == "title":
+            self.title = []
+        elif tag == "meta":
+            prop = fields.get("property")
+            if prop == "og:title":
+                self.titles.append(fields.get("content") or "")
+            elif prop == "og:url":
+                self.urls.append(fields.get("content") or "")
+        elif tag == "link" and fields.get("rel") == "canonical":
+            self.urls.append(fields.get("href") or "")
+
+    def handle_data(self, data):
+        if self.title is not None:
+            self.title.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "title" and self.title is not None:
+            self.titles.append("".join(self.title))
+            self.title = None
+
+    def matches(self, identifier, title):
+        if not self.urls or not all(
+            url == programme_url(identifier) for url in self.urls
+        ):
+            return False
+        return any(" ".join(text.split()) == title for text in self.titles)
+
+
+def confirm_programme_page(identifier, title):
+    """Check a previously reviewed share route without following redirects."""
+    url = programme_url(identifier)
+    status, headers, body = request_bytes(url)
+    if _LAST_RESPONSE_URL != url:
+        raise AdapterError("Unexpected programme page receipt", "access")
+    if status != 200 or headers.get_content_type() != "text/html":
+        raise ProgrammeReviewDeferred(
+            f"Programme share page returned HTTP {status} or non-HTML"
+        )
+    page = ProgrammePage()
+    page.feed(body.decode(headers.get_content_charset() or "utf-8", "strict"))
+    page.close()
+    if not page.matches(identifier, title):
+        raise ProgrammeReviewDeferred(
+            "Programme share title or canonical identity changed"
+        )
 
 
 def original_collect():
@@ -4857,6 +4975,9 @@ def original_collect():
     ):
         raise AdapterError("Reviewed legal-page scope changed", "access")
     first = read_frontier()
+    if current_public_catalogue(script):
+        for identifier in sorted({min(first), max(first)}):
+            confirm_programme_page(identifier, first[identifier][0])
     closing = read_frontier()
     if first != closing:
         raise AdapterError(
