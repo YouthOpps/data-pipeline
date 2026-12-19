@@ -410,7 +410,7 @@ def validate(value):
     if value['target'] is not None and value['target'] not in URLS:
         raise Stop('Unreviewed target')
     if value['outcome'] not in ('initial_reviewed_state', 'reserved',
-                                'response_assessed'):
+                                'response_assessed', 'disconnected_before_status'):
         raise Stop('Invalid transaction outcome')
     if value['physical_pending'] and not value['in_flight']:
         raise Stop('Physical owner escaped logical owner')
@@ -1572,10 +1572,58 @@ def verify_reviewed_qa_owner():
         raise Stop("The exact reviewed original native artifact no longer matches")
 
 
+GRAZ_DISCONNECT = (44188894402, 1, "db30ec233c7c1d879e973c2e693deec8602e6d0e")
+
+
+def reviewed_disconnect(owner, state):
+    """Settle only the reviewed robots EOF, retaining the actual physical start."""
+    end, run, attempt, head = owner
+    expected_end = datetime.fromisoformat("2026-11-17T22:20:46+00:00").timestamp()
+    if (owner[1:] != GRAZ_DISCONNECT or end != expected_end
+            or digest(canonical(state)) !=
+            "12dbe402c9ba30a519e21c06f0764ecc443fc08de8b63c991f53487df0102de4"
+            or state["target"] != ROBOTS or state["blocked"]
+            or not state["physical_pending"] or not state["in_flight"]
+            or state["outcome"] != "reserved" or state["physical_started"] > end):
+        raise Stop("Reviewed TU Graz disconnect does not match the stored reservation")
+    endpoint = f"/actions/runs/{run}/attempts/{attempt}"
+    prior = workflow_api(endpoint)
+    if (prior.get("workflow_id") != 421938207 or prior.get("head_sha") != head
+            or prior.get("conclusion") != "failure" or prior.get("run_attempt") != 1):
+        raise Stop("Unexpected TU Graz producer")
+    jobs = workflow_api(endpoint + "/jobs?per_page=100")
+    if jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1:
+        raise Stop("Unexpected TU Graz job inventory")
+    job = jobs["jobs"][0]
+    if (job["id"] != 134412688788 or job["run_id"] != run or job["head_sha"] != head
+            or job["conclusion"] != "failure" or job["run_attempt"] != attempt
+            or job["completed_at"] != "2026-11-17T22:20:46Z"):
+        raise Stop("Unexpected TU Graz disconnect job")
+    inventory = workflow_api(f"/actions/runs/{run}/artifacts?per_page=100")
+    if (inventory.get("total_count") != 1 or len(inventory.get("artifacts", [])) != 1
+            or inventory["artifacts"][0]["id"] != 14374749578
+            or inventory["artifacts"][0]["digest"] !=
+            "sha256:48ca624907d245b969614dfc35801d741422cbb155b205f044d9e8f808e47752"
+            or authenticated_source_hash(head) !=
+            "ca7a5515b9cc3d8641ae57d1e9685152fea7dac28a08c58aeb83237ab79c6455"):
+        raise Stop("Unexpected TU Graz disconnect evidence")
+    result = copy.deepcopy(state)
+    result.update(completed_physical_id=state["physical_id"],
+                  completed_logical_id=state["logical_id"],
+                  outcome="disconnected_before_status", completed=end,
+                  observed_at=max(end, state["observed_at"]),
+                  not_before=max(state["not_before"], end + state["interval"]),
+                  physical_pending=False, in_flight=False)
+    return validate(result)
+
+
 def hosted_floor(binding, owner):
     """Use a reviewed actual native floor only on the first hosted attempt."""
     if owner is not None:
-        return owned_state(owner)
+        state = owned_state(owner)
+        if owner[1:] == GRAZ_DISCONNECT and binding[0] == 421938207:
+            return reviewed_disconnect(owner, state)
+        return state
     if type(FIRST_HOSTED) is not dict or binding[2] != 1:
         raise Stop("No reviewed first-hosted state")
     evidence = FIRST_HOSTED.get("review_evidence", "")
