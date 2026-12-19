@@ -287,7 +287,8 @@ found only a generic shell there, with no matching title, canonical URL,
 Open Graph destination or programme anchor. The current share control
 exposes a search, without proof of a link to a single programme.
 
-For the exact reviewed application and bundle, each programme therefore links
+For the exact reviewed application and bundle, programmes without a
+publisher-supplied direct destination link
 to the English catalogue entry actually fetched by the collector. The summary
 asks visitors to look up that programme by title. No search string or deep
 link is invented. The public catalogue still supplies each programme title,
@@ -306,6 +307,16 @@ are treated as incidental. They are never followed, copied or used as
 programme links. Relative links, bare anchors and possible direct destinations
 stop publication. Diagnostics report counts by known field role and shape
 without disclosing arbitrary keys, query values, destinations or source prose.
+
+[Run 50512833076](https://github.com/YouthOpps/data-pipeline/actions/runs/50512833076)
+found one standalone URL in a title. The previous published programme
+`fr-campus-france-1745` identifies that exact
+[Sciences Po destination](https://www.sciencespo.fr/students/fr/financer/bourses-aides-financieres/bourse-care/).
+Only when the same native ID and exact URL occur together in both current
+inventories is that link used, with a neutral title derived from the host
+and path. The collector does not contact Sciences Po. All other fields
+and programme links remain subject to review. This exception makes no
+claim about the destination's current availability or applicant eligibility.
 
 ## Run and publication
 
