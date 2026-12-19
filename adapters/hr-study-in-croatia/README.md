@@ -18,6 +18,11 @@ dates, material changes and unreviewed navigation stop collection. This
 check has a separate result and never substitutes a prior digest for new
 content. Award, application and programme pages retain their full checks.
 
+[Run 50501311397](https://github.com/YouthOpps/data-pipeline/actions/runs/50501311397)
+stopped at the resource-role check. A self-referential alternate link can
+identify the same canonical page. Unreviewed roles still fail with bounded
+role names, public route paths and HTTPS host names, without query strings.
+
 Twenty fixed public HTML inputs, plus complete bodies of newly discovered institutional meeting recaps, cover the funding/exchange/learning pages, five terminal news pages with their complete distinct card inventory, six material news leaves, source identity and legal/FAQ pages. Twelve distinct identities comprise five calls and seven programme overviews:
 
 - Incoming Erasmus+, CEEPUS and bilateral scholarship frameworks, with their stated institutional/country conditions and unknown current closing/amounts.
