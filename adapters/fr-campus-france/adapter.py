@@ -2837,7 +2837,8 @@ def clean(value):
     return text
 
 
-_SCRIPT_PATH = re.compile(r"js/ilangular\.[0-9a-f]{8}\.js")
+_MAIN_BUNDLE = re.compile(r"main-[A-Z0-9]{8}\.js")
+_SCRIPT_PATH = re.compile(r"(?:js/ilangular\.[0-9a-f]{8}|main-[A-Z0-9]{8})\.js")
 
 
 class ApplicationScripts(HTMLParser):
@@ -2848,6 +2849,7 @@ class ApplicationScripts(HTMLParser):
         self.bundles = []
         self.assets = []
         self.external_scripts = 0
+        self.polyfills = []
         self.base = None
 
     def handle_starttag(self, tag, attrs):
@@ -2868,7 +2870,9 @@ class ApplicationScripts(HTMLParser):
             if (len(self.assets) < 12 and len(name) <= 80
                     and re.fullmatch(r"(?:\./|/)?(?:[\w-]+/){0,3}[\w.-]+\.js", name, re.ASCII)):
                 self.assets.append(name)
-        if not any("ilangular." in value for value in urls):
+        if not any("ilangular." in value
+                   or re.search(r"(?:^|/)(?:main|polyfills)-", value)
+                   for value in urls):
             return
         if len(urls) != 1:
             raise AdapterError("Ambiguous application script", "access")
@@ -2877,6 +2881,9 @@ class ApplicationScripts(HTMLParser):
             if path.startswith(prefix):
                 path = path[len(prefix):]
                 break
+        if re.fullmatch(r"polyfills-[A-Z0-9]{8}\.js", path):
+            self.polyfills.append(path)
+            return
         if not _SCRIPT_PATH.fullmatch(path):
             raise AdapterError("Unreviewed application script path", "access")
         self.bundles.append(WEBSITE_URL + path)
@@ -2886,7 +2893,10 @@ def application_bundle(home):
     parser = ApplicationScripts()
     parser.feed(home)
     parser.close()
-    if len(parser.bundles) != 1:
+    if len(parser.bundles) != 1 or (
+        _MAIN_BUNDLE.fullmatch(parser.bundles[0].removeprefix(WEBSITE_URL))
+        and (len(parser.polyfills) != 1 or parser.external_scripts != 2)
+    ):
         print("CampusBourses UI inventory:", json.dumps({
             "scripts": parser.external_scripts,
             "local_assets": parser.assets,
@@ -2896,13 +2906,42 @@ def application_bundle(home):
     return parser.bundles[0]
 
 
+def inspect_public_client(script):
+    """Report only bounded public route facts. Never run or probe client code."""
+    hosts = sorted(set(re.findall(
+        r"https://([a-z0-9-]+\.campusfrance\.org)(?=[/\"'\x60])", script
+    )))
+    routes = sorted(set(re.findall(
+        r"""["'\x60]((?:[./a-zA-Z0-9_-]{0,40})(?:grant|bourse|i18n|config)"""
+        r"""[./a-zA-Z0-9_-]{0,35})["'\x60]""", script, re.I
+    )))
+    chunks = sorted(set(re.findall(
+        r"""["'\x60](?:\./)?(chunk-[A-Z0-9]{8}\.js)["'\x60]""", script
+    )))
+    print("CampusBourses public client:", json.dumps({
+        "sha256": hashlib.sha256(script.encode()).hexdigest(),
+        "hosts": hosts[:12],
+        "public_labels": routes[:30],
+        "chunk_count": len(chunks),
+        "entry_modules": chunks[:16],
+        "service": SERVICE_URL in script,
+        "catalogue": "sgetgrants/" in script,
+        "share": "ws/cfgrant.php" in script,
+        "support_types": [k for k, v in TYPE_LABELS.items() if v in script],
+    }), file=sys.stderr)
+
+
+def reviewed_routes(script):
+    return (
+        'apiUrl:"' + SERVICE_URL + '"' in script
+        and 'rootUrl:"https://campusbourses.campusfrance.org/"' in script
+        and 'apiUrl+"sgetgrants/"+e' in script
+        and '"ws/cfgrant.php?id="+e.bourse_id+"_"+d.use()' in script
+    )
+
+
 def read_configuration(script):
-    if (
-        'apiUrl:"' + SERVICE_URL + '"' not in script
-        or 'rootUrl:"https://campusbourses.campusfrance.org/"' not in script
-        or 'apiUrl+"sgetgrants/"+e' not in script
-        or '"ws/cfgrant.php?id="+e.bourse_id+"_"+d.use()' not in script
-    ):
+    if not reviewed_routes(script):
         raise AdapterError("Reviewed public UI routes changed", "access")
     match = re.search(
         r'factory\("IwType",\[function\(\)\{var l=\[(.*?)\];return',
@@ -4643,7 +4682,15 @@ def original_collect():
     _COLLECTION_END = time.monotonic() + COLLECTION_TIMEOUT
     home = fetch_inventory_page(fetch_source, SOURCE_URL)
     script_url = application_bundle(home)
-    read_configuration(fetch_source(script_url))
+    script = fetch_source(script_url)
+    if _LAST_RESPONSE_URL != script_url:
+        raise AdapterError("Application script target changed", "access")
+    if _MAIN_BUNDLE.fullmatch(script_url.removeprefix(WEBSITE_URL)):
+        inspect_public_client(script)
+        # A new client is not authority for any new service or taxonomy.
+        if not reviewed_routes(script):
+            raise ContentReviewDeferred("Public client requires route review")
+    read_configuration(script)
     policy = PolicyText()
     policy.feed(fetch_source(POLICY_URL))
     policy_text = " ".join(" ".join(policy.parts).split())
