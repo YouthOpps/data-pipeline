@@ -158,8 +158,17 @@ linked documents. Unexpected sections, headings, conditions or links fail review
 flagged the post-mobility obligations. That section can match its original
 reviewed fingerprint after Unicode composition, removal of discretionary
 hyphens and cleanup of space before punctuation. All linked captions and
-destinations remain exact. Unresolved changes log counts and bounded deadline
+destinations remain exact for that comparison. Unresolved changes log counts and bounded deadline
 durations and years without reproducing the article.
+
+[Run 50500756573](https://github.com/YouthOpps/data-pipeline/actions/runs/50500756573)
+confirmed two links, one 30-day interval and no year in the completion
+section. After the Autumn 2026 deadline, the adapter also recognizes this
+section by its exact heading, reporting language, interval and two labelled
+university HTTPS links. New application, funding, eligibility or access
+signals require review. The date, eligibility, application and financial
+sections retain their complete checks. No completion instruction is used
+to generate an opportunity or to change its deadline.
 The verified final contact-only section and changing content footer are excluded;
 the contact structure is checked so an added section is not silently discarded.
 The 15 October 2026 review verified the inter-university-scholarship funding
