@@ -21,6 +21,7 @@ import stat
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -789,12 +790,35 @@ def read_pages():
     return {key: page(url) for key, url in PAGES.items()}
 
 
+def reviewed_school_facts(facts):
+    """Keep the original article and destinations authoritative across typography."""
+    data = json.loads(facts)
+    text = unicodedata.normalize("NFC", data["text"])
+    data["text"] = re.sub(r" (?=[,.;:!?](?:\s|$))", "", text)
+    canonical = json.dumps(data, ensure_ascii=False, sort_keys=True)
+    if hashlib.sha256(canonical.encode()).hexdigest() == CONDITIONS["schools"]:
+        return True
+    print("School outreach review:", json.dumps({
+        "article_length": len(text),
+        "own_route_count": len(data["own_routes"]),
+        "outside_inventory": len(set(data["own_routes"]) - set(PAGES.values())),
+        "application_signal": bool(re.search(
+            r"\b(?:Bewerbungsfrist|Anmeldeschluss|Ausschreibung|Fristende)\b", text, re.I
+        )),
+        "years": sorted(set(re.findall(r"\b20[0-9]{2}\b", text)))[:8],
+    }), file=sys.stderr)
+    return False
+
+
 def parse_inventory(pages):
     if set(pages) != set(PAGES):
         raise AdapterError("Incomplete source evidence", "parse")
     for key, root in pages.items():
-        digest = hashlib.sha256(source_facts(key, root).encode()).hexdigest()
+        facts = source_facts(key, root)
+        digest = hashlib.sha256(facts.encode()).hexdigest()
         if digest != CONDITIONS[key]:
+            if key == "schools" and reviewed_school_facts(facts):
+                continue
             raise AdapterError(
                 "Source facts/inventory changed: " + key, "parse"
             )
