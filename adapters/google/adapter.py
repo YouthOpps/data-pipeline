@@ -1607,9 +1607,9 @@ def completed_identity(run, expected=None):
     """Bind exact attempt/head and actual completed jobs, never updated_at."""
     identity = validate_family_identity(run, expected)
     run_id, attempt, source, head = identity
-    exact = workflow_api(f"/actions/runs/{run_id}/attempts/{attempt}")
-    validate_family_identity(exact, identity)
-    if exact.get("status") != "completed":
+    # The validated inventory or exact rerun response already identifies the
+    # attempt. Its authenticated job timestamps determine chronology.
+    if run.get("status") != "completed":
         raise AdapterError("Prior family attempt is incomplete", "access")
     result = workflow_api(
         f"/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page=100"
@@ -1672,7 +1672,7 @@ def scan_family_history():
     """Exhaust the singleton family and completed queued-rerun history."""
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
     current = current_run_identity() if hosted else None
-    candidates, seen_ids = [], set()
+    candidates, seen_ids, projection = [], set(), []
     total, scanned, current_seen = None, 0, False
     for page in range(1, 101):
         result = workflow_api(
@@ -1695,6 +1695,8 @@ def scan_family_history():
             if not isinstance(run, dict):
                 raise AdapterError("Invalid workflow run entry", "access")
             identity, attempt, source, head = validate_family_identity(run)
+            projection.append((identity, attempt, source, head,
+                               run.get("status"), run.get("conclusion")))
             if identity in seen_ids:
                 raise AdapterError("Duplicate family workflow run", "access")
             seen_ids.add(identity)
@@ -1734,6 +1736,22 @@ def scan_family_history():
                 raise AdapterError(
                     "Incomplete current family inventory", "access"
                 )
+            # Recheck the whole projection to detect concurrent reruns.
+            fresh = []
+            for number in range(1, page + 1):
+                response = workflow_api(
+                    "/actions/workflows/fetch-google.yml/runs"
+                    f"?per_page=100&page={number}"
+                )
+                rows = response.get("workflow_runs")
+                if (response.get("total_count") != total
+                        or not isinstance(rows, list) or len(rows) > 100):
+                    raise InventoryRace("Google run count changed", "access")
+                for row in rows:
+                    fresh.append((*validate_family_identity(row),
+                                  row.get("status"), row.get("conclusion")))
+            if fresh != projection:
+                raise InventoryRace("Google run inventory changed", "access")
             if not candidates:
                 return None
             ordered = sorted(candidates)
@@ -1977,7 +1995,13 @@ def export_family_artifact():
                     "Pending Google state cannot be exported", "access"
                 )
         verify_legacy_claims()
-        producer = hashlib.sha256(verified_source(head)).hexdigest()
+        # Startup already authenticated these bytes against the exact head.
+        # Never need a live API call to finalize the admitted journal.
+        raw = _IMMUTABLE_BYTES.get(head)
+        producer = executing_digest()
+        if (hosted_owner() != (run_id, attempt, head) or raw is None
+                or hashlib.sha256(raw).hexdigest() != producer):
+            raise AdapterError("Google producer changed before export", "access")
         return {
             "schema": 1,
             "repository": "YouthOpps/data-pipeline",
@@ -2478,6 +2502,56 @@ def fresh_records(records, old, attempt, checked):
     validate_records(records)
 
 
+def hosted_owner():
+    """Bind the runner identity without making another GitHub request."""
+    run_id, attempt = current_run_identity()
+    head = os.environ.get("GITHUB_SHA", "")
+    expected = (
+        "YouthOpps/data-pipeline/.github/workflows/"
+        f"fetch-{SOURCE_ID}.yml@refs/heads/main"
+    )
+    if (
+        os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("GITHUB_JOB") != "collect"
+        or os.environ.get("GITHUB_WORKFLOW_REF") != expected
+        or os.environ.get("GITHUB_WORKFLOW_SHA") != head
+        or not re.fullmatch(r"[0-9a-f]{40}", head)
+        or run_id >= 2**63 or attempt >= 2**31
+    ):
+        raise AdapterError("Unexpected hosted owner", "access")
+    return run_id, attempt, head
+
+
+def executing_digest():
+    with open(__file__, "rb") as stream:
+        return hashlib.sha256(stream.read()).hexdigest()
+
+
+def report_preflight_failure(error):
+    """Keep exact startup evidence in job logs without exposing exception data."""
+    if _REQUEST_STARTS != 0 or os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    run_id, attempt, head = hosted_owner()
+    frames = []
+    trace = error.__traceback__
+    while trace is not None:
+        code = trace.tb_frame.f_code
+        if os.path.realpath(code.co_filename) == os.path.realpath(__file__):
+            frames.append([code.co_name, trace.tb_lineno])
+        trace = trace.tb_next
+    receipt = {
+        "purpose": "preparation-failure-review-only",
+        "source": SOURCE_ID,
+        "run_id": run_id,
+        "run_attempt": attempt,
+        "head_sha": head,
+        "adapter_sha256": executing_digest(),
+        "publisher_starts": 0,
+        "source_frames": frames[-8:],
+    }
+    print("Preflight review:", json.dumps(receipt), file=sys.stderr, flush=True)
+
+
 def run_body(publishing):
     attempt = utc_now()
     snapshot = None
@@ -2485,7 +2559,13 @@ def run_body(publishing):
     failure = None
     try:
         with phase("prepublication", COLLECTION_TIMEOUT):
-            prepare_collection()
+            try:
+                prepare_collection()
+            except (Exception, PhaseExpired) as error:
+                if publishing:
+                    with contextlib.suppress(Exception):
+                        report_preflight_failure(error)
+                raise
             if publishing:
                 candidate = read_snapshot()
                 if candidate["files"]["data.json"] is not None:
