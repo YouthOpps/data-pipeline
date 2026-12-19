@@ -109,9 +109,10 @@ class IndexingDenied(SourceFormatError):
 class ClosedSeason(SourceFormatError):
     """A fresh closed window still requires authenticated expiry evidence."""
 
-    def __init__(self, latest_year):
+    def __init__(self, latest_year, historical_cutoff=None):
         super().__init__('The official application window is closed')
         self.latest_year = latest_year
+        self.historical_cutoff = historical_cutoff
 
 
 _CLOSED = re.compile(
@@ -125,29 +126,42 @@ def check_closed_season(rows):
     """Allow only an unqualified closure without competing intake information."""
     closed = False
     unresolved = False
+    periods = []
     for index, row in enumerate(rows):
         label, separator, details = row.partition(':')
         key = label.strip().casefold()
         if key not in {'application window', 'application period'}:
             continue
         value = details.strip() or (rows[index + 1] if index + 1 < len(rows) else '')
-        if not separator or not _CLOSED.fullmatch(value):
+        period = WINDOW.fullmatch(value)
+        if (key == 'application period' and separator and period
+                and value.count('(') == value.count(')')):
+            periods.append(period)
+        elif not separator or not _CLOSED.fullmatch(value):
             unresolved = True
         elif key == 'application window':
             closed = True
     if not closed:
         return
     material = ' '.join(rows)
-    if unresolved or WINDOW.search(material) or re.search(
+    ranges = list(WINDOW.finditer(material))
+    duplicate_conflict = len({period.groups() for period in periods}) > 1
+    opening = re.search(
         r'\b(?:applications? (?:are |is |will )?(?:open|accepted|start)|'
-        r'apply now|application deadline|next (?:round|call|cohort)|'
+        r'apply now|next (?:round|call|cohort)|'
         r'(?:apply|applications?) (?:by|until|from|between|before)|'
         r'(?:applications?|application (?:window|period)) (?:will |re)?opens?)\b',
         material, re.I,
-    ):
-        raise SourceFormatError('Conflicting application evidence alongside closure')
+    )
+    deadline = bool(re.search(r'\bapplication deadline\b', material, re.I))
+    if unresolved or len(periods) != len(ranges) or duplicate_conflict or opening or deadline:
+        flags = {'unresolved': unresolved, 'labelled_periods': len(periods),
+                 'dated_ranges': len(ranges), 'different_periods': duplicate_conflict,
+                 'opening': bool(opening), 'deadline': deadline}
+        raise SourceFormatError('Conflicting application evidence: ' + json.dumps(flags))
     years = [int(year) for year in re.findall(r'\b20[0-9]{2}\b', material)]
-    raise ClosedSeason(max(years, default=0))
+    historical = application_dates(periods[0])[1] if periods else None
+    raise ClosedSeason(max(years, default=0), historical)
 
 
 @dataclass(frozen=True)
@@ -242,6 +256,17 @@ def published_range(match):
     return start, end
 
 
+def application_dates(window):
+    """Validate the complete dated period, including its Zurich time zone."""
+    opening, closing = published_range(window)
+    hour, minute, zone = window.groups()[-3:]
+    cutoff = datetime.combine(closing, clock_time(int(hour), int(minute)), ZURICH)
+    offset = timedelta(hours=2 if 'summer' in zone.casefold() or zone.upper() == 'CEST' else 1)
+    if cutoff.utcoffset() != offset:
+        raise SourceFormatError('Official time zone and Zurich clock do not agree')
+    return opening, cutoff
+
+
 def extract_facts(document):
     parser = ApplicationPage()
     parser.feed(document)
@@ -283,13 +308,8 @@ def extract_facts(document):
             raise SourceFormatError('Missing labelled ' + key)
     if windows['application window'].groups() != windows['application period'].groups():
         raise SourceFormatError('Official application windows disagree')
-    window = windows['application period']
-    opening, closing = published_range(window)
-    hour, minute, zone = window.groups()[-3:]
-    cutoff = datetime.combine(closing, clock_time(int(hour), int(minute)), ZURICH)
-    offset = timedelta(hours=2 if 'summer' in zone.casefold() or zone.upper() == 'CEST' else 1)
-    if cutoff.utcoffset() != offset:
-        raise SourceFormatError('Official time zone and Zurich clock do not agree')
+    opening, cutoff = application_dates(windows['application period'])
+    closing = cutoff.date()
 
     programmes = [match for row in rows if (match := PROGRAMME.fullmatch(
         row.removeprefix('Duration of the programme: ')
@@ -2241,7 +2261,8 @@ def closed_metadata(attempt, previous, old, signal, checked_at):
     if (not isinstance(signal, ClosedSeason) or not match
             or checked_time(cutoff) != cohort['deadline']
             or not int(match[1]) - 1 <= cutoff.year <= int(match[1])
-            or cutoff > attempt or signal.latest_year > int(match[1])):
+            or cutoff > attempt or signal.latest_year > int(match[1])
+            or (signal.historical_cutoff is not None and signal.historical_cutoff != cutoff)):
         raise SourceFormatError('Closure conflicts with prior expiry or cohort')
     result = metadata(attempt, previous, [], checked_at=checked_at)
     result['closed_cohort'] = cohort
