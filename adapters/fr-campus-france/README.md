@@ -288,6 +288,18 @@ owned detail receipt. A refusal, cooldown or incomplete response cannot be
 released by that receipt. The two additional detail requests remain subject
 to the existing family budget and do not change the inventory floor.
 
+[Run 50510900803](https://github.com/YouthOpps/data-pipeline/actions/runs/50510900803)
+verified the complete six-label map and reached an HTML response at the
+reviewed historical share URL. The page did not confirm both identity checks.
+The exact title can include a separate CampusBourses or Campus France
+branding component. Canonical and Open Graph links must all identify the
+same programme, either by its original URL or an explicit matching ID on
+the original portal root. No link is constructed from a search expression.
+The collector never follows or publishes those alternate paths. A redirect,
+missing or contradictory identity, generic shell or unrelated search link
+fails the refresh. Diagnostics report only page structure and known query
+key names without their values.
+
 ## Run and publication
 
 ```sh

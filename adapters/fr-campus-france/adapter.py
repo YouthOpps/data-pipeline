@@ -3067,6 +3067,17 @@ def route_facts(script):
 
 def inspect_public_client(script):
     """Report only bounded public route facts. Never run or probe client code."""
+    sharing = []
+    for marker in re.finditer(r"\?search=", script):
+        context = script[max(0, marker.start() - 300):marker.end() + 180]
+        sharing.append(re.findall(
+            r"\b(?:location\.origin|encodeURIComponent|decodeURIComponent|"
+            r"JSON\.stringify|JSON\.parse|btoa|atob|bourseId|grantId|"
+            r"programId|filter|filters|search|searchParams|queryParams|title|"
+            r"keyword|keywords|clipboard|copy|lang)\b", context, re.I
+        )[:24])
+        if len(sharing) >= 3:
+            break
     hosts = sorted(set(re.findall(
         r"https://([a-z0-9-]+\.campusfrance\.org)(?=[/\"'\x60])", script
     )))
@@ -3078,6 +3089,7 @@ def inspect_public_client(script):
         "hosts": hosts[:12],
         "route_facts": route_facts(script),
         "link_evidence": public_link_evidence(script),
+        "search_share_fields": sharing,
         "chunk_count": len(chunks),
         "entry_modules": chunks[:16],
         "service": SERVICE_URL in script,
@@ -4908,6 +4920,9 @@ class ProgrammePage(HTMLParser):
         super().__init__()
         self.titles = []
         self.urls = []
+        self.anchors = []
+        self.scripts = 0
+        self.redirect = False
         self.title = None
 
     def handle_starttag(self, tag, attrs):
@@ -4916,12 +4931,18 @@ class ProgrammePage(HTMLParser):
             self.title = []
         elif tag == "meta":
             prop = fields.get("property")
+            if (fields.get("http-equiv") or "").lower() == "refresh":
+                self.redirect = True
             if prop == "og:title":
                 self.titles.append(fields.get("content") or "")
             elif prop == "og:url":
                 self.urls.append(fields.get("content") or "")
-        elif tag == "link" and fields.get("rel") == "canonical":
+        elif tag == "link" and (fields.get("rel") or "").lower() == "canonical":
             self.urls.append(fields.get("href") or "")
+        elif tag == "a" and fields.get("href"):
+            self.anchors.append(fields["href"])
+        elif tag == "script":
+            self.scripts += 1
 
     def handle_data(self, data):
         if self.title is not None:
@@ -4932,12 +4953,84 @@ class ProgrammePage(HTMLParser):
             self.titles.append("".join(self.title))
             self.title = None
 
-    def matches(self, identifier, title):
-        if not self.urls or not all(
-            url == programme_url(identifier) for url in self.urls
-        ):
+    @staticmethod
+    def title_matches(value, title):
+        """Allow the official site name only as a separate title component."""
+        value = " ".join(value.split())
+        if value == title:
+            return True
+        brands = {"CampusBourses", "Campus France", "CampusBourses / Campus France"}
+        return any(
+            value in (title + sep + brand, brand + sep + title)
+            for brand in brands
+            for sep in (" - ", " | ", " – ", " — ", " : ")
+        )
+
+    @staticmethod
+    def native_link(url, identifier):
+        """Verify the exact source host and a single explicit programme ID."""
+        if not url.startswith((WEBSITE_URL, "/")) or url.startswith("//") or "\\" in url:
             return False
-        return any(" ".join(text.split()) == title for text in self.titles)
+        url = urllib.parse.urljoin(WEBSITE_URL, url)
+        if url == programme_url(identifier):
+            return True
+        if not url.startswith(WEBSITE_URL + "?") or "#" in url:
+            return False
+        values = urllib.parse.parse_qsl(
+            urllib.parse.urlsplit(url).query, keep_blank_values=True
+        )
+        if len(values) != len(dict(values)):
+            return False
+        fields = dict(values)
+        if fields.pop("lang", "en") != "en" or len(fields) != 1:
+            return False
+        key, value = fields.popitem()
+        return key in {"id", "bourseId", "bourse", "grantId"} and value in {
+            str(identifier), f"{identifier}_en"
+        }
+
+    def matches(self, identifier, title):
+        if self.redirect or not self.urls:
+            return False
+        return all(
+            self.native_link(url, identifier) for url in self.urls
+        ) and any(self.title_matches(text, title) for text in self.titles)
+
+    def report(self, identifier, title):
+        """Report identity shapes without echoing any source strings or values."""
+        def link_shape(url):
+            if not url.startswith((WEBSITE_URL, "/")) or url.startswith("//"):
+                return "other"
+            target = urllib.parse.urlsplit(url)
+            route = (
+                target.path if target.path in ("/", "/ws/cfgrant.php") else "other"
+            )
+            params = urllib.parse.parse_qsl(target.query, keep_blank_values=True)
+            return {
+                "route": route,
+                "keys": [
+                    key if key in {
+                        "lang", "id", "search", "grantId", "bourse",
+                        "bourseId", "program", "programme"
+                    } else "other"
+                    for key, _ in params[:5]
+                ],
+                "explicit_id": any(v in (str(identifier), f"{identifier}_en")
+                                   for _, v in params),
+                "fragment": bool(target.fragment),
+            }
+
+        print("CampusBourses page identity:", json.dumps({
+            "titles": len(self.titles),
+            "exact_or_branded": any(self.title_matches(t, title) for t in self.titles),
+            "has_title": any(title in " ".join(t.split()) for t in self.titles),
+            "canonical": [link_shape(u) for u in self.urls[:3]],
+            "anchors": len(self.anchors),
+            "native_anchors": sum(self.native_link(u, identifier) for u in self.anchors),
+            "anchor_shapes": [link_shape(u) for u in self.anchors[:3]],
+            "script_count": self.scripts,
+            "refresh": self.redirect,
+        }), file=sys.stderr)
 
 
 def confirm_programme_page(identifier, title):
@@ -4954,6 +5047,7 @@ def confirm_programme_page(identifier, title):
     page.feed(body.decode(headers.get_content_charset() or "utf-8", "strict"))
     page.close()
     if not page.matches(identifier, title):
+        page.report(identifier, title)
         raise ProgrammeReviewDeferred(
             "Programme share title or canonical identity changed"
         )
