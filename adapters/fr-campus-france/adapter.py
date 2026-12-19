@@ -3206,26 +3206,61 @@ def read_configuration(script):
         )
 
 
-def has_programme_link(value):
-    """Block catalogue fallback when a structured destination needs review."""
+_ROUTE_FIELD = re.compile(
+    r"url|href|link|lien|permalink|canonical|slug|route|path|uri$", re.I
+)
+_TEXT_FIELDS = {"synthese", "description", "summary", "resume"}
+_FIELD_NAMES = _TEXT_FIELDS | {
+    "url", "link", "lien", "href", "permalink", "slug", "route", "canonical",
+    "siteweb", "website", "websiteurl", "programurl", "programmeurl",
+    "granturl", "bourseurl", "detailurl", "applicationurl", "moreinfo",
+    "imageurl", "logourl", "urlimage", "urllogo", "photo", "logo", "image",
+    "contact", "title", "source", "document", "documents", "path", "file",
+}
+
+
+def destination_signals(value, field=""):
+    """Distinguish publisher route fields from incidental prose references."""
+    role = field if field in _FIELD_NAMES else "other"
+    dedicated = _ROUTE_FIELD.search(field)
+    if isinstance(value, (dict, list)) and dedicated:
+        yield role, "structured-route", True
     if isinstance(value, dict):
         for key, child in value.items():
-            if not child:
-                continue
-            if re.search(
-                r"url|href|link|lien|permalink|canonical|slug|route|path|uri$",
-                key, re.I,
-            ) or has_programme_link(child):
-                return True
-    elif isinstance(value, list):
-        return any(has_programme_link(child) for child in value)
-    elif isinstance(value, str):
-        text = unescape(value).strip()
-        return bool(re.search(
-            r"^(?:https?://|//|/[^/])|campusbourses\.campusfrance\.org/"
-            r"|<a\s+[^>]*href\s*=", text, re.I,
-        ))
-    return False
+            if child:
+                yield from destination_signals(child, key.casefold())
+        return
+    if isinstance(value, list):
+        for child in value:
+            yield from destination_signals(child, field)
+        return
+    if not isinstance(value, str):
+        if dedicated:
+            yield role, "non-text-route", True
+        return
+    text = unescape(value).strip()
+    if re.search(r"campusbourses\.campusfrance\.org(?:/|\b)", text, re.I):
+        yield role, "catalogue-host", True
+    elif re.match(r"^(?:https?://|//|/[^/])", text, re.I):
+        yield role, "standalone-url", True
+    elif dedicated:
+        yield role, "route-field", True
+    elif re.search(r"<a\s+[^>]*href\s*=", text, re.I):
+        # Descriptions may cite external resources in running prose. Never
+        # follow or publish these, and reject relative programme links.
+        links = re.findall(
+            r"""<a\s+[^>]*?href\s*=\s*["']?([^"'\s>]+)""", text, re.I
+        )
+        prose = re.sub(r"<a\b[^>]*>.*?</a\s*>", "", text, flags=re.I | re.S)
+        prose = re.sub(r"<[^>]*>", "", prose).strip()
+        incidental = (
+            field in _TEXT_FIELDS
+            and bool(prose)
+            and bool(links)
+            and len(links) == len(re.findall(r"<a\s+[^>]*href\s*=", text, re.I))
+            and all(re.match(r"^(?:https?://|mailto:)", link, re.I) for link in links)
+        )
+        yield role, "prose-reference" if incidental else "anchor", not incidental
 
 
 def read_frontier(*, catalogue=False):
@@ -3248,6 +3283,7 @@ def read_frontier(*, catalogue=False):
     ):
         raise AdapterError("Incomplete or empty full catalogue", "parse")
     records = {}
+    signals = {}
     for row in result["programs"]:
         if (
             not isinstance(row, dict)
@@ -3263,14 +3299,22 @@ def read_frontier(*, catalogue=False):
         types = row["typeListId"].split(",")
         if len(types) != len(set(types)):
             raise AdapterError("Duplicate native support type", "parse")
-        if catalogue and has_programme_link(row):
-            raise CatalogueReviewDeferred(
-                "Published programme destination requires review"
-            )
+        if catalogue:
+            for signal in set(destination_signals(row)):
+                signals[signal] = signals.get(signal, 0) + 1
         records[row["bourseId"]] = (
             clean(row.get("title")),
             tuple(sorted(types)),
         )
+    if signals:
+        print("Catalogue field roles:", json.dumps([
+            [field, shape, stop, count]
+            for (field, shape, stop), count in sorted(signals.items())
+        ]), file=sys.stderr)
+        if any(stop for _, _, stop in signals):
+            raise CatalogueReviewDeferred(
+                "Published programme destination requires review"
+            )
     return records
 
 

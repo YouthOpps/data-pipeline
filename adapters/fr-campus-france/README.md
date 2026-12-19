@@ -298,6 +298,15 @@ The legal-page fingerprint, service, exact route and ownership checks still
 apply. A catalogue-location deferral requires the healthy receipt for the
 exact inventory request and cannot clear any refusal or pending request.
 
+[Run 50512268069](https://github.com/YouthOpps/data-pipeline/actions/runs/50512268069)
+reported a possible link in the inventory. Each subsequent scan separates
+structured route fields, standalone URLs, catalogue-host references and
+embedded HTML anchors. Only external references within descriptive prose
+are treated as incidental. They are never followed, copied or used as
+programme links. Relative links, bare anchors and possible direct destinations
+stop publication. Diagnostics report counts by known field role and shape
+without disclosing arbitrary keys, query values, destinations or source prose.
+
 ## Run and publication
 
 ```sh
