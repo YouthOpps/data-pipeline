@@ -23,6 +23,13 @@ publication replaces expired data with an empty list and keeps only the
 verified cohort ID and cutoff as closure evidence in metadata. Later closed
 refreshes still require the official statement. A new complete cohort resumes
 the ordinary validation path. The nonpublishing live test requires one record.
+
+[Run 50500891837](https://github.com/YouthOpps/data-pipeline/actions/runs/50500891837)
+detected competing application evidence. A dated application period can
+coexist with an explicit closure only when its validated Zürich cutoff
+matches the expired published deadline exactly. Additional unlabelled
+windows, different periods and new application signals still fail. The
+Action reports only conflict flags and counts.
 The closing zone accepts CET or CEST and their full English names.
 [Hosted check 50499044111](https://github.com/YouthOpps/data-pipeline/actions/runs/50499044111)
 exposed the previous rejection of CET. The offset must still match Zürich
