@@ -2181,21 +2181,48 @@ def workflow_api(path):
     token = os.environ.get("GITHUB_TOKEN")
     if not token:
         raise AdapterError("Workflow state credentials missing", "access")
-    try:
-        status, _, body = request_bytes(
-            "https://api.github.com/repos/YouthOpps/data-pipeline" + path,
-            headers={
-                "Authorization": "Bearer " + token,
-                "Accept": "application/vnd.github+json",
-            },
-        )
-        if status != 200:
-            raise ValueError("Workflow API unavailable")
-        return json.loads(body)
-    except Exception:
+    for attempt in range(2):
+        try:
+            status, headers, body = request_bytes(
+                "https://api.github.com/repos/YouthOpps/data-pipeline" + path,
+                headers={
+                    "Authorization": "Bearer " + token,
+                    "Accept": "application/vnd.github+json",
+                },
+            )
+        except (ConnectionResetError, TimeoutError):
+            if attempt:
+                raise AdapterError(
+                    "GitHub workflow metadata connection interrupted", "access"
+                ) from None
+            continue
+        except Exception:
+            raise AdapterError(
+                "GitHub workflow metadata request failed", "access"
+            ) from None
+        if status == 200:
+            try:
+                return json.loads(body)
+            except (ValueError, RecursionError):
+                raise AdapterError(
+                    "GitHub workflow metadata is not valid JSON", "access"
+                ) from None
+        exhausted = headers.get("X-RateLimit-Remaining") == "0"
+        delay = None
+        if exhausted and status in (403, 429):
+            reset = headers.get("X-RateLimit-Reset", "")
+            if re.fullmatch(r"[0-9]{1,11}", reset):
+                delay = max(1, int(reset) - time.time() + 2)
+        elif status in (500, 502, 503, 504):
+            delay = 2
+        if (not attempt and delay is not None and delay <= 90
+                and not headers.get("Retry-After")):
+            time.sleep(delay)
+            continue
+        detail = " (API quota exhausted)" if exhausted else ""
         raise AdapterError(
-            "Workflow pacing state unavailable", "access"
-        ) from None
+            f"GitHub workflow metadata HTTP {status}{detail}", "access", status
+        )
 
 
 def current_run_identity():
@@ -2249,6 +2276,40 @@ def completed_attempt(run, expected=None, expected_head=None):
         raise AdapterError(
             "Untrusted completed workflow attempt", "access"
         ) from None
+
+
+_INTERRUPTION = (50501658747, 1, "4eebe423db6b4cf51b6d00919eb150666799d261")
+_PREDECESSOR = (50500553365, 1, "f9eab53fa9397c9f2a2cdb0dc3f12adbc3e4dcec")
+
+
+def verify_interruption(ordered):
+    """Bind the exact reviewed pre-collection failure to the original owner."""
+    if (len(ordered) < 2 or ordered[-1][2:] != _INTERRUPTION
+            or ordered[-2][2:] != _PREDECESSOR):
+        raise AdapterError("Unexpected preflight predecessor", "access")
+    for owner, job_id, start, end in (
+        (_INTERRUPTION, 155826151458, "2026-12-19T14:56:00Z", "2026-12-19T14:56:19Z"),
+        (_PREDECESSOR, 155822727828, "2026-12-19T14:44:30Z", "2026-12-19T14:52:37Z"),
+    ):
+        run, attempt, head = owner
+        result = workflow_api(
+            f"/actions/runs/{run}/attempts/{attempt}/jobs?per_page=2"
+        )
+        jobs = result.get("jobs")
+        expected = {
+            "id": job_id, "run_id": run, "run_attempt": attempt,
+            "head_sha": head, "name": "collect", "status": "completed",
+            "conclusion": "failure", "started_at": start, "completed_at": end,
+        }
+        if (result.get("total_count") != 1 or not isinstance(jobs, list)
+                or len(jobs) != 1
+                or any(jobs[0].get(k) != v for k, v in expected.items())):
+            raise AdapterError("Reviewed preflight job changed", "access")
+    inventory = workflow_api(
+        f"/actions/runs/{_INTERRUPTION[0]}/artifacts?per_page=1"
+    )
+    if inventory.get("total_count") != 0 or inventory.get("artifacts") != []:
+        raise AdapterError("Interrupted run artifact inventory changed", "access")
 
 
 def latest_publisher_attempt():
@@ -2347,6 +2408,11 @@ def latest_publisher_attempt():
                 raise AdapterError(
                     "Ambiguous latest attempt chronology", "access"
                 )
+            if ordered and ordered[-1][2:] == _INTERRUPTION:
+                verify_interruption(ordered)
+                return ordered[-2]
+            if ordered and ordered[-1][2:] == _PREDECESSOR:
+                raise AdapterError("Missing reviewed preflight attempt", "access")
             return ordered[-1] if ordered else None
         if len(seen) > total or len(runs) != 100:
             raise AdapterError("Incomplete workflow history", "access")
@@ -2576,9 +2642,18 @@ def restore_publisher_state():
             raise AdapterError(
                 "Latest publisher state missing or invalid", "access"
             )
+        if latest[2:] == _PREDECESSOR and (
+            exact[0]["id"] != 17315345705
+            or exact[0].get("digest") != (
+                "sha256:d25e91eaa35ecdfd2ea8eb85f902972b4394545911590a16074da509dcd5065b"
+            )
+        ):
+            raise AdapterError("Reviewed predecessor archive changed", "access")
         incoming = merge_reviewed_maintenance_state(
             download_publisher_artifact(latest, exact[0])
         )
+        if latest[2:] == _PREDECESSOR:
+            incoming["until"] = max(incoming["until"], time.time() + 60)
     path = publisher_state_path()
     with journal_acquire(path, initializing=not os.path.lexists(path)) as state:
         raw = state.read()
