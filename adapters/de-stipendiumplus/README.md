@@ -223,7 +223,7 @@ do not acquire an artificial inventory delay.
 100 pending runs are retained (`queue: max`); active runs are not cancelled
 (`cancel-in-progress: false`). Unrelated publisher families may collect and
 publish in parallel. Existing source-only atomic publication rebases on
-unrelated repository updates, uses up to three publication attempts, and never
+unrelated repository updates, uses up to six publication attempts, and never
 force-overwrites newer data.
 
 ## Publication error diagnostics
@@ -231,10 +231,15 @@ force-overwrites newer data.
 Failed GitHub publication reports retain the HTTP method, a recognized API
 route without its query, status and bounded attempt count. If checking the
 remote outcome also fails, both failure contexts are retained. Diagnostics do
-not include credentials, headers, response bodies or signed URLs. The existing
-three-attempt limit, current-head and source-pair conflict checks, atomic writes
-and successful collection/publication behavior are unchanged. This diagnostic
-maintenance does not establish the underlying cause of older generic failures.
+not include credentials, headers, response bodies or signed URLs.
+
+[Run 50503792271](https://github.com/YouthOpps/data-pipeline/actions/runs/50503792271)
+finished collection but encountered HTTP 422 updating the shared branch.
+The adapter checks a fresh main revision and both source files before the
+first write. Only an explicit non-fast-forward rejection can trigger another
+attempt, after bounded jitter and a new head with both source files unchanged.
+An already published identical pair is accepted. Other changes stop the
+write. All attempts share the same 180-second publication phase.
 
 ## Source display name
 
