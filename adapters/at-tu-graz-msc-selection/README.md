@@ -34,3 +34,24 @@ found two year headings and one registration period. Only the heading directly
 governing the one dated registration item supplies the intake year. Older headings
 without registration instructions can coexist. An incomplete newer cycle,
 competing registrations, malformed years and unrelated sections stop publication.
+
+## Publisher state custody after interruption (#365)
+
+Authenticate the source workflow and restore the newest verified state before
+reading the published records. If opening the snapshot fails or the source is
+already held, upload the exact restored restrictions as this attempt's state.
+An absent or invalid predecessor produces a structured preflight diagnostic
+only. A log is never a pacing archive or authorization to contact a publisher.
+
+Collection consumes that fallback before entering its journal. The original
+live ownership check still runs immediately before the first physical request.
+After collection, only the terminal journal with its original acknowledgements,
+claim and identity checks can be exported. Finalization checks the immutable
+producer identity and adapter digest pinned at authenticated startup without
+depending on an additional GitHub API call. A quota failure at that stage can
+no longer discard an otherwise valid journal.
+
+[Previous failed attempt](https://github.com/YouthOpps/data-pipeline/actions/runs/50501602208)
+has no verified terminal artifact. This maintenance does not infer a response
+or release the prior unresolved publisher request. A new dataset, an older
+successful archive or the passage of time cannot prove the missing outcome.

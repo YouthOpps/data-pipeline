@@ -13,3 +13,24 @@ The collection reads the entire single admissions page at each refresh. The publ
 The production workflow has one daily run at 07:21 UTC. After validation it atomically replaces this source’s `data.json` and `metadata.json`. Validated expired records leave the source snapshot on success. A fetch or validation error preserves the last-good data and success time. The workflow starts publication after an authorized main merge. Run the sole nonpublishing collection test through the reviewed isolated GitHub Actions workflow with `python -B adapters/fr-universite-de-strasbourg-m1-admissions/test_adapter.py`. [Integration issue](https://github.com/YouthOpps/data-pipeline/issues/443)
 
 Failed command logs include the innermost adapter function and line for the checked-out source revision. When an adapter error carries an HTTP status, the log also includes its numeric status. The diagnostic omits exception messages, response bodies, URLs and request headers.
+
+## Publisher state custody after interruption (#365)
+
+Authenticate the source workflow and restore the newest verified state before
+reading the published records. If opening the snapshot fails or the source is
+already held, upload the exact restored restrictions as this attempt's state.
+An absent or invalid predecessor produces a structured preflight diagnostic
+only. A log is never a pacing archive or authorization to contact a publisher.
+
+Collection consumes that fallback before entering its journal. The original
+live ownership check still runs immediately before the first physical request.
+After collection, only the terminal journal with its original acknowledgements,
+claim and identity checks can be exported. Finalization checks the immutable
+producer identity and adapter digest pinned at authenticated startup without
+depending on an additional GitHub API call. A quota failure at that stage can
+no longer discard an otherwise valid journal.
+
+[Previous failed attempt](https://github.com/YouthOpps/data-pipeline/actions/runs/50492719909)
+has no verified terminal artifact. This maintenance does not infer a response
+or release the prior unresolved publisher request. A new dataset, an older
+successful archive or the passage of time cannot prove the missing outcome.

@@ -2047,10 +2047,107 @@ def publish_files(snapshot, files):
                     "publish",
                 )
 
+# An authenticated floor may survive a snapshot read failure. Once collection
+# begins, only the terminal journal is eligible for upload.
+_PENDING_FLOOR = None
+_EXPORT_BINDING = None
+
+
+def export_identity(current):
+    """Compare local immutable execution identity with authenticated preflight."""
+    workflow, run = current['workflow_id'], current['id']
+    attempt, head = current['run_attempt'], current['head_sha']
+    expected = {
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_REPOSITORY": "YouthOpps/data-pipeline",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_WORKFLOW_REF": "YouthOpps/data-pipeline/" + _WORKFLOW_PATH + "@refs/heads/main",
+        "GITHUB_WORKFLOW_SHA": head,
+        "GITHUB_SHA": head,
+        "GITHUB_RUN_ID": str(run),
+        "GITHUB_RUN_ATTEMPT": str(attempt),
+        "GITHUB_JOB": "collect",
+    }
+    if any(os.environ.get(key) != value for key, value in expected.items()):
+        raise AdapterError("Original producer identity changed")
+    return workflow, run, attempt, head, source_sha()
+
+
+def restore_for_publication():
+    """Authenticate once before reading prior records, retaining all holds."""
+    global _EXPORT_BINDING, _PENDING_FLOOR
+    if (_EXPORT_BINDING is not None or _PENDING_FLOOR is not None or GATE_FAILED
+            or _HOSTED_EXPORT is not None or AUDIT["requests"] or AUDIT["persistence"]):
+        raise AdapterError("Publisher preflight cannot reenter")
+    stage = "producer"
+    try:
+        current = authenticated_hosted_run()
+        identity = export_identity(current)
+        stage = "history"
+        owner = exact_predecessor(current)
+        stage = "predecessor"
+        state = restore_hosted_state(owner)
+        if export_identity(current) != identity:
+            raise AdapterError("Producer changed while restoring predecessor")
+        encoded = canonical(validate(state))
+    except Exception as error:
+        # Diagnostic only. It never substitutes for the missing producer state.
+        print(json.dumps({
+            "event": "publisher_preflight_interruption",
+            "source": SOURCE_ID,
+            "stage": stage,
+            "error_type": type(error).__name__,
+            "run": os.environ.get("GITHUB_RUN_ID"),
+            "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+            "head": os.environ.get("GITHUB_SHA"),
+            "adapter_sha256": source_sha(),
+            "transport_entered": False,
+        }, sort_keys=True), file=sys.stderr, flush=True)
+        raise
+    _EXPORT_BINDING = identity
+    _PENDING_FLOOR = (current, owner, encoded)
+    if any(state[key] for key in ("blocked", "in_flight", "physical_pending")):
+        raise AdapterError("Newest publisher state has unresolved access restrictions")
+
+
+def take_publisher_floor():
+    """Consume the exact predecessor once, before the first durable reservation."""
+    global _PENDING_FLOOR
+    if _PENDING_FLOOR is None:
+        restore_for_publication()
+    current, owner, encoded = _PENDING_FLOOR
+    _PENDING_FLOOR = None
+    if export_identity(current) != _EXPORT_BINDING:
+        raise AdapterError("Producer binding changed before collection")
+    return current, owner, validate(json.loads(encoded))
+
+
+def finish_publication():
+    """Retain a restored floor only when collection was never entered."""
+    global _PENDING_FLOOR
+    if _PENDING_FLOOR is None:
+        export_pacing()
+        return
+    current, owner, encoded = _PENDING_FLOOR
+    _PENDING_FLOOR = None
+    if owner is None:
+        return
+    if (GATE_FAILED or _HOSTED_EXPORT is not None or AUDIT["requests"] or AUDIT["persistence"]
+            or export_identity(current) != _EXPORT_BINDING):
+        raise AdapterError("Cannot export the preflight floor after publisher activity")
+    state = validate(json.loads(encoded))
+    if canonical(state) != encoded:
+        raise AdapterError("Restored floor changed before export")
+    write_owned_state(current, state)
+    print(json.dumps({
+        "event": "publisher_preflight_retained",
+        "source": SOURCE_ID, "state_sha256": digest(encoded),
+        "transport_entered": False,
+    }, sort_keys=True), file=sys.stderr, flush=True)
+
+
 def hosted_authority():
-    current = authenticated_hosted_run()
-    owner = exact_predecessor(current)
-    retained = restore_hosted_state(owner)
+    current, owner, retained = take_publisher_floor()
     if retained['blocked'] or retained['in_flight'] or retained['physical_pending']:
         raise AdapterError('Newest owned publisher state is unresolved')
     stamp = now()
@@ -2231,8 +2328,10 @@ def retained_result():
         return
     authority, expected, retained, claim = _HOSTED_EXPORT
     current = authority['current']
-    if (qa_workflow_binding(admission=False) if authority['kind'] == 'qa'
-            else authenticated_hosted_run()) != current:
+    if authority['kind'] == 'qa':
+        if qa_workflow_binding(admission=False) != current:
+            raise AdapterError('Export ownership changed')
+    elif authority['kind'] != 'hosted' or export_identity(current) != _EXPORT_BINDING:
         raise AdapterError('Export ownership changed')
     with Journal(expected) as journal:
         if journal.ack != canonical(retained):
@@ -2256,7 +2355,11 @@ def export_pacing(owned=None):
         return
     if owned is not None and owned != result:
         raise AdapterError('Terminal ownership changed before export')
-    current, retained = result
+    write_owned_state(*result)
+
+
+def write_owned_state(current, retained):
+    """Write a verified state using the original workflow envelope."""
     root = Path(os.environ['RUNNER_TEMP'])
     target = Path(os.environ['STRASBOURG_PACING_ARTIFACT_PATH'])
     if root.resolve() != root or target != root / 'pacing-state.json':
@@ -2318,9 +2421,10 @@ def main():
     if not approved_decision(_HOSTED_DECISION) or _HOSTED_LINEAGE is None or _HOSTED_SEED is None:
         raise AdapterError('Production activation is OFF')
     try:
+        restore_for_publication()
         publish()
     finally:
-        export_pacing()
+        finish_publication()
 
 
 def failure_location(error):
