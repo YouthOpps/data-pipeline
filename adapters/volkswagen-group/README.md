@@ -493,3 +493,23 @@ pending barriers, MAX restrictions, publication failure behavior and all
 publisher access limits remain unchanged. A missing receipt is not a fresh
 allowance. This prevention change cannot reconstruct the December 2 state and
 must not be described as a successful source recovery.
+
+## Publisher state continuity (#365)
+
+[Run 46974800999](https://github.com/YouthOpps/data-pipeline/actions/runs/46974800999)
+reached the publisher and left no admissible terminal state. This change
+cannot reconstruct that history. Deleting catalogue rows cannot replace a
+publisher journal. Missing, unresolved and mismatched owners still stop access.
+
+Authenticated run inventories supply the current attempt metadata. Exact job
+completion times determine order and the full run projection is read again to
+detect concurrent changes. Older reruns retain their own attempt checks.
+The export step verifies the current runner and executing file against the
+already authenticated owner without depending on live GitHub metadata.
+If the artifact upload fails, one further upload uses the same file and
+attempt name without overwrite. Failed runs remain visible.
+
+A failed publishing preparation with zero recorded starts emits a bounded
+review receipt in the job log. It identifies the source, run, attempt, head,
+adapter digest and source frames without raw exception text. The receipt is
+never accepted as pacing state or permission to skip an earlier attempt.

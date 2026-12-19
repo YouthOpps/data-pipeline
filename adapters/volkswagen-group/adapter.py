@@ -1074,11 +1074,9 @@ def restore_family_artifact():
     context = protocol_history()
     latest, artifact = context["latest"], context["artifact"]
     context["source_sha256"] = protocol_source_hash(latest["head"])
-    if (
-        context["hosted"]
-        and protocol_source_hash(context["current"][2])
-        != hashlib.sha256(open(__file__, "rb").read()).hexdigest()
-    ):
+    if context["hosted"]:
+        context["producer_digest"] = protocol_source_hash(context["current"][2])
+    if context["hosted"] and context["producer_digest"] != executing_digest():
         raise AdapterError(
             "Hosted executing adapter/source head mismatch", "access"
         )
@@ -1914,6 +1912,56 @@ def serialize(value):
     return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
 
 
+def hosted_owner():
+    """Bind the runner identity without making another GitHub request."""
+    run_id, attempt = current_run_identity()
+    head = os.environ.get("GITHUB_SHA", "")
+    expected = (
+        "YouthOpps/data-pipeline/.github/workflows/"
+        f"fetch-{SOURCE_ID}.yml@refs/heads/main"
+    )
+    if (
+        os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("GITHUB_JOB") != "collect"
+        or os.environ.get("GITHUB_WORKFLOW_REF") != expected
+        or os.environ.get("GITHUB_WORKFLOW_SHA") != head
+        or not re.fullmatch(r"[0-9a-f]{40}", head)
+        or run_id >= 2**63 or attempt >= 2**31
+    ):
+        raise AdapterError("Unexpected hosted owner", "access")
+    return run_id, attempt, head
+
+
+def executing_digest():
+    with open(__file__, "rb") as stream:
+        return hashlib.sha256(stream.read()).hexdigest()
+
+
+def report_preflight_failure(error):
+    """Keep exact startup evidence in job logs without exposing exception data."""
+    if _REQUEST_STARTS != 0 or os.environ.get("GITHUB_ACTIONS") != "true":
+        return
+    run_id, attempt, head = hosted_owner()
+    frames = []
+    trace = error.__traceback__
+    while trace is not None:
+        code = trace.tb_frame.f_code
+        if os.path.realpath(code.co_filename) == os.path.realpath(__file__):
+            frames.append([code.co_name, trace.tb_lineno])
+        trace = trace.tb_next
+    receipt = {
+        "purpose": "preparation-failure-review-only",
+        "source": SOURCE_ID,
+        "run_id": run_id,
+        "run_attempt": attempt,
+        "head_sha": head,
+        "adapter_sha256": executing_digest(),
+        "publisher_starts": 0,
+        "source_frames": frames[-8:],
+    }
+    print("Preflight review:", json.dumps(receipt), file=sys.stderr, flush=True)
+
+
 def run_body(publishing):
     attempt = utc_now()
     snapshot = None
@@ -1921,7 +1969,13 @@ def run_body(publishing):
     failure = None
     try:
         with phase("prepublication", COLLECTION_TIMEOUT):
-            prepare_collection()
+            try:
+                prepare_collection()
+            except (Exception, PhaseExpired) as error:
+                if publishing:
+                    with contextlib.suppress(Exception):
+                        report_preflight_failure(error)
+                raise
             if publishing:
                 candidate = read_snapshot()
                 if candidate["files"]["data.json"] is not None:
@@ -6169,31 +6223,7 @@ def protocol_jobs(identity, attempt, head, current=False):
 def protocol_history():
     """Authenticate current run and every full terminal attempt chronology."""
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
-    current = None
-    if hosted:
-        if (
-            os.environ.get("GITHUB_REPOSITORY") != "YouthOpps/data-pipeline"
-            or os.environ.get("GITHUB_REF") != "refs/heads/main"
-            or os.environ.get("GITHUB_JOB") != "collect"
-            or os.environ.get("GITHUB_WORKFLOW_REF")
-            != (
-                "YouthOpps/data-pipeline/.github/workflows/"
-                "fetch-volkswagen-group.yml@refs/heads/main"
-            )
-        ):
-            raise AdapterError("Unexpected hosted execution context", "access")
-        values = [
-            os.environ.get(k, "")
-            for k in ["GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT"]
-        ]
-        head = os.environ.get("GITHUB_SHA", "")
-        if (
-            any(not re.fullmatch(r"[1-9][0-9]{0,18}", v) for v in values)
-            or not re.fullmatch(r"[0-9a-f]{40}", head)
-            or os.environ.get("GITHUB_WORKFLOW_SHA") != head
-        ):
-            raise AdapterError("Incomplete hosted source identity", "access")
-        current = int(values[0]), int(values[1]), head
+    current = hosted_owner() if hosted else None
     definition = protocol_workflow_definition()
     rows, total = [], None
     for page in range(1, 101):
@@ -6247,7 +6277,9 @@ def protocol_history():
         for attempt in range(1, latest_attempt + 1):
             if own and attempt == latest_attempt:
                 continue
-            detail = workflow_api(
+            # The inventory contains the latest attempt. Older reruns still
+            # require their individual attempt endpoint and job chronology.
+            detail = row if attempt == latest_attempt else workflow_api(
                 f"/actions/runs/{identity}/attempts/{attempt}"
             )
             protocol_run(detail, (identity, attempt, head))
@@ -6268,13 +6300,7 @@ def protocol_history():
             record["artifacts"] = inventory["artifacts"]
             record["artifacts_sha256"] = protocol_digest(inventory)
             completed.append(record)
-        after = workflow_api(f"/actions/runs/{identity}")
-        if protocol_run(after) != (identity, latest_attempt, head) or after.get(
-            "status"
-        ) != row.get("status"):
-            raise AdapterError(
-                "Publisher attempt changed during history", "access"
-            )
+        # The complete second inventory below detects changed run identities.
     if hosted and not found_current:
         raise AdapterError(
             "Current hosted attempt absent from history", "access"
@@ -7047,14 +7073,21 @@ def protocol_export_envelope(state, run_id, attempt):
         raise AdapterError(
             "Unsettled publisher state cannot be uploaded", "access"
         )
-    context = protocol_history()
-    if not context["hosted"] or context["current"][:2] != (run_id, attempt):
+    # Reuse admitted ownership so a terminal API outage cannot lose settled state.
+    context = _PROTOCOL_CONTEXT
+    if (
+        not isinstance(context, dict)
+        or not context.get("hosted")
+        or context.get("current") != hosted_owner()
+        or context["current"][:2] != (run_id, attempt)
+        or context.get("workflow_id") != _PROTOCOL_WORKFLOW_ID
+    ):
         raise AdapterError(
             "Export requires genuine current hosted owner", "access"
         )
     head = context["current"][2]
-    source_hash = hashlib.sha256(open(__file__, "rb").read()).hexdigest()
-    if source_hash != protocol_source_hash(head):
+    source_hash = executing_digest()
+    if source_hash != context.get("producer_digest"):
         raise AdapterError("Export executing source/head mismatch", "access")
     envelope = {
         "schema": 2,
