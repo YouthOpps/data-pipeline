@@ -4,6 +4,16 @@ Collects the official Agency for Mobility and EU Programmes portal's bounded pub
 
 ## Reviewed inventory
 
+[Run 50504815815](https://github.com/YouthOpps/data-pipeline/actions/runs/50504815815)
+identified a changed bilateral article. Check the portal, three policy pages
+and homepage before reviewing other inputs. Each changed non-policy HTML
+article must pass the existing access notice, footer and complete document
+checks before collecting structural indicators. Only these fingerprint
+mismatches can be grouped. Any mismatch fails the whole refresh and disables
+additional meeting-link retrieval for that run. Transport failures, refusals,
+policy changes, missing structure and unreviewed content still stop immediately.
+No observed fingerprint authorizes a change to the published records.
+
 [Run 50385330763](https://github.com/YouthOpps/data-pipeline/actions/runs/50385330763)
 flagged the portal identity page. The full reviewed text and literal links
 are still required. A second comparison handles composed Unicode, discretionary
