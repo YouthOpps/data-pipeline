@@ -1477,7 +1477,7 @@ def workflow_history(binding):
                 raise Stop("A parallel source attempt is not terminal")
             if attempt:
                 endpoint = f"/actions/runs/{run_id}/attempts/{attempt}"
-                exact = workflow_api(endpoint)
+                exact = row if attempt == row["run_attempt"] else workflow_api(endpoint)
                 check_run(exact, workflow_id, run_id, attempt, head)
                 if exact["status"] != "completed":
                     raise Stop("Prior exact source attempt is not terminal")
@@ -1738,10 +1738,106 @@ def create_empty(directory, name):
         checked_close([(fd, identity_before)], primary)
 
 
+# An authenticated floor may survive a snapshot read failure. Once collection
+# begins, only the terminal journal is eligible for upload.
+_PENDING_FLOOR = None
+_EXPORT_BINDING = None
+
+
+def export_identity(current):
+    """Compare local immutable execution identity with authenticated preflight."""
+    workflow, run, attempt, head = current
+    expected = {
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_REPOSITORY": "YouthOpps/data-pipeline",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_WORKFLOW_REF": "YouthOpps/data-pipeline/" + WORKFLOW_PATH + "@refs/heads/main",
+        "GITHUB_WORKFLOW_SHA": head,
+        "GITHUB_SHA": head,
+        "GITHUB_RUN_ID": str(run),
+        "GITHUB_RUN_ATTEMPT": str(attempt),
+        "GITHUB_JOB": "collect",
+    }
+    if any(os.environ.get(key) != value for key, value in expected.items()):
+        raise Stop("Original producer identity changed")
+    return workflow, run, attempt, head, own_source_hash()
+
+
+def restore_for_publication():
+    """Authenticate once before reading prior records, retaining all holds."""
+    global _EXPORT_BINDING, _PENDING_FLOOR
+    if (_EXPORT_BINDING is not None or _PENDING_FLOOR is not None or GATE_FAILED
+            or HOSTED_EXPORT is not None or AUDIT["requests"] or AUDIT["persistence"]):
+        raise Stop("Publisher preflight cannot reenter")
+    stage = "producer"
+    try:
+        current = workflow_binding()
+        identity = export_identity(current)
+        stage = "history"
+        owner = workflow_history(current)
+        stage = "predecessor"
+        state = hosted_floor(current, owner)
+        if export_identity(current) != identity:
+            raise Stop("Producer changed while restoring predecessor")
+        encoded = canonical(validate(state))
+    except Exception as error:
+        # Diagnostic only. It never substitutes for the missing producer state.
+        print(json.dumps({
+            "event": "publisher_preflight_interruption",
+            "source": SOURCE_ID,
+            "stage": stage,
+            "error_type": type(error).__name__,
+            "run": os.environ.get("GITHUB_RUN_ID"),
+            "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+            "head": os.environ.get("GITHUB_SHA"),
+            "adapter_sha256": own_source_hash(),
+            "transport_entered": False,
+        }, sort_keys=True), file=sys.stderr, flush=True)
+        raise
+    _EXPORT_BINDING = identity
+    _PENDING_FLOOR = (current, owner, encoded)
+    if any(state[key] for key in ("blocked", "in_flight", "physical_pending")):
+        raise Stop("Newest publisher state has unresolved access restrictions")
+
+
+def take_publisher_floor():
+    """Consume the exact predecessor once, before the first durable reservation."""
+    global _PENDING_FLOOR
+    if _PENDING_FLOOR is None:
+        restore_for_publication()
+    current, owner, encoded = _PENDING_FLOOR
+    _PENDING_FLOOR = None
+    if export_identity(current) != _EXPORT_BINDING:
+        raise Stop("Producer binding changed before collection")
+    return current, owner, validate(json.loads(encoded))
+
+
+def finish_publication():
+    """Retain a restored floor only when collection was never entered."""
+    global _PENDING_FLOOR
+    if _PENDING_FLOOR is None:
+        export_state()
+        return
+    current, owner, encoded = _PENDING_FLOOR
+    _PENDING_FLOOR = None
+    if owner is None:
+        return
+    if (GATE_FAILED or HOSTED_EXPORT is not None or AUDIT["requests"] or AUDIT["persistence"]
+            or export_identity(current) != _EXPORT_BINDING):
+        raise Stop("Cannot export the preflight floor after publisher activity")
+    state = validate(json.loads(encoded))
+    if canonical(state) != encoded:
+        raise Stop("Restored floor changed before export")
+    write_owned_state(current, state)
+    print(json.dumps({
+        "event": "publisher_preflight_retained",
+        "source": SOURCE_ID, "state_sha256": digest(encoded),
+        "transport_entered": False,
+    }, sort_keys=True), file=sys.stderr, flush=True)
+
+
 def hosted_authority():
-    binding = workflow_binding()
-    owner = workflow_history(binding)
-    state = copy.deepcopy(hosted_floor(binding, owner))
+    binding, owner, state = take_publisher_floor()
     if state["blocked"] or state["in_flight"] or state["physical_pending"]:
         raise Stop("Newest state has unresolved access restrictions")
     now_value = now()
@@ -1959,7 +2055,7 @@ def export_state():
     if HOSTED_EXPORT is None:
         return
     binding, state, expected, claim = HOSTED_EXPORT
-    if workflow_binding() != binding:
+    if export_identity(binding) != _EXPORT_BINDING:
         raise Stop("Production ownership changed before artifact export")
     encoded_state = canonical(state)
     with Journal(expected, lambda: None) as journal:
@@ -1977,7 +2073,7 @@ def export_state():
     write_owned_state(binding, state)
 
 
-def write_owned_state(binding, state, *, restrictive_owner=None):
+def write_owned_state(binding, state):
     """Write the verified budget in the current attempt's owned envelope."""
     _, run_id, attempt, head = binding
     runner = Path(os.environ["RUNNER_TEMP"])
@@ -1998,11 +2094,6 @@ def write_owned_state(binding, state, *, restrictive_owner=None):
         if identity(runner.lstat()) != parent_id:
             raise Stop("Original artifact parent differs")
         raw, state_id = create_once(parent, target.name, payload)
-        if restrictive_owner is not None:
-            # No source request or publication was made. Only the latest verified
-            # predecessor may pass on its still-restrictive state to this job.
-            if workflow_binding() != binding or workflow_history(binding) != restrictive_owner:
-                raise Stop("Production ownership changed before restrictive state export")
         descriptor = os.open(target.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         descriptor_identity = identity(os.fstat(descriptor))
         try:
@@ -2033,17 +2124,6 @@ def write_owned_state(binding, state, *, restrictive_owner=None):
         os.close(fd)
 
 
-def require_settled_production():
-    """Authenticate the producer and its pacing floor before opening the data-source repository."""
-    binding = workflow_binding()
-    owner = workflow_history(binding)
-    state = hosted_floor(binding, owner)
-    if any(state[key] for key in ("blocked", "in_flight", "physical_pending")):
-        if owner is not None and not GATE_FAILED and not AUDIT["requests"] and not AUDIT["persistence"]:
-            write_owned_state(binding, state, restrictive_owner=owner)
-        raise Stop("Newest publisher state has unresolved access restrictions")
-
-
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--publish", action="store_true", help="Publish this source on its owning Action")
@@ -2053,11 +2133,11 @@ def main():
     if not args.publish:
         print(json.dumps(collect(), ensure_ascii=False))
         return
-    require_settled_production()
     try:
+        restore_for_publication()
         publish()
     finally:
-        export_state()
+        finish_publication()
 
 
 if __name__ == "__main__":

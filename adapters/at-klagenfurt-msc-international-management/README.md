@@ -9,3 +9,24 @@ The hosted nonpublishing test invokes `python -B adapters/at-klagenfurt-msc-inte
 ### Startup refusal and retained state
 
 If the immediately preceding verified production archive contains a hold or a pending request, startup fails before opening a publisher or data repository connection. The refusing job preserves the authenticated budget, including the original request identities and unresolved outcome, in its own state envelope. It rechecks the production owner and complete source history before signaling the artifact upload. A missing, changed or unauthenticated archive still stops collection. An earlier archive cannot bridge a missing owner. See [the production timeout](https://github.com/YouthOpps/data-pipeline/actions/runs/44653828595) and [the custody issue](https://github.com/YouthOpps/data-pipeline/issues/486).
+
+## Publisher state custody after interruption (#365)
+
+Authenticate the source workflow and restore the newest verified state before
+reading the published records. If opening the snapshot fails or the source is
+already held, upload the exact restored restrictions as this attempt's state.
+An absent or invalid predecessor produces a structured preflight diagnostic
+only. A log is never a pacing archive or authorization to contact a publisher.
+
+Collection consumes that fallback before entering its journal. The original
+live ownership check still runs immediately before the first physical request.
+After collection, only the terminal journal with its original acknowledgements,
+claim and identity checks can be exported. Finalization checks the immutable
+producer identity and adapter digest pinned at authenticated startup without
+depending on an additional GitHub API call. A quota failure at that stage can
+no longer discard an otherwise valid journal.
+
+[Previous failed attempt](https://github.com/YouthOpps/data-pipeline/actions/runs/50497818226)
+has no verified terminal artifact. This maintenance does not infer a response
+or release the prior unresolved publisher request. A new dataset, an older
+successful archive or the passage of time cannot prove the missing outcome.
