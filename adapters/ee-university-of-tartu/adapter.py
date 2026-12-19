@@ -66,7 +66,18 @@ _PARTNERS_URL = "https://ut.ee/en/competitions-ut-partner-universities"
 _ENLIGHT_URL = "https://ut.ee/en/news/enlight-short-term-blended-mobility-courses"
 
 
-_COUNTRIES = {"Georgia": "GE", "Japan": "JP", "South Korea": "KR", "USA": "US"}
+_COUNTRIES = {
+    "Australia": "AU", "Chile": "CL", "Georgia": "GE", "Japan": "JP",
+    "Mexico": "MX", "South Korea": "KR", "USA": "US",
+}
+_ANNOUNCED_ROUTES = {
+    frozenset({"https://ut.ee/en/isep"}),
+    frozenset({"https://ut.ee/en/aen", "https://ut.ee/en/brazil-rearirj",
+               "https://ut.ee/en/maui-1"}),
+}
+_PARTNER_ANCHOR = re.compile(
+    re.escape(_PARTNERS_URL) + r"#(accordion-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})"
+)
 
 
 class Node:
@@ -214,10 +225,22 @@ def current_rows(content):
             for n in cells[0].walk()
             if n.tag == "a"
         ]
-        if len(links) != 1 or links[0] not in (_PARTNERS_URL, _ENLIGHT_URL):
+        routes = frozenset(links)
+        if not links or len(routes) != len(links) or not all(cell.text() for cell in cells):
+            raise AdapterError("Missing or repeated current call evidence", "parse")
+        if not (
+            links in ([_PARTNERS_URL], [_ENLIGHT_URL])
+            or routes in _ANNOUNCED_ROUTES
+            or all(_PARTNER_ANCHOR.fullmatch(link) for link in links)
+        ):
+            paths = [urllib.parse.urlsplit(link).path for link in links
+                     if link.startswith("https://ut.ee/en/")]
+            safe_paths = [path for path in paths if re.fullmatch(r"/en/[a-z0-9/-]{1,90}", path)]
+            print("Unreviewed Tartu route paths:", json.dumps(safe_paths[:8]), file=sys.stderr)
             raise AdapterError("New current call requires source review", "parse")
-        rows.append((links[0], cells))
-    if not rows or len({url for url, _ in rows}) != len(rows):
+        rows.append((links, cells))
+    all_links = [url for links, _ in rows for url in links]
+    if not rows or len(set(all_links)) != len(all_links):
         raise AdapterError("Empty or duplicate current call rows", "parse")
     return rows
 
@@ -241,15 +264,15 @@ def finish_record(record, identity, deadline, summary):
     return record
 
 
-def partner_records(content, cells):
+def partner_records(content, cells, anchors=()):
     """Expand the current exchange call into explicitly dated universities."""
     nodes = list(content.walk())
     by_id = {n.attrs["id"]: n for n in nodes if n.attrs.get("id")}
     country = None
     records = []
     for node in nodes:
-        if node.tag in ("h2", "h3") and node.text() in _COUNTRIES:
-            country = _COUNTRIES[node.text()]
+        if node.tag in ("h2", "h3"):
+            country = _COUNTRIES.get(node.text())
         if node.tag != "button":
             continue
         titles = [
@@ -266,9 +289,12 @@ def partner_records(content, cells):
         if not match:
             continue
         # The current parent listing, not an old accordion, decides inclusion.
-        if not match[2].startswith(cells[3].text() + " "):
+        stated = cells[3].text()
+        if match[2] != stated and not match[2].startswith(stated + " "):
             continue
         anchor = node.attrs.get("aria-controls")
+        if anchors and anchor not in anchors:
+            continue
         body = by_id.get(anchor)
         if not body or not country:
             raise AdapterError("Dated exchange call has no detail or country", "parse")
@@ -289,6 +315,11 @@ def partner_records(content, cells):
                 record, f"exchange|{title}|{match[2][-4:]}", deadline, summary
             )
         )
+    if anchors:
+        expected = {_PARTNERS_URL + "#" + anchor for anchor in anchors}
+        if len(records) != len(anchors) or {r["url"] for r in records} != expected:
+            raise AdapterError("Current partner anchor inventory differs", "parse")
+        return records
     # Every named destination in the parent call must be represented.
     names = re.split(
         r",\s*| and ", next(n.text() for n in cells[0].walk() if n.tag == "a")
@@ -482,12 +513,33 @@ def collect_body():
     """Collect current calls and officially announced upcoming rounds."""
     content = publisher_page(SOURCE_URL, 6)
     records = upcoming_records(content)
-    for url, cells in current_rows(content):
-        details = publisher_page(url, 6)
-        if url == _PARTNERS_URL:
-            records.extend(partner_records(details, cells))
+    partners = None
+    for links, cells in current_rows(content):
+        if frozenset(links) in _ANNOUNCED_ROUTES:
+            period = cells[3].text()
+            if not re.fullmatch(r"\d{1,2} [A-Za-z]+ \d{4}", period):
+                raise AdapterError("Current programme needs a dated deadline", "parse")
+            deadline = date_deadline(period)
+            identity = "announced-round|" + "|".join(sorted(links)) + "|" + deadline[:4]
+            record = make_record(
+                "Exchange round: " + cells[0].text(), links[0], ["training"],
+                tags=["exchange"], method="tartu-current-application-round",
+                evidence=[SOURCE_URL, *links],
+            )
+            summary = (
+                "Application deadline: " + period + ". Target group: "
+                + cells[1].text() + ". Published support: " + cells[2].text()
+            )
+            records.append(finish_record(record, identity, deadline, summary))
+        elif links == [_ENLIGHT_URL]:
+            records.extend(enlight_records(publisher_page(_ENLIGHT_URL, 6), cells))
         else:
-            records.extend(enlight_records(details, cells))
+            if partners is None:
+                partners = publisher_page(_PARTNERS_URL, 6)
+            anchors = [] if links == [_PARTNERS_URL] else [
+                _PARTNER_ANCHOR.fullmatch(link)[1] for link in links
+            ]
+            records.extend(partner_records(partners, cells, anchors))
     validate_records(records)
     return records
 
@@ -5480,29 +5532,32 @@ def completed_attempt_inventory(run, *, include_current):
 
 _SEMANTIC_GUARD_SITES = frozenset(
     {
-        ('date_deadline', 156),
-        ('current_rows', 177),
-        ('current_rows', 221),
-        ('current_rows', 192),
-        ('current_rows', 218),
-        ('partner_records', 310),
-        ('partner_records', 274),
-        ('partner_records', 306),
-        ('enlight_records', 325),
-        ('enlight_records', 329),
-        ('enlight_records', 331),
-        ('enlight_records', 390),
-        ('enlight_records', 344),
-        ('enlight_records', 353),
-        ('enlight_records', 355),
-        ('enlight_records', 376),
-        ('upcoming_records', 404),
+        ('date_deadline', 167),
+        ('current_rows', 188),
+        ('current_rows', 203),
+        ('current_rows', 230),
+        ('current_rows', 240),
+        ('current_rows', 244),
+        ('partner_records', 300),
+        ('partner_records', 321),
+        ('partner_records', 337),
+        ('partner_records', 341),
+        ('enlight_records', 356),
+        ('enlight_records', 360),
+        ('enlight_records', 362),
+        ('enlight_records', 375),
+        ('enlight_records', 384),
+        ('enlight_records', 386),
+        ('enlight_records', 407),
+        ('enlight_records', 421),
+        ('upcoming_records', 435),
+        ('upcoming_records', 454),
+        ('upcoming_records', 460),
+        ('upcoming_records', 467),
         ('upcoming_records', 477),
-        ('upcoming_records', 423),
-        ('upcoming_records', 429),
-        ('upcoming_records', 451),
-        ('upcoming_records', 436),
-        ('upcoming_records', 446),
+        ('upcoming_records', 482),
+        ('upcoming_records', 508),
+        ('collect_body', 521),
     }
 )
 

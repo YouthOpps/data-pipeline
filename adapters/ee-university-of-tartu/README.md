@@ -18,6 +18,16 @@ that inventory. Every current exchange destination must have a matching dated de
 ENLIGHT heading links expand into individual course records, with duplicate
 and full-link coverage checks. Unknown current-call routes or changed content
 boundaries fail instead of publishing a partial inventory.
+
+[Run 50351580470](https://github.com/YouthOpps/data-pipeline/actions/runs/50351580470)
+encountered an unrecognized current route. Current rows can use the same
+official ISEP and combined AEN, REARI-RJ and MAUI links as the
+[announced rounds](https://github.com/YouthOpps/data-source/blob/main/datas/ee-university-of-tartu/data.json).
+These retain their link-set/year identity and require a complete deadline.
+Partner links with accordion IDs must resolve to matching dated details on
+the single official partner page. Every linked destination must be retained.
+The adapter never requests fragments or follows new programme URLs.
+Unrecognized routes still fail, with bounded official route paths in logs.
 The current section may be titled “Competitions currently open” or “Application
 rounds currently open.” The publisher's four-dash row explicitly reports zero
 open rounds. The adapter can still index officially announced upcoming rounds
