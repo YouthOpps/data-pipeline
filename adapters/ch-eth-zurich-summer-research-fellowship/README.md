@@ -4,6 +4,17 @@ This adapter indexes the annual fellowship cohort published by the ETH Zürich D
 
 The application page gives the academic and English-language requirements. The department FAQ separately describes nationality eligibility and the exclusion of current ETH students. The adapter does not infer either condition from the application page or map citizenship restrictions into country codes. Applicants can check the full conditions on the official programme and FAQ pages.
 
+Both application labels remain mandatory. A repeated label is accepted only
+when its complete date, time and time zone captures exactly match the previous
+occurrence. A malformed or conflicting repetition fails collection.
+[Run 50401459565](https://github.com/YouthOpps/data-pipeline/actions/runs/50401459565)
+received HTTP 200 for the application page but reported only a format error.
+The Action now identifies the failed parser check without logging page text.
+The closing zone accepts CET or CEST and their full English names.
+[Hosted check 50499044111](https://github.com/YouthOpps/data-pipeline/actions/runs/50499044111)
+exposed the previous rejection of CET. The offset must still match Zürich
+on the closing date.
+
 - [Application page](https://inf.ethz.ch/studies/summer-research-fellowship/how-to-apply.html)
 - [Programme](https://inf.ethz.ch/studies/summer-research-fellowship.html)
 - [FAQ](https://inf.ethz.ch/studies/summer-research-fellowship/faqs.html)

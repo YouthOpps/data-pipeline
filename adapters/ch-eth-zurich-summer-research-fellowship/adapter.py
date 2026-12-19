@@ -89,7 +89,7 @@ MONTHS = ('January', 'February', 'March', 'April', 'May', 'June',
           'July', 'August', 'September', 'October', 'November', 'December')
 DAY = r'(\d{1,2})(?:st|nd|rd|th)? (' + '|'.join(MONTHS) + r')'
 DATE_RANGE = DAY + r'(?: (20\d{2}))?\s*[–—-]\s*' + DAY + r' (20\d{2})'
-WINDOW = re.compile(DATE_RANGE + r' at (\d{2}):(\d{2}) \((Central European (?:Summer )?Time|CEST?)\)\.', re.I)
+WINDOW = re.compile(DATE_RANGE + r' at (\d{2}):(\d{2}) \((Central European (?:Summer )?Time|CES?T)\)\.', re.I)
 PROGRAMME = re.compile(r'The programme will take place from ' + DATE_RANGE + r'\.', re.I)
 STIPEND = re.compile(r'\bstipend of CHF ([0-9]{1,3}(?:[ ,’\u00a0][0-9]{3})+|[0-9]+)\b', re.I)
 APPLICATION_PATH = re.compile(r'/app/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}')
@@ -201,19 +201,27 @@ def extract_facts(document):
     parser.close()
     if denies_indexing(parser.index_directives):
         raise IndexingDenied('The publisher declines indexing on its application page')
-    if parser.canonical_urls != [SOURCE_URL] or [canonical_text(title) for title in parser.titles] != ['How to apply']:
-        raise SourceFormatError('The exact official application page was not identified')
+    if parser.canonical_urls != [SOURCE_URL]:
+        raise SourceFormatError('Canonical application URL is absent, repeated or changed')
+    if [canonical_text(title) for title in parser.titles] != ['How to apply']:
+        raise SourceFormatError('Application heading is absent, repeated or changed')
 
     rows = [canonical_text(block) for block in parser.blocks]
     windows = {}
     for index, row in enumerate(rows):
         label, separator, details = row.partition(':')
-        if label.casefold() in {'application window', 'application period'} and separator:
+        key = label.casefold()
+        if key in {'application window', 'application period'} and separator:
             match = WINDOW.fullmatch(details.strip() or (rows[index + 1] if index + 1 < len(rows) else ''))
-            if match is None or label.casefold() in windows:
-                raise SourceFormatError('Official application dates are absent or ambiguous')
-            windows[label.casefold()] = match
-    if len(windows) != 2 or windows['application window'].groups() != windows['application period'].groups():
+            if match is None:
+                raise SourceFormatError('Unrecognized date or time for ' + key)
+            if key in windows and windows[key].groups() != match.groups():
+                raise SourceFormatError('Conflicting repetitions of ' + key)
+            windows[key] = match
+    for key in ('application window', 'application period'):
+        if key not in windows:
+            raise SourceFormatError('Missing labelled ' + key)
+    if windows['application window'].groups() != windows['application period'].groups():
         raise SourceFormatError('Official application windows disagree')
     window = windows['application period']
     opening, closing = published_range(window)
@@ -2292,5 +2300,8 @@ if __name__ == "__main__":
                 "start", "completion", "error", "read_error", "close_error", "completion_clock_error",
             )}
             print("Publisher transport " + canonical(observation).decode(), file=sys.stderr)
+        if type(problem) is SourceFormatError:
+            # Only fixed parser reasons and the two allowlisted labels are emitted.
+            print("ETH fellowship validation:", problem, file=sys.stderr)
         print(type(problem).__name__ + ": source collection or publication failed", file=sys.stderr)
         sys.exit(1)
