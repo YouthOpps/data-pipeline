@@ -467,6 +467,17 @@ def numeric(value):
         int, float) and math.isfinite(value) and 0 <= value <= 253402300799
 
 
+# The sole reviewed AMD policy was re-fetched during run 50068204403.
+_REVIEWED_POLICY = "5ef08c756f69e936e0864e8dff8e7420603b5719ecff8ce4447551d861f84954"
+_MAX_UNREACHABLE_AGE = 7 * 86400
+
+
+def reviewed_policy(state):
+    policies = state["policies"].get(HOST, [])
+    return (len(policies) == 1 and policies[0]["status"] == 200 and
+            policies[0]["sha256"] == _REVIEWED_POLICY)
+
+
 def validate_state(value):
     keys = {
         "schema", "family", "starts", "completed", "inventory_completed",
@@ -474,7 +485,7 @@ def validate_state(value):
         "pending", "unknown_history", "policies", "generation",
         "legacy_research"
     }
-    if (not isinstance(value, dict) or set(value) != keys or
+    if (not isinstance(value, dict) or set(value) - {"robots_checked"} != keys or
             type(value["schema"]) is not int or value["schema"] != 1 or
             value["family"] != FAMILY or value["unknown_history"] is not True or
             type(value["blocked"]) is not bool or
@@ -516,6 +527,11 @@ def validate_state(value):
                     hashlib.sha256(policy["rules"].encode()).hexdigest()
                     != policy["sha256"]):
                 raise AdapterError("Untrusted robots bytes", "access")
+    if "robots_checked" in value:
+        checked = value["robots_checked"]
+        if (not numeric(checked) or checked > value["completed"] or
+                checked not in value["starts"] or not reviewed_policy(value)):
+            raise AdapterError("Invalid AMD policy receipt", "access")
     return value
 
 
@@ -536,6 +552,11 @@ def merge_state(left, right):
         for policy in policies:
             if policy not in target:
                 target.append(copy.deepcopy(policy))
+    # A local timestamp alone cannot grant access after rehydration.
+    if left.get("robots_checked") != right.get("robots_checked"):
+        result.pop("robots_checked", None)
+    if not reviewed_policy(result):
+        result.pop("robots_checked", None)
     return validate_state(result)
 
 
@@ -1380,7 +1401,17 @@ def download_state(row, artifact, workflow_id, repository=REPOSITORY):
         (envelope["run_id"], envelope["run_attempt"],
          envelope["head_sha"]) != identity):
         raise AdapterError("AMD artifact ownership mismatch", "access")
-    return validate_state(envelope["state"])
+    state = validate_state(envelope["state"])
+    # The legacy format retained policy bytes but lacked an explicit clock.
+    # Bind this migration only to the independently verified producer ZIP.
+    if (repository == REPOSITORY and workflow_id == 442466764 and
+            identity == (50504046656, 1, "753bbd47121121f767fb81532339c93cdc43e027") and
+            artifact["id"] == 17316895358 and artifact["digest"] ==
+            "sha256:20327af167e66f0e7254175d34ab58be5d9754072835d7a9f6fb24810dc83f51"
+            and reviewed_policy(state)):
+        start = parse_timestamp("2026-12-17T13:50:15Z")
+        state["robots_checked"] = min(t for t in state["starts"] if t >= start)
+    return validate_state(state)
 
 
 def restored_state():
@@ -1683,6 +1714,20 @@ def robots_decision(url):
                                              rate.seconds / rate.requests)
 
 
+def policy_available(state):
+    """Reuse only a verified AMD policy during a bounded outage."""
+    checked = state.get("robots_checked")
+    return (_PUBLISHING and checked is not None and reviewed_policy(state)
+            and not state["blocked"] and state["pending"] is None
+            and not _FAILED and not _JOURNAL.fatal
+            and state["completed"] <= time.time() < checked + _MAX_UNREACHABLE_AGE)
+
+
+def check_policy_age(state):
+    if _ROBOTS.get(HOST) == "cached" and not policy_available(state):
+        raise AdapterError("AMD cached policy is no longer valid", "access")
+
+
 def transport_reason(cause):
     """Expose only the failure category, never an exception or request headers."""
     if isinstance(cause, socket.gaierror):
@@ -1708,6 +1753,7 @@ def fetch_source(url, inventory=False, robots=False):
         publisher_url(url, robots)
         for attempt in range(3):
             if not robots:
+                check_policy_age(_JOURNAL.state)
                 # A cached-policy decision is a durable transaction of its own;
                 # it is not a physical request or a renewed rolling allowance.
                 _JOURNAL.state["pending"] = {
@@ -1717,6 +1763,8 @@ def fetch_source(url, inventory=False, robots=False):
                     "started": time.time()
                 }
                 _JOURNAL.save()
+                if _ROBOTS.get(HOST) == "cached":
+                    robots_decision(SOURCE_URL)
                 robots_decision(url)
                 _JOURNAL.save()
                 _JOURNAL.state["pending"] = None
@@ -1728,6 +1776,8 @@ def fetch_source(url, inventory=False, robots=False):
                                        "access")
                 _FIRST_WIRE = True
             state = _JOURNAL.state
+            if not robots:
+                check_policy_age(state)
             state["pending"] = {
                 "id": uuid.uuid4().hex,
                 "url": url,
@@ -1810,6 +1860,8 @@ def fetch_source(url, inventory=False, robots=False):
                             "AMD returned ambiguous robots content", "access")
                     if refused or not robots and status in {401, 403}:
                         state["blocked"] = True
+                    if robots:
+                        state.pop("robots_checked", None)
                     if robots and status == 200 and not challenge:
                         policy = {
                             "status": status,
@@ -1844,6 +1896,11 @@ def fetch_source(url, inventory=False, robots=False):
                     state["inventory_completed"] = max(
                         state["inventory_completed"], completed)
                     _LAST_INVENTORY_COMPLETION = _LAST_COMPLETION
+                if (robots and status == 200 and not refused and not redirect
+                        and reviewed_policy(state) and not state["blocked"]
+                        and not any(response.headers.get_all(k, []) for k in
+                                    ("Cache-Control", "Pragma", "Expires", "Age", "Vary"))):
+                    state["robots_checked"] = state["pending"]["started"]
                 state["pending"] = None
                 _JOURNAL.save()
                 if status == 429 or refused or state["blocked"]:
@@ -1877,6 +1934,13 @@ def fetch_source(url, inventory=False, robots=False):
                     _JOURNAL.save()
                     if attempt < 2:
                         continue
+                    if (robots and not redirect and isinstance(cause, TimeoutError)
+                            and policy_available(state)):
+                        # Preserve the full final timeout backoff before content.
+                        _ROBOTS[HOST] = "cached"
+                        print("AMD robots timed out. Applying the verified "
+                              "archived policy to each inventory URL.", file=sys.stderr)
+                        return ""
                     endpoint = "robots" if robots else "jobs inventory"
                     raise AdapterError(
                         f"AMD {endpoint} unavailable after three attempts: "

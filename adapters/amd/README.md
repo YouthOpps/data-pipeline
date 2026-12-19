@@ -14,7 +14,7 @@ The adapter includes only records with matching `United States`/`US` location fa
 
 ## Access and continuity
 
-Every source request uses `YouthOppsBot/1.0 (+https://youthopps.org/bot/)`. Fresh literal robots rules are evaluated for this token and retained legacy protection. The authentic AMD robots response permits the reviewed public inventory; the old CDN-only robots403 did not create an AMD content-access clearance. Explicit content refusals, challenges and applicable restrictions remain stops. This is factual noncommercial indexing evidence, not a legal-clearance claim.
+Every source request uses `YouthOppsBot/1.0 (+https://youthopps.org/bot/)`. Each collection starts with a fresh request for the literal robots file. Both the current crawler token and retained legacy restrictions apply. The authentic AMD robots response permits the reviewed public inventory; the old CDN-only robots403 did not create an AMD content-access clearance. Explicit content refusals, challenges and applicable restrictions remain stops. This is factual noncommercial indexing evidence, not a legal-clearance claim.
 
 Requests share the retained AMD family budget: at most five physical starts per rolling minute, at least 12.2 seconds after physical completion, plus 30 seconds after inventory completion. Every API page—including first pages and closing reconciliation—is an inventory request. A 429 doubles the current gaps, durably records the strike and maximum embargo before body processing, and stops collection. Unknown legacy history and all actual starts/MAX/holds/pending information are preserved across the exact research-to-native-to-production handoff and owned artifacts.
 
@@ -35,9 +35,31 @@ Production clears stale records when the complete job inventory stays nonempty a
 On an ordinary connection failure with no response, AMD persists an increasing
 30, 60 and 120 second minimum hold, preserving any stronger existing limits.
 The collector still makes at most three attempts and never uses an alternate
-host or proceeds without current robots evidence. A failed refresh records the
+host. The bounded timeout exception below requires a verified policy. A failed refresh records the
 endpoint role and transport category, without exception text or credentials.
 
 The final robots attempt allows up to 60 seconds of socket inactivity within
 the remaining budget. The first two attempts and inventory requests keep
 their 30-second limit. No additional requests or alternate routes are added.
+
+## Robots outage continuity
+
+[Archive review](https://github.com/YouthOpps/data-pipeline/actions/runs/50509907316)
+confirmed that the [successful inventory](https://github.com/YouthOpps/data-pipeline/actions/runs/50068204403)
+and [latest timeout](https://github.com/YouthOpps/data-pipeline/actions/runs/50504046656)
+retained the same single HTTP 200 policy for `careers.amd.com`. It allows
+the reviewed public routes with a five-second crawl delay. The stricter
+12.2-second and 30-second pacing floors continue to apply.
+
+Under [RFC 9309 §2.4](https://www.rfc-editor.org/rfc/rfc9309#section-2.4),
+only a final pre-response robots timeout after all three ordinary attempts can
+use this exact policy. The age limit is seven days from the original robots
+request. The legacy receipt is bound to the exact latest producer, attempt,
+revision, archive and content digest. Its clock comes from the first request
+of the verified 17 December collection. A retry or a successful job using
+cached rules cannot renew the clock. Only a confirmed identical HTTP 200
+without cache-related headers can refresh it. The cached policy is checked
+again for each exact inventory URL after the final transport cooldown.
+A different policy, challenge, content refusal, 429, redirect, TLS error,
+pending transaction, untrusted archive or stale receipt cannot activate this
+fallback. No additional origin, alternate endpoint or restored job data is used.
