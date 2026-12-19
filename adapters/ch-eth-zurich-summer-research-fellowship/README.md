@@ -30,6 +30,11 @@ coexist with an explicit closure only when its validated Zürich cutoff
 matches the expired published deadline exactly. Additional unlabelled
 windows, different periods and new application signals still fail. The
 Action reports only conflict flags and counts.
+[Run 50501402476](https://github.com/YouthOpps/data-pipeline/actions/runs/50501402476)
+found a single dated range and no opening or deadline signal. A labelled
+period may contain brief surrounding prose if the sole range matches the
+expired cutoff. Other numbers, dates, extensions and conflicting statements
+in that prose require review.
 The closing zone accepts CET or CEST and their full English names.
 [Hosted check 50499044111](https://github.com/YouthOpps/data-pipeline/actions/runs/50499044111)
 exposed the previous rejection of CET. The offset must still match Zürich

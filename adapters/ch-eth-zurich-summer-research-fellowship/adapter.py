@@ -133,9 +133,18 @@ def check_closed_season(rows):
         if key not in {'application window', 'application period'}:
             continue
         value = details.strip() or (rows[index + 1] if index + 1 < len(rows) else '')
-        period = WINDOW.fullmatch(value)
+        matches = list(WINDOW.finditer(value))
+        period = matches[0] if len(matches) == 1 else None
+        context = value[:period.start()] + ' ' + value[period.end():] if period else ''
+        competing = re.search(
+            r'\d|\b(?:' + '|'.join(MONTHS)
+            + r'|until|deadline|opens?|reopens?|next|new|extended|instead|except|'
+              r'not|different|another|changed|cancelled|replaced|earlier|later|CES?T)\b',
+            context, re.I,
+        )
         if (key == 'application period' and separator and period
-                and value.count('(') == value.count(')')):
+                and len(context) <= 240 and not competing
+                and period[0].count('(') == period[0].count(')')):
             periods.append(period)
         elif not separator or not _CLOSED.fullmatch(value):
             unresolved = True
