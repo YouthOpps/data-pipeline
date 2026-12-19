@@ -283,6 +283,30 @@ def finish_record(record, identity, deadline, summary):
     return record
 
 
+_PARTNER_DATE = (
+    r"(?:\d{1,2}\.?\s+(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|"
+    r"Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:tember)?|Oct(?:ober)?|Nov(?:ember)?|"
+    r"Dec(?:ember)?),?\s+20\d{2}|\d{1,2}\.\d{1,2}\.20\d{2}|"
+    r"20\d{2}-\d{2}-\d{2})\b"
+)
+_PARTNER_CLOSE = re.compile(
+    r"\b(?:(?:application|submission) deadline|deadline for (?:applications|applying)|"
+    r"apply (?:by|until)|applications? (?:close|accepted until))"
+    r"(?: is| on)?\s*[:–-]?\s*(" + _PARTNER_DATE + ")", re.I
+)
+
+
+def partner_deadline(value):
+    """Parse only complete advertised dates, without inferring an academic year."""
+    for pattern in ("%d.%m.%Y", "%Y-%m-%d", "%d %B %Y", "%d %b %Y"):
+        try:
+            token = value if " " not in value else value.replace(".", "").replace(",", "")
+            return datetime.strptime(token, pattern).date().isoformat()
+        except ValueError:
+            continue
+    return None
+
+
 def partner_records(content, cells, anchors=()):
     """Expand the current exchange call into explicitly dated universities."""
     nodes = list(content.walk())
@@ -321,28 +345,42 @@ def partner_records(content, cells, anchors=()):
         if len(titles) != 1:
             continue
         counts["titles"] += 1
+        target = node.attrs.get("aria-controls")
+        anchor = buttons.get(node, target)
+        body = by_id.get(target)
+        title = titles[0]
         match = re.fullmatch(
-            r"(.+?)\s*\((?:application )?deadline:?\s+"
-            r"(\d{1,2}\.? [A-Za-z]+,? \d{4})\)\.?",
-            titles[0], re.I,
+            r"(.+?)\s*[(–—-]\s*(?:application )?deadline(?: is)?\s*:?\s*("
+            + _PARTNER_DATE + r")\s*\)?\.?", title, re.I,
         )
-        if not match:
+        values = [match[2]] if match else []
+        if anchors and body and (match or "deadline" not in title.casefold()):
+            values.extend(_PARTNER_CLOSE.findall(body.text()))
+        dates = {partner_deadline(value) for value in values}
+        if len(dates) != 1 or None in dates:
+            if anchors and "date_signals" not in counts:
+                details = body.text() if body else ""
+                counts["date_signals"] = {
+                    "heading_dates": re.findall(_PARTNER_DATE, title)[:3],
+                    "heading_deadline": "deadline" in title.casefold(),
+                    "detail_deadline": "deadline" in details.casefold(),
+                    "detail_dates": re.findall(_PARTNER_DATE, details)[:3],
+                    "labelled_dates": len(values),
+                }
             continue
         counts["dated"] += 1
-        published = match[2].replace(".", "").replace(",", "")
+        deadline = dates.pop()
+        published = datetime.strptime(deadline, "%Y-%m-%d").strftime("%d %B %Y").lstrip("0")
         # The current parent listing, not an old accordion, decides inclusion.
         stated = cells[3].text()
         if not stated and not anchors:
             continue
-        stated = stated.replace(".", "").replace(",", "")
+        stated = stated.replace(".", "").replace(",", "").lstrip("0")
         if stated and published != stated and not published.startswith(stated + " "):
             continue
-        target = node.attrs.get("aria-controls")
-        anchor = buttons.get(node, target)
-        body = by_id.get(target)
         if not body or not body.text() or not country:
             raise AdapterError("Dated exchange call has no detail or country", "parse")
-        title, deadline = match[1], date_deadline(published)
+        title = match[1] if match else title
         url = _PARTNERS_URL + "#" + anchor
         record = make_record(
             "Exchange studies: " + title,
@@ -356,7 +394,7 @@ def partner_records(content, cells, anchors=()):
         summary = "University of Tartu students only. " + body.text()
         records.append(
             finish_record(
-                record, f"exchange|{title}|{match[2][-4:]}", deadline, summary
+                record, f"exchange|{title}|{deadline[:4]}", deadline, summary
             )
         )
     if anchors:
@@ -5586,27 +5624,27 @@ _SEMANTIC_GUARD_SITES = frozenset(
         ('current_rows', 249),
         ('current_rows', 259),
         ('current_rows', 263),
-        ('partner_records', 306),
-        ('partner_records', 344),
-        ('partner_records', 368),
-        ('partner_records', 384),
-        ('partner_records', 388),
-        ('enlight_records', 403),
-        ('enlight_records', 407),
-        ('enlight_records', 409),
-        ('enlight_records', 422),
-        ('enlight_records', 431),
-        ('enlight_records', 433),
-        ('enlight_records', 454),
-        ('enlight_records', 468),
-        ('upcoming_records', 482),
-        ('upcoming_records', 501),
-        ('upcoming_records', 507),
-        ('upcoming_records', 514),
-        ('upcoming_records', 524),
-        ('upcoming_records', 529),
-        ('upcoming_records', 555),
-        ('collect_body', 568),
+        ('partner_records', 330),
+        ('partner_records', 382),
+        ('partner_records', 406),
+        ('partner_records', 422),
+        ('partner_records', 426),
+        ('enlight_records', 441),
+        ('enlight_records', 445),
+        ('enlight_records', 447),
+        ('enlight_records', 460),
+        ('enlight_records', 469),
+        ('enlight_records', 471),
+        ('enlight_records', 492),
+        ('enlight_records', 506),
+        ('upcoming_records', 520),
+        ('upcoming_records', 539),
+        ('upcoming_records', 545),
+        ('upcoming_records', 552),
+        ('upcoming_records', 562),
+        ('upcoming_records', 567),
+        ('upcoming_records', 593),
+        ('collect_body', 606),
     }
 )
 
