@@ -385,3 +385,102 @@ constraints while allowing the next scheduled run to restore its actual state.
 Body-read, TLS, response-close, policy, and persistence failures remain pending
 and cannot use this settlement. This change does not reconstruct the missing
 state from the 21 October 2026 run or authorize an older-artifact fallback.
+
+## Exact exhausted-request continuity recovery (#549)
+
+The historical failure in run `39656146386`, attempt 1, job `119416817923`,
+executed source `46fe9e001ccd2f684b6d4941dbb69bcbc63f598b`. Its exact message,
+`Publisher connection failed: <urlopen error timed out>`, comes only from the
+second ordinary no-response opener failure. The original physical transport
+persisted that no-response completion, then the outer policy transaction
+incorrectly invalidated its export. The separately delivered exhausted-retry
+fix prevents recurrence; it did not itself recover this historical gap.
+
+The reviewed transition authenticates the actual predecessor ZIP
+`12288474010`, digest
+`7327322d72f2dafa9dae5930f4e799730c649dfa8b3020689de5d8f1f23ca309`, and every
+exact completed attempt, job, source and workflow revision in the finite suffix
+through run `47154497453`. Every later attempt failed before publisher access;
+its artifact inventory must remain empty. Missing or changed attempts, jobs,
+source bytes, artifact ownership, chronology or state fail closed. The normal
+workflow remains paused while a unique reviewed native test owns this source.
+
+The first failed job lasted 172 seconds. Before its final ordinary no-response
+opener, all earlier response restrictions and applicable robots pacing had
+passed the original pacing gate. A received HTTP error, TLS error, partial body,
+response-close error, policy error or persistence failure cannot reach that
+exact error path. The final no-response attempt introduced no response-header
+restriction. A conservative 180-second physical interval and job-end-plus-180
+not-before floor therefore cover any lost finite timing increase; a 429 cannot
+reach this path and the existing 30-second inventory floor is retained. All
+stronger predecessor or local MAX values, holds, starts and unknown historical
+provenance survive. The actual older request IDs and timestamps remain intact;
+no request identity or physical completion is invented for the lost attempt.
+A real newly initialized journal creates only its own policy transaction.
+
+Sixteen inert original-transport scenarios distinguish the exact failure from
+unassessed response cases. Full actual-history, ZIP-decoder and journal controls
+cover initialization, stronger local state, pending barriers and altered or
+missing ancestry. These controls make no publisher requests and do not certify
+collection or production. The source-local temporary hosted-test authority is
+OFF in the delivered adapter; a reviewed unique QA revision may bind its exact
+workflow, observer, original test and expiry while production is paused.
+
+The Lesotho-to-`LS` mapping previously reviewed in #359/#360 is included as the
+required factual collection dependency. Complete collection, native consumer
+validation, authentic terminal-state handback, normal publication and live
+index verification remain separate acceptance requirements of
+[issue #549](https://github.com/YouthOpps/data-pipeline/issues/549).
+
+### Actual December 2026 inventory and failed-run custody
+
+The complete native run `47183819821` received and assessed both publisher
+responses successfully, but parsing stopped on the publisher's contradictory
+`28-26 Jahre` age range. The retained complete inventory also contains nine new
+explicit country labels, `Berufsbildung`, and `zis-Reisestipendium`. Exact country
+labels map to their ISO country codes; vocational education maps to training and
+the named travel scholarship to scholarships. Unknown labels still fail closed.
+Contradictory numeric age bounds are left null, with the publisher's literal
+range and a warning to confirm eligibility in the summary and source evidence;
+the adapter does not swap bounds or invent eligibility.
+
+A parser or publication exception no longer deletes an already validated,
+settled pacing export during outer execution cleanup. The original exception
+still fails the run. Pending state, a corrupt journal, a sticky publisher gate,
+or cleanup failure still invalidate the export. This distinction preserves
+actual request continuity without treating unsuccessful collection as success.
+The full retained 469-card response reparses into 467 records, with the two
+existing inconsistent-date exclusions retained. Offline replay and website
+consumer checks make no requests and do not replace corrected native acceptance.
+
+The corrected native test must start from the exact final successful journal
+write captured by failed run `47183819821`, SHA-256
+`b6b394e5409b3d55f42761561a98d665c516e9d6a498d54013855fc69411b00e`.
+This receipt is not an invented completion: the independently retained encrypted
+capture includes the actual two closed responses and all 17 successful writes.
+The finite bridge binds its failed run, exact job and producer files, unique
+retired QA workflow, artifact ownership/digest, and exact historical predecessor.
+It refuses pending or weaker authority. The retired workflow, sole attempt and
+capture inventory are rechecked after startup quiet before publisher access.
+The failed-run bridge admits only the reviewed nonpublishing native path.
+Production uses the separately verified successful-native handoff below.
+
+### Successful native-to-production handoff
+
+Corrected native run `47188688713`, exact head
+`d93099bfbf3ae6db59ba0836d227a3a8e4aed5b8`, completed the original test with
+467 records, two complete publisher responses and 17 successful journal writes.
+The actual website consumer at `605d4a56b83bc83631d8416ffd3f11d405d236c7`
+accepted all 467 records. Both temporary native workflows are retired.
+
+The first normal successor authenticates both native histories, exact producer
+files and artifact ownership before decoding the genuine successful owned ZIP
+`15766757735` (SHA-256
+`23395921ed68c21ea69691f4a505f80cba54236392e081ba519722466fcc4b5a`).
+Its genuine terminal digest is
+`2503fd3cf5fcb74fbfc7ccb4e9a1aa9ee15703d333025d866641eb086a5aa0df`.
+The transition preserves stronger local constraints, actual request identities
+and unknown historical rate provenance. Later normal runs restore their own
+newest authenticated state without falling back to this native artifact. The
+retired native workflow/attempt frontiers remain checked before access, without
+depending on historical artifacts surviving their retention periods.

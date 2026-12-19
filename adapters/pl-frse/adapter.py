@@ -980,6 +980,9 @@ def validate_records(records, *, allow_empty=False):
 
 def record_identity(url, reference=None):
     """Keep original URL hashes and literal recruitment-reference identities."""
+    # The official overview is the same award when its edition rules disappear.
+    if url == _EDU_AWARD_PAGES[_EDU_PRIMARY_RULES]:
+        url = _EDU_PRIMARY_RULES
     identity = url + ("|" + reference if reference else "")
     return hashlib.sha256(
         (SOURCE_ID + "|" + identity).encode()).hexdigest()[:24]
@@ -1603,9 +1606,146 @@ def read_calendar():
     return root, links
 
 
-def read_pages():
+_EDU_ORIGIN = "https://eduinspiracje.org.pl/"
+_EDU_RULES = _EDU_ORIGIN + "eduinspiracje/regulamin"
+_EDU_PRIMARY_RULES = _EDU_ORIGIN + "eduinspirator/regulamin"
+_EDU_AWARD_PAGES = {
+    _EDU_RULES: _EDU_ORIGIN + "eduinspiracje/o-konkursie",
+    _EDU_PRIMARY_RULES: _EDU_ORIGIN + "eduinspirator/o-konkursie",
+    _EDU_ORIGIN + "eduinspiracje-media/regulamin":
+        _EDU_ORIGIN + "eduinspiracje-media/o-konkursie",
+}
+_EDU_SELF_APPLICATION = re.compile(
+    r"zgłosić swoją kandydaturę poprzez wypełnienie formularza zgłoszeniowego", re.I)
+_NOMINATION_ONLY = re.compile(
+    r"nie ma możliwości samodzielnego zgłoszenia|"
+    r"nie wymaga samodzielnego zgłoszenia|"
+    r"nie muszą ubiegać się o nagrodę|"
+    r"do udziału w konkursie są zapraszane osoby wytypowane|"
+    r"pierwszym etapem jest przyznanie przez nas nominacji", re.I)
+
+
+def verified_award_overview(rules, pages, candidates, catalogues, parents):
+    """Verify the current alternative and refuse unrelated missing dependencies."""
+    overview = _EDU_AWARD_PAGES[rules]
+    if overview not in pages:
+        return False
+    text = detail_content(pages[overview]).text()
+    if rules == _EDU_PRIMARY_RULES:
+        if _NOMINATION_ONLY.search(text) or not _EDU_SELF_APPLICATION.search(text):
+            return False
+    elif not _NOMINATION_ONLY.search(text):
+        return False
+    cards = [links for _, links, _ in catalogues if rules in links]
+    if len(cards) != 1 or overview not in cards[0]:
+        return False
+    catalog_parents = {parent for parent in parents if parent in pages and
+                       urllib.parse.urlsplit(parent)._replace(query="").geturl()
+                       == SOURCE_URL + "konkursy"}
+    if not catalog_parents or parents - catalog_parents - {overview}:
+        return False
+    return not any(urllib.parse.urldefrag(link).url == rules
+                   for other in candidates if other in pages and other != overview
+                   for link in material_links(one(nodes(pages[other], "main"),
+                                                  "detail main"), other))
+
+
+# Authenticated published catalogue immediately before the observed rotation.
+# Only candidate URLs/categories are reused; all opportunity facts are fetched anew.
+_NEWS_RECOVERY_REVISION = "46da41def9a9e0f91337f8f391a4a91722260e35"
+
+
+def read_public_source_snapshot(revision=None):
+    """Read a pinned source pair with read-only credentials, never publication."""
+    headers = {"Accept": "application/vnd.github+json"}
+    token = os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = "Bearer " + token
+
+    def get(path):
+        status, _, body = request_bytes(_GITHUB + path, headers=headers)
+        if status != 200:
+            raise AdapterError("Published news inventory is unavailable", "fetch")
+        return json.loads(body)
+
+    if revision is None:
+        revision = get("/git/ref/heads/main")["object"]["sha"]
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
+        raise AdapterError("Invalid news inventory revision", "validate")
+    values = []
+    for name in ("data.json", "metadata.json"):
+        item = get(f"/contents/datas/{SOURCE_ID}/{name}?ref={revision}")
+        if (item.get("encoding") != "base64" or
+                item.get("path") != f"datas/{SOURCE_ID}/{name}"):
+            raise AdapterError("Invalid published news inventory", "validate")
+        payload = base64.b64decode(item["content"], validate=False)
+        if hashlib.sha1(b"blob " + str(len(payload)).encode() + b"\0" +
+                        payload).hexdigest() != item.get("sha"):
+            raise AdapterError("Published news inventory hash mismatch", "validate")
+        values.append(json.loads(payload))
+    records, previous = values
+    validate_records(records, allow_empty=True)
+    validate_prior_metadata(previous, records)
+    return records, previous
+
+
+def known_news_candidates(records=None, previous=None, recovery_prior=None):
+    """Recover known calls once, then revalidate the current published frontier."""
+    if records is None:
+        records, previous = read_public_source_snapshot()
+    validate_records(records, allow_empty=True)
+    previous = previous or {}
+    snapshots = [(records, False)]
+    if previous.get("news_revalidation_version") != 1:
+        recovery, _ = read_public_source_snapshot(_NEWS_RECOVERY_REVISION)
+        snapshots.append((recovery, True))
+    candidates = {}
+    for snapshot, recovering in snapshots:
+        current = remove_expired_records(snapshot, utc_now()) if snapshot else []
+        for record in current:
+            parsed = urllib.parse.urlsplit(record["url"])
+            if (parsed.scheme != "https" or parsed.netloc != "www.frse.org.pl"
+                    or not parsed.path.startswith("/aktualnosci/")
+                    or parsed.query or parsed.fragment
+                    or record.get("application_closed") is True):
+                continue
+            candidates.setdefault(record["url"], record["categories"][0])
+            if recovering and recovery_prior is not None:
+                recovery_prior.append({
+                    key: record[key]
+                    for key in ("id", "created_at", "first_seen_at")
+                })
+    return candidates
+
+
+def results_only_news(url, title, content):
+    """Separate explicit completed results from a current public invitation."""
+    if not urllib.parse.urlsplit(url).path.startswith("/aktualnosci/"):
+        return False
+    if not re.search(r"za nami|poznaj laureat|poznaj zwycięzc|wyniki konkursu|"
+                     r"konkurs.*rozstrzygnię", title, re.I):
+        return False
+    text = content.text()
+    # A mixed results/new-call article remains eligible for normal extraction.
+    if re.search(r"trwa nab[oó]r|przyjmujemy zgłoszenia|zapraszamy do udziału|"
+                 r"nab[oó]r rozpocznie się|na zgłoszenia czekamy|zgłoszenia[^.!?]*do|"
+                 r"zgłoś|weź udział", text, re.I):
+        dates = closing_dates(content_blocks(content))
+        today = datetime.now(timezone(timedelta(hours=-12))).date().isoformat()
+        if not dates or any(item["date"] >= today for item in dates):
+            return False
+    return True
+
+
+def read_pages(known_news=None):
     """Exhaust advertised catalogue pages and discovered current call details."""
     pages, candidates, catalogues, supporting = {}, {}, [], {}
+
+    referrers = {}
+
+    def discovered(link, category, parent):
+        candidates.setdefault(link, category)
+        referrers.setdefault(link, set()).add(parent)
 
     def read(url, *, inventory=False):
         url = public_url(url)
@@ -1659,7 +1799,7 @@ def read_pages():
                                     r"laurea|/aktualnosci/",
                                     urllib.parse.urlsplit(link).path,
                                 )):
-                            candidates.setdefault(public_url(link), category)
+                            discovered(public_url(link), category, url)
             else:
                 links = {
                     absolute_link(url, node.attrs["href"])
@@ -1670,7 +1810,7 @@ def read_pages():
                     raise AdapterError("Empty catalogue page: " + url)
                 signature = tuple(sorted(links))
                 for link in sorted(links):
-                    candidates.setdefault(link, category)
+                    discovered(link, category, url)
             if signature in signatures:
                 raise AdapterError("Repeated directory page: " + url)
             signatures.add(signature)
@@ -1683,11 +1823,17 @@ def read_pages():
     for node in nodes(homepage, "a"):
         href = node.attrs.get("href", "")
         if href.startswith("/aktualnosci/") and _CALL_WORDS.search(node.text()):
-            candidates.setdefault(absolute_link(SOURCE_URL, href),
-                                  "competitions")
+            discovered(absolute_link(SOURCE_URL, href), "competitions",
+                       SOURCE_URL)
+
+    if known_news is None:
+        known_news = known_news_candidates()
+    for url, category in known_news.items():
+        candidates.setdefault(url, category)
 
     pending = list(candidates)
     visited = set()
+    missing_rules = {}
     while pending:
         url = pending.pop(0)
         if url in visited:
@@ -1696,7 +1842,18 @@ def read_pages():
             raise AdapterError(
                 "Discovered detail inventory exceeds collection bound")
         visited.add(url)
-        root = read(url)
+        try:
+            root = read(url)
+        except AdapterError as error:
+            if error.stage == "fetch" and error.status == 404:
+                for parent in sorted(referrers.get(url, ())):
+                    parsed = urllib.parse.urlsplit(parent)
+                    print("Required detail linked from " + parsed.scheme +
+                          "://" + parsed.netloc + parsed.path, file=sys.stderr)
+                if url in _EDU_AWARD_PAGES:
+                    missing_rules[url] = error
+                    continue
+            raise
         main = one(nodes(root, "main"), "detail main")
         for node in nodes(root, "a"):
             href = node.attrs.get("href", "")
@@ -1725,8 +1882,17 @@ def read_pages():
             if rules:
                 supporting.setdefault(url, set()).add(clean)
             if clean not in candidates:
-                candidates[clean] = candidates[url]
                 pending.append(clean)
+            discovered(clean, candidates[url], url)
+    for rules, error in missing_rules.items():
+        if not verified_award_overview(rules, pages, candidates, catalogues,
+                                       referrers.get(rules, set())):
+            raise error
+        del candidates[rules]
+        overview = _EDU_AWARD_PAGES[rules]
+        supporting.get(overview, set()).discard(rules)
+        print("Verified official award overview for missing rules: " + overview,
+              file=sys.stderr)
     fetch_inventory_page(read, "https://erasmusplus.org.pl/dokumenty")
     return pages, candidates, catalogues, supporting
 
@@ -1974,15 +2140,23 @@ def parse_inventory(pages):
     records = {}
     excluded = []
     attachments = set().union(*supporting.values()) if supporting else set()
-    primary_rules = "https://eduinspiracje.org.pl/eduinspirator/regulamin"
+    primary_rules = _EDU_PRIMARY_RULES
+    primary_overview = _EDU_AWARD_PAGES[primary_rules]
+    overview_title = None
+    if primary_rules not in documents:
+        titles = [title for title, links, _ in catalogues
+                  if primary_rules in links and primary_overview in links]
+        if titles:
+            overview_title = one(titles, "EduInspirator catalogue title")
     support_roots = {
         "https://selfieplus.frse.org.pl/",
         "https://selfieplus.frse.org.pl/o-selfie",
-        "https://eduinspiracje.org.pl/eduinspirator/o-konkursie",
         "https://etwinning.pl/konkursy/konkursy-polskie",
         SOURCE_URL + "wydawnictwo",
         SOURCE_URL + "wydawnictwo/regulamin",
     }
+    if not overview_title:
+        support_roots.add(primary_overview)
     for url in sorted(candidates, key=lambda value: (value in ALIASES, value)):
         category = candidates[url]
         root = documents[url]
@@ -1992,6 +2166,16 @@ def parse_inventory(pages):
              "lista-plikow" in url)):
             excluded.append(
                 (url, "supporting catalogue or rules, not another call"))
+            continue
+        if url == primary_overview and overview_title:
+            record = record_from_content(url, overview_title, detail_content(root), category)
+            record["kind"] = "programme-overview"
+            if record["status"] != "expired":
+                record["status"] = "unknown"
+            record["limitations"].append(
+                "The organiser describes self-application. The catalogue rules page "
+                "is unavailable; an open round and its current terms are unverified.")
+            records[record["id"]] = record
             continue
         if category == "jobs":
             boxes = nodes(root, class_name="module_faq_box")
@@ -2015,15 +2199,7 @@ def parse_inventory(pages):
             continue
         content = detail_content(root)
         text = content.text()
-        if re.search(
-                r"nie ma możliwości samodzielnego zgłoszenia|"
-                r"nie wymaga samodzielnego zgłoszenia|"
-                r"nie muszą ubiegać się o nagrodę|"
-                r"do udziału w konkursie są zapraszane osoby wytypowane|"
-                r"pierwszym etapem jest przyznanie przez nas nominacji",
-                text,
-                re.I,
-        ):
+        if _NOMINATION_ONLY.search(text):
             excluded.append((url, "publisher explicitly requires nomination"))
             continue
         specialized = any(
@@ -2044,6 +2220,9 @@ def parse_inventory(pages):
                 re.I,
         ):
             excluded.append((url, "celebration, ceremony or charity activity"))
+            continue
+        if results_only_news(url, title, content):
+            excluded.append((url, "completed results article without a current call"))
             continue
         offers = anchored_offers(content)
         if offers:
@@ -2138,15 +2317,15 @@ def parse_inventory(pages):
     return result
 
 
-def collect():
+def collect(known_news=None):
     if _PHASE_END is not None:
         check_deadline()
-        return parse_inventory(read_pages())
+        return parse_inventory(read_pages(known_news))
     with execution():
         with phase("prepublication", COLLECTION_TIMEOUT):
             attempt = utc_now()
             prepare_collection()
-            records = parse_inventory(read_pages())
+            records = parse_inventory(read_pages(known_news))
             fresh_records(records, [], attempt, utc_now())
             return records
 
@@ -2176,6 +2355,8 @@ def metadata(attempt, previous, records, error=None, checked_at=None):
     }
     if error:
         outcome["failure_stage"] = getattr(error, "stage", "parse")
+    if error is None or previous.get("news_revalidation_version") == 1:
+        outcome["news_revalidation_version"] = 1
     return outcome
 
 
@@ -2332,10 +2513,13 @@ def run_body(publishing):
                                             candidate_records)
                     old, previous = candidate_records, candidate_metadata
                 snapshot = candidate
-            records = collect()
+            recovery_prior = []
+            known_news = (known_news_candidates(old, previous, recovery_prior)
+                          if publishing else known_news_candidates())
+            records = collect(known_news)
             checked = utc_now()
             records = remove_expired_records(records, checked)
-            fresh_records(records, old, attempt, checked)
+            fresh_records(records, recovery_prior + old, attempt, checked)
             outcome = metadata(attempt, previous, records, checked_at=checked)
             desired = {
                 "data.json": serialize(records),
@@ -4738,6 +4922,134 @@ _NATIVE_HANDOFF_STATE = {
 }
 
 
+# Completed issue #501 maintenance owners, in observed order.
+# Run 45966438770, artifact 15183924820, terminal SHA-256 873d9884758abce1851753b21ab2b937fb0d3df1f4e7e9b0d26788a43c3ddc46.
+# Run 45970910663, artifact 15184413815, terminal SHA-256 9929374843a57712e78adf38cbc2c836baa2662a3d19a4b30a96d0a629549637.
+# Run 45972134394, artifact 15187541476, terminal SHA-256 119309043cb9937668995749d61bd9d9416c387fc9e8c494dcc123101fdb6639.
+# Unchanged schema and legacy evidence are inherited from the verified seed.
+_EDU_QA_STATE = {
+    **_NATIVE_HANDOFF_STATE,
+    "completed": 1795772792.749179,
+    "inventory_completed": 1795772792.749179,
+    "observed_at": 1795772792.749179,
+    "starts": [
+        1795769866.039893, 1795769879.4925768, 1795769892.7319603,
+        1795769905.4416952, 1795769918.6568604, 1795770538.5327702,
+        1795770552.0799754, 1795770564.7522929, 1795770577.9401574,
+        1795770591.2671416, 1795772735.7853448, 1795772749.5501845,
+        1795772763.3469403, 1795772777.177056, 1795772790.4742017,
+    ],
+    "until": 1795771029.4525042,
+}
+_EDU_QA_SHA256 = "f6f2113f1598775f626385ed5b591f34c621b02b9df37ab7101e9b250290cfde"
+
+
+# Reviewed issue #537 research 46597216854 and native run 46599849983.
+# Native artifact 15465775445 retains all 101 physical requests and 577 writes.
+# Terminal file SHA-256: 33c196c874c08f3db7dd0dec004a076e98673bf3ef60c6c6bb0e720b7bf0292b.
+# Existing mature-state decoding precedes this exact reviewed MAX handback.
+_NEWS_QA_STATE = {
+    'schema': 3,
+    'family': 'youthopps-frse-publisher-v1',
+    'legacy_hold_history': 'unlogged_fields_unknown',
+    'legacy_access_history_unknown': True,
+    'legacy_rate_history_unknown': True,
+    'legacy_access_observations': [],
+    'research_provenance': {
+        'assessed_http500': {
+            'body_sha256': '598f6e8a8b393bc86654cbbda78ac42c88bd8fc2bfd86dadc95863722c1f7116',
+            'capture': 8843,
+            'closed_response': True,
+            'historical_one_use_guard_pending_preserved': True,
+        },
+        'captures': [
+            {
+                'controller_sha256': 'ba0a3ed96fa19bc1857bfd55ffc5ccf9c787796aacde75606d88f712699262a1',
+                'guard_pending_retained': False,
+                'outcome': 'success',
+                'physical_requests': 4,
+                'port': 8840,
+                'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e',
+            },
+            {
+                'controller_sha256': '988d2452c01ddc80e10906743f1f1761096155751e5bafccad6b2b118f82bc90',
+                'guard_pending_retained': False,
+                'outcome': 'success',
+                'physical_requests': 2,
+                'port': 8841,
+                'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e',
+            },
+            {
+                'controller_sha256': '0be4b5c2b45f26adfed06ab044e6d92aaf9eecde64c3353b7015a768a94ab7f6',
+                'guard_pending_retained': False,
+                'outcome': 'success',
+                'physical_requests': 2,
+                'port': 8842,
+                'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e',
+            },
+            {
+                'controller_sha256': 'd242515056aa0c9a1e40f214c31684076c9a74898cfff6b8f1fa0ecf7b2faddb',
+                'guard_pending_retained': True,
+                'outcome': 'AdapterError',
+                'physical_requests': 2,
+                'port': 8843,
+                'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e',
+            },
+            {
+                'controller_sha256': '63aa134abc9d0c72a9d1c5214661184d59dac2fe6b83ff811e1df992739d6c23',
+                'guard_pending_retained': False,
+                'outcome': 'success',
+                'physical_requests': 3,
+                'port': 8844,
+                'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e',
+            },
+            {
+                'controller_sha256': '1a0602a6db9aeab3626b834553d6b1b624f3b4966596fe08aaa535072a988145',
+                'guard_pending_retained': False,
+                'outcome': 'success',
+                'physical_requests': 4,
+                'port': 8845,
+                'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e',
+            },
+            {
+                'controller_sha256': '4008a71f4bcd1bbd7a6a47cfb2cc00adf33c8166a2969f850f291a7c202ee4cc',
+                'guard_pending_retained': False,
+                'outcome': 'success',
+                'physical_requests': 5,
+                'port': 8846,
+                'source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e',
+            },
+        ],
+        'issue': 'https://github.com/YouthOpps/data-pipeline/issues/384',
+        'legacy_local_sha256': '65b884a839e7682b478ea5f6cd5f7dc62eb8ebd57746922e489fb68cb8ac56b6',
+        'original_source_sha256': '62d601cd7e4a3dc4b8afe5e6bec3419e9feda9d28f3c65b8b801121b00deb93e',
+        'owned_artifact_id': 14252313258,
+        'owned_run_attempt': 1,
+        'owned_run_id': 43918525358,
+        'owned_zip_sha256': '6ec4a6eab273ecfc173b2d442521a169ee8d8a272f4cb8b3fb9b3c0e13f92469',
+    },
+    'starts': [
+        1796112212.6914234,
+        1796112226.2571187,
+        1796112239.9888263,
+        1796112253.5770593,
+        1796112266.7473009,
+    ],
+    'interval': 12.2,
+    'until': 1796110771.777902,
+    'page_gap': 30,
+    'completed': 1796112268.7068183,
+    'inventory_completed': 1796112268.7068183,
+    'blocked': False,
+    'in_flight': False,
+    'legacy_429_history': 'unknown',
+    'observed_429_since_transition': 0,
+    'rate_limit_until': 1794903520.815605,
+    'observed_at': 1796112268.7068183,
+}
+_NEWS_QA_SHA256 = '9b7f1b7915e32ed8419fd0d947ff3e148a8e214f2097adfd191faed3b0453b93'
+
+
 def production_maintenance_state(incoming):
     """Retain reviewed native MAX only after the real newest owned decoder."""
     if os.environ.get("GITHUB_ACTIONS") != "true":
@@ -4758,7 +5070,18 @@ def production_maintenance_state(incoming):
         if (len(encoded) > 16384 or hashlib.sha256(encoded).hexdigest()
                 != _NATIVE_HANDOFF_BINDING["state_sha256"]):
             raise ValueError("Reviewed native MAX bytes changed")
-        return merge_budget(incoming, state)
+        current = validate_budget(copy.deepcopy(_EDU_QA_STATE))
+        payload = json.dumps(current, sort_keys=True, separators=(",", ":"),
+                             allow_nan=False).encode()
+        if hashlib.sha256(payload).hexdigest() != _EDU_QA_SHA256:
+            raise ValueError("Reviewed EDU award QA handback changed")
+        news = validate_budget(copy.deepcopy(_NEWS_QA_STATE))
+        encoded = json.dumps(news, sort_keys=True, separators=(",", ":"),
+                             allow_nan=False).encode()
+        if hashlib.sha256(encoded).hexdigest() != _NEWS_QA_SHA256:
+            raise ValueError("Reviewed news QA handback changed")
+        return merge_budget(merge_budget(merge_budget(incoming, state), current),
+                            news)
     except (ValueError, TypeError, KeyError, AdapterError) as error:
         raise AdapterError("Invalid committed native MAX handoff",
                            "access") from error

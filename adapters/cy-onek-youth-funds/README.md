@@ -415,3 +415,31 @@ main must pass first-legacy and later-modern tests with the delivered workflow
 environment, including missing, null, mismatched, held and pending negatives.
 Binding is not production execution or site delivery. ROOT owns the separate
 enable-before-merge step and sole automatic production collection.
+
+Calendar listing failures retain the assessed HTTP status and inventory page
+in the failure message. Request payloads, nonces and response bodies are not
+written to public diagnostics. All existing access checks and state handling
+apply before this diagnostic is raised.
+
+### November 2026 transient news failure
+
+The official news inventory returned HTTP 500 in production on 28 November.
+A separate, reviewed two-request capture later returned HTTP 200 for robots
+and the same news URL. The original parser accepted twelve news cards and the
+advertised second page. This observation establishes transient availability;
+the complete calendar still requires the normal production collection.
+
+The precise [research handback](https://github.com/YouthOpps/data-pipeline/issues/517#issuecomment-7241880378)
+retains the prior maintenance limits, latest owned production state and all
+fifteen acknowledged research states. Its 234 start observations and strongest
+limits are carried through the existing maintenance merge. The original
+collector, response assessment, pagination and publication remain unchanged.
+
+The subsequent full native test reached four HTTP200 inputs, then the official
+Youth Initiatives page returned HTTP500 twice. Both complete responses state
+`Error establishing a database connection`. The bounded retry candidate remains
+unaccepted while full source collection is unavailable. The precise
+[failed-native handback](https://github.com/YouthOpps/data-pipeline/issues/517#issuecomment-7242204087)
+retains all 242 start observations and strongest limits through the unchanged
+maintenance merge. Last-good records remain available and normal daily checks
+resume after this state transfer.

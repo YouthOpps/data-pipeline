@@ -614,3 +614,23 @@ restoration, phase wrappers, run body and first export with inert publication
 callbacks and virtual 30.001/62/179-second restoration. It reproduces the original
 failure and checks healthy-error export plus real write/close/generation/signal
 fault denial. These are offline controls, not a new native or production run.
+
+## Failed policy evidence retention
+
+A policy failure now attempts to retain its exact schema-validated failed RAM
+snapshot in a bounded GitHub job-log envelope after the original journal
+invalidation, or after verifying the original retained pending owner. Failed
+invalidation prevents logging. The envelope binds the run, attempt, source revision and state
+digest. It preserves pending ownership, MAX limits, holds and unknown-history
+flags without claiming that the snapshot was durably committed or that response
+assessment completed. The strict state schema contains timing and transaction
+identifiers, not publisher response bodies, headers, URLs or credentials.
+
+This review-only evidence is not accepted by normal state restoration. A log
+write failure does not interrupt the original invalidation or reopen access.
+Healthy collection, expiry filtering, publication and owned artifact export are
+unchanged. This is prospective diagnostic custody for issue #554, not recovery
+of the missing December 3 state: full original response inputs and decisive
+assessment evidence are still required where they were not retained. The source
+must remain failed until an independently supported continuity resolution and
+successful normal publication and live indexing exist.

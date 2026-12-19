@@ -20,6 +20,8 @@ import os
 from pathlib import Path
 import re
 import signal
+import socket
+import ssl
 import stat
 import sys
 import time
@@ -429,7 +431,7 @@ def validate(value):
     if value['target'] is not None and value['target'] not in (*URLS, COPYRIGHT_NOTICE):
         raise Stop('Unreviewed target')
     if value['outcome'] not in ('initial_reviewed_state', 'reserved',
-                                'response_assessed'):
+                                'response_assessed', 'no_http_response_assessed'):
         raise Stop('Invalid transaction outcome')
     if value['physical_pending'] and not value['in_flight']:
         raise Stop('Physical owner escaped logical owner')
@@ -1092,6 +1094,11 @@ class WitnessConnection(http.client.HTTPSConnection):
         self.witness = witness
         super().__init__(host, **kwargs)
 
+    def connect(self):
+        self.witness["connection_started"] = True
+        super().connect()
+        self.witness["connection_established"] = True
+
     def response_class(self, *args, **kwargs):
         return WitnessResponse(*args, witness=self.witness, **kwargs)
 
@@ -1100,6 +1107,7 @@ class WitnessConnection(http.client.HTTPSConnection):
         # Connecting through an existing proxy may already have parsed CONNECT.
         self.witness.update(statuses=[], status_line_eof=False,
                             response_file_closed=False, connection_closed=False)
+        self.witness["response_started"] = True
         return super().getresponse()
 
     def close(self):
@@ -1195,7 +1203,9 @@ def _request(journal, url):
                'request_headers': list(req.header_items()), 'headers': [],
                'segments': []}
     receipt['transport'] = {
-        "statuses": [], "status_line_eof": False, "response_file_closed": False,
+        "connection_started": False, "connection_established": False,
+        "response_started": False, "statuses": [], "status_line_eof": False,
+        "response_file_closed": False,
         "connection_closed": False, "opener_disconnected": False,
     }
     req._source_transport_witness = receipt['transport']
@@ -1305,6 +1315,14 @@ def _request(journal, url):
         if not isinstance(error, RateLimited):
             GATE_FAILED = True
         receipt['error'] = type(error).__name__
+        if isinstance(error, urllib.error.URLError):
+            # Never log a raw reason: proxy names, certificates or URLs may occur there.
+            reason = error.reason
+            for kind in (ssl.SSLCertVerificationError, ssl.SSLError, socket.gaierror,
+                         ConnectionRefusedError, ConnectionResetError, TimeoutError):
+                if isinstance(reason, kind):
+                    receipt["transport"]["url_error_reason"] = kind.__name__
+                    break
         raise
 
 
@@ -1560,6 +1578,73 @@ def check_run(row, workflow_id, run_id, attempt, head):
         raise Stop("Untrusted exact source workflow attempt")
 
 
+# Exact failed receipts are reviewed in issue #528.
+REVIEWED_PREACCESS_FAILURES = {45925739668: {'head': 'd0c2731027b50c6e85928883133c38cfe8153053',
+               'jobs_sha256': 'dbf23a60b9e65518f67cf3b2b697b5482e70f5efe2034cca79f27d528172da42'},
+ 45965782420: {'head': 'bcba06a710c6f21c722f9ee3c2691c9180b944b1',
+               'jobs_sha256': 'eb7a3bdb05296e1339c81fd64c8b589feb3514df1da90df441e5e9776bfefbe3'},
+ 46094670178: {'head': 'a9451c5a168699394f80c361230e0af0dd17067d',
+               'jobs_sha256': '727577a6fd50adc0a78e2dfc97225387a5cf3cb6de033dce77977783c6c76cf9'}}
+
+
+def verify_preaccess_failure(run, jobs):
+    """Authenticate finite failed preflight attempts without inventing state."""
+    expected = REVIEWED_PREACCESS_FAILURES[run['id']]
+    if (run['run_attempt'] != 1 or run['head_sha'] != expected['head']
+            or run.get('conclusion') != 'failure'
+            or digest(canonical(jobs)) != expected['jobs_sha256']):
+        raise Stop('Reviewed pre-access failure changed')
+    artifacts = workflow_api(f"/actions/runs/{run['id']}/artifacts?per_page=100")
+    if artifacts.get('total_count') != 0 or artifacts.get('artifacts') != []:
+        raise Stop('Reviewed pre-access artifact inventory changed')
+
+
+REVIEWED_NO_RESPONSE_RECEIPT = {'close_error': None,
+ 'completion': 135.616087067,
+ 'completion_clock_error': None,
+ 'error': 'URLError',
+ 'read_error': None,
+ 'request_id': 'b80a7384cdaa4cedb9e605777aff5325',
+ 'start': 133.870942718,
+ 'status': None,
+ 'transport': {'connection_closed': True,
+               'opener_disconnected': False,
+               'response_file_closed': False,
+               'status_line_eof': False,
+               'statuses': []},
+ 'url': 'https://www.ens.psl.eu/une-formation-d-exception/admission-concours/international/concours-selection-internationale',
+ 'wall_completion': 1795658526.9295967,
+ 'wall_start': 1795658525.1844518}
+
+
+def settle_reviewed_no_response(state, owner, record):
+    """Assess one closed historical transaction with no observed HTTP response."""
+    if owner[1] != 45739453421:
+        return state
+    if (digest(canonical(REVIEWED_NO_RESPONSE_RECEIPT))
+            != '76700c9faad4d1d7b79c47ee4a18db319937773911900842a2b149487cbbd02f'
+            or owner[2:] != (1, '5f4d0f7c6b485a88e9f2901d6fe515ca5c1094db')
+            or record['id'] != 15080258456
+            or record['digest'] != 'sha256:0e6b04e2fda9b3a4282be4e841a29f7f16bead3cb435fba7f8ebe605b0e81a9c'
+            or digest(canonical(state)) != '879e1afe234448adf75bd6c4f873ee718a6c363da5219ab6f5ff5eef8130ef49'):
+        raise Stop('Reviewed no-response receipt or state changed')
+    result = copy.deepcopy(state)
+    # CPython 3.12.16 wrapped the original request-phase OSError before
+    # getresponse. The exact log records no status and successful closure.
+    # Its DNS/TLS/send subtype stays unknown; ordinary retries are unchanged.
+    completed = REVIEWED_NO_RESPONSE_RECEIPT['wall_completion']
+    result['completed'] = max(result['completed'], completed)
+    result['observed_at'] = max(result['observed_at'], completed)
+    result['inventory_completed'] = max(result['inventory_completed'], completed)
+    result['not_before'] = max(result['not_before'], completed + result['interval'])
+    result['completed_physical_id'] = result['physical_id']
+    result['completed_logical_id'] = result['logical_id']
+    result['in_flight'] = False
+    result['physical_pending'] = False
+    result['outcome'] = 'no_http_response_assessed'
+    return validate(result)
+
+
 def workflow_history(binding):
     """Order terminal producer attempts by original exact-attempt job completion."""
     workflow_id, current_id, current_attempt, current_head = binding
@@ -1612,7 +1697,10 @@ def workflow_history(binding):
                     if not 0 <= begin <= end <= time.time() + 1:
                         raise Stop("Invalid prior job chronology")
                     ends.append(end)
-                complete.append((max(ends), run_id, attempt, head))
+                if run_id in REVIEWED_PREACCESS_FAILURES:
+                    verify_preaccess_failure(exact, jobs)
+                else:
+                    complete.append((max(ends), run_id, attempt, head))
         if len(scanned) >= count:
             if len(scanned) != count or current_id not in scanned:
                 raise Stop("The complete list does not contain the current source attempt")
@@ -1663,6 +1751,7 @@ def artifact_bytes(artifact_id, expected):
 
 
 def owned_state(owner):
+    receipt_owner = owner
     _, run_id, attempt, head = owner
     inventory = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
     rows = inventory["artifacts"]
@@ -1703,7 +1792,7 @@ def owned_state(owner):
     state = validate(state_envelope["state"])
     if digest(canonical(state)) != state_envelope["state_sha256"]:
         raise Stop("Newest exact owned state has changed bytes")
-    return state
+    return settle_reviewed_no_response(state, receipt_owner, record)
 
 
 def exact_fields(row, expected, label):

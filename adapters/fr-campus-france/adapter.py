@@ -1584,7 +1584,9 @@ def locked_budget():
 def load_budget():
     raw = journal_read()
     if not raw and _GUARD_CREATED and journal_creation_allowed():
-        return empty_budget(time.time())
+        if _GUARD_RESTORE_INCOMING is None:
+            raise AdapterError("Verified restore owner missing", "access")
+        return copy.deepcopy(validate_budget(_GUARD_RESTORE_INCOMING))
     if len(raw) > 16384:
         raise AdapterError("Oversized publisher pacing state", "access")
     try:
@@ -1628,7 +1630,135 @@ def workflow_api(path):
         ) from None
 
 
+_QA_REF = "refs/heads/qa/campus543-native"
+_QA_WORKFLOW = ".github/workflows/qa-campus543-native.yml"
+_QA_OBSERVER = ".github/qa/campus543-native.py"
+_QA_AUTHORITY = None
+_QA_ADMITTED = None
+_QA_FIRST_WIRE_CHECKED = False
+_QA_PREDECESSOR = (46579398219, 1, SOURCE_ID)
+
+
+def native_qa_context():
+    return os.environ.get("GITHUB_REF") == _QA_REF
+
+
+def native_qa_admission():
+    """Admit only the reviewed nonpublishing hosted observer and real job."""
+    global _QA_ADMITTED
+    authority = _QA_AUTHORITY
+    if (
+        not native_qa_context()
+        or os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("GITHUB_REPOSITORY") != "YouthOpps/data-pipeline"
+        or os.environ.get("DATA_SOURCE_TOKEN")
+        or _PUBLISHING
+        or "--publish" in sys.argv
+        or os.environ.get("GITHUB_JOB") != "native"
+        or os.environ.get("GITHUB_EVENT_NAME") != "push"
+        or os.environ.get("CAMPUS_FRANCE_QA_OBSERVER_PATH") != _QA_OBSERVER
+        or type(authority) is not dict
+        or set(authority) != {
+            "evidence", "observer_sha256", "workflow_blob", "expires_at"
+        }
+        or type(authority.get("expires_at")) is not int
+        or time.time() >= authority["expires_at"]
+        or not re.fullmatch(
+            r"https://github\.com/YouthOpps/data-pipeline/issues/543#issuecomment-[1-9][0-9]*",
+            authority.get("evidence", ""),
+        )
+    ):
+        raise AdapterError("Reviewed hosted native authority is OFF", "access")
+    head = os.environ.get("GITHUB_SHA", "")
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    if (
+        not re.fullmatch("[0-9a-f]{40}", head)
+        or not re.fullmatch("[1-9][0-9]*", run)
+        or os.environ.get("GITHUB_RUN_ATTEMPT") != "1"
+        or os.environ.get("GITHUB_WORKFLOW_SHA") != head
+        or os.environ.get("GITHUB_WORKFLOW_REF")
+        != "YouthOpps/data-pipeline/" + _QA_WORKFLOW + "@" + _QA_REF
+    ):
+        raise AdapterError("Native workflow identity changed", "access")
+    run = int(run)
+    source = "adapters/" + SOURCE_ID + "/adapter.py"
+    test = "adapters/" + SOURCE_ID + "/test_adapter.py"
+    root = os.environ.get("GITHUB_WORKSPACE", "")
+    if not root or os.path.realpath(__file__) != os.path.join(root, source):
+        raise AdapterError("Native checkout location changed", "access")
+    for path in (source, test, _QA_OBSERVER):
+        raw, _ = verified_code(head, path)
+        with open(os.path.join(root, path), "rb") as stream:
+            local = stream.read(1000001)
+        if raw != local:
+            raise AdapterError("Native executing bytes changed", "access")
+        if path == test and hashlib.sha256(raw).hexdigest() != (
+            "cfe4b277f9bef00580dce5cfea009d834cea986786374a4660cd1400e729c1ae"
+        ):
+            raise AdapterError("Original native test changed", "access")
+        if path == _QA_OBSERVER and hashlib.sha256(raw).hexdigest() != authority[
+            "observer_sha256"
+        ]:
+            raise AdapterError("Native observer changed", "access")
+    if verified_code(head, _QA_WORKFLOW)[1] != authority["workflow_blob"]:
+        raise AdapterError("Native workflow bytes changed", "access")
+    exact = workflow_api(f"/actions/runs/{run}/attempts/1")
+    if (
+        exact.get("id") != run
+        or exact.get("run_attempt") != 1
+        or exact.get("head_sha") != head
+        or exact.get("head_branch") != _QA_REF.removeprefix("refs/heads/")
+        or exact.get("path") != _QA_WORKFLOW
+        or exact.get("status") != "in_progress"
+        or exact.get("repository", {}).get("full_name")
+        != "YouthOpps/data-pipeline"
+        or exact.get("head_repository", {}).get("full_name")
+        != "YouthOpps/data-pipeline"
+    ):
+        raise AdapterError("Native actual attempt changed", "access")
+    inventory = workflow_api(
+        f"/actions/workflows/{exact['workflow_id']}/runs"
+        "?branch=qa/campus543-native&per_page=100"
+    )
+    attempts = inventory.get("workflow_runs")
+    if (
+        inventory.get("total_count") != 1
+        or not isinstance(attempts, list)
+        or len(attempts) != 1
+        or attempts[0].get("id") != run
+        or attempts[0].get("run_attempt") != 1
+        or attempts[0].get("head_sha") != head
+    ):
+        raise AdapterError("Native one-use workflow inventory changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run}/attempts/1/jobs?per_page=100")
+    rows = jobs.get("jobs")
+    if (
+        jobs.get("total_count") != 1
+        or not isinstance(rows, list)
+        or len(rows) != 1
+        or any(
+            rows[0].get(key) != value
+            for key, value in {
+                "run_id": run, "run_attempt": 1, "head_sha": head,
+                "name": "native", "status": "in_progress",
+            }.items()
+        )
+    ):
+        raise AdapterError("Native actual job changed", "access")
+    _QA_ADMITTED = (run, 1, head)
+    return run, 1
+
+
 def current_run_identity():
+    if native_qa_context():
+        if _QA_ADMITTED is None:
+            return native_qa_admission()
+        expected = tuple(os.environ.get(k) for k in (
+            "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA"
+        ))
+        if expected != tuple(map(str, _QA_ADMITTED)):
+            raise AdapterError("Native export identity changed", "access")
+        return _QA_ADMITTED[:2]
     if (
         os.environ.get("GITHUB_REPOSITORY") != "YouthOpps/data-pipeline"
         or os.environ.get("GITHUB_REF") != "refs/heads/main"
@@ -1771,6 +1901,45 @@ def completed_identity(run, expected=None, revision=None):
         ) from None
 
 
+# Issue 543: the exact pre-request gap requires an independent decision.
+_ARTIFACT_PREWIRE = {
+    46883050285: {
+        "attempt": 1,
+        "completed_at": "2026-12-02T12:39:05Z",
+        "head": "903983748b6399b6eb4f72407c96489ef2a9126c",
+        "job_id": 143466881609,
+        "log_sha256": "e3d222282a2c0977a8b844ec7e5e30b0b9a4edc7541367502150bf68f04602f1",
+        "run_id": 46883050285,
+        "run_started_at": "2026-12-02T12:37:59Z",
+        "started_at": "2026-12-02T12:38:02Z",
+        "source_blob": "0e6ebd105b2756e55eab0179b76161665a1bb7bd",
+        "source_sha256": "5f2c8bb8d21399a570f0d66147c85f8fb3c76ef5ac9f7dff6e91d1ccc439a0ad",
+        "workflow_blob": "eec160b01d516ce2ff7b2950bf614f10ef23c661",
+    },
+}
+_ARTIFACT_PREWIRE_SHA = "ed3bb94ce619d9cb9299b1e35b1b3dd49d29f5fbe9c83fb9e474d21abcf2d305"
+_ARTIFACT_PREWIRE_DECISION = (
+    "https://github.com/YouthOpps/data-pipeline/issues/543#issuecomment-7371295765"
+)
+
+
+def artifact_prewire_pins():
+    decision = _ARTIFACT_PREWIRE_DECISION
+    if (
+        not isinstance(decision, str)
+        or not re.fullmatch(
+            r"https://github\.com/YouthOpps/data-pipeline/issues/543#issuecomment-[1-9][0-9]*",
+            decision,
+        )
+        or hashlib.sha256(canonical_state(_ARTIFACT_PREWIRE)).hexdigest()
+        != _ARTIFACT_PREWIRE_SHA
+    ):
+        raise AdapterError(
+            "Reviewed artifact pre-request transition is OFF", "access"
+        )
+    return _ARTIFACT_PREWIRE
+
+
 def latest_family_run():
     reviewed_transition()
     scan_family_history()
@@ -1778,9 +1947,19 @@ def latest_family_run():
         raise AdapterError(
             "Campus France finite ancestry incomplete", "access"
         )
+    artifact_gaps = artifact_prewire_pins()
+    if not set(artifact_gaps) <= set(r[2] for r in _FAMILY_HISTORY):
+        raise AdapterError("Artifact pre-request ancestry incomplete", "access")
     _PREWIRE_CHAIN_ENDS.clear()
+    for row in _FAMILY_HISTORY:
+        if row[2] in artifact_gaps:
+            _PREWIRE_CHAIN_ENDS.append(
+                verify_finite_gap(row[2:], artifact_gaps[row[2]])
+            )
     for row in reversed(_FAMILY_HISTORY):
         identity = row[2:]
+        if identity[0] in artifact_gaps:
+            continue
         if identity[0] in _FINITE_PREWIRE:
             _PREWIRE_CHAIN_ENDS.append(verify_finite_gap(identity))
             continue
@@ -1791,7 +1970,10 @@ def latest_family_run():
 def scan_family_history():
     global _FAMILY_HISTORY
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
-    current = current_run_identity() if hosted else (None, None)
+    native_qa = native_qa_context()
+    if native_qa:
+        native_qa_admission()
+    current = current_run_identity() if hosted and not native_qa else (None, None)
     all_rows = []
     seen = set()
     total = None
@@ -1866,7 +2048,7 @@ def scan_family_history():
         raise AdapterError(
             "Campus France family inventory bound exceeded", "access"
         )
-    if hosted and not present:
+    if hosted and not native_qa and not present:
         raise AdapterError("Current Campus France run absent", "access")
     _FAMILY_HISTORY = sorted(all_rows)
     if len(_FAMILY_HISTORY) > 1 and any(
@@ -1898,7 +2080,11 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             response = _OPENER.open(request, timeout=request_timeout())
         except urllib.error.HTTPError as error:
             response = error
-        with response:
+        with assessed_response(response, False, False):
+            if response.status == 429 or response.status >= 500:
+                raise WorkflowMetadataError(
+                    "http_status", route="artifacts", status=response.status
+                )
             if response.status != 302:
                 raise ValueError("Expected artifact redirect")
             destinations = response.headers.get_all("Location", [])
@@ -1928,6 +2114,10 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             raise ValueError("Literal artifact address")
         # Signed URL is never stored or included in exceptions; no auth header.
         status, _, body = request_bytes(destination, byte_limit=32768)
+        if status == 429 or status >= 500:
+            raise WorkflowMetadataError(
+                "http_status", route="artifacts", status=status
+            )
         if status != 200 or len(body) > 32768:
             raise ValueError("Invalid artifact response")
         if digest is not None:
@@ -1949,6 +2139,10 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             raw = archive.read(entry)
         envelope = json.loads(raw)
         return decode_owned_payload(identity, artifact_id, envelope)
+    except WorkflowMetadataError:
+        raise
+    except (urllib.error.URLError, TimeoutError, ConnectionError):
+        raise WorkflowMetadataError("transport", route="artifacts") from None
     except Exception:
         raise AdapterError(
             ("Invalid or unavailable family pacing artifact"), ("access")
@@ -1972,7 +2166,9 @@ def restore_family_artifact():
         older = [
             r
             for r in _FAMILY_HISTORY
-            if r[0] < current[0] and r[2] not in _FINITE_PREWIRE
+            if r[0] < current[0]
+            and r[2] not in _FINITE_PREWIRE
+            and r[2] not in artifact_prewire_pins()
         ]
         if not older:
             raise AdapterError(
@@ -1980,6 +2176,9 @@ def restore_family_artifact():
             )
         _PREWIRE_CHAIN_ENDS.append(current[0])
         identity = older[-1][2:]
+    if native_qa_context() and identity != _QA_PREDECESSOR:
+        raise AdapterError("Native predecessor changed", "access")
+    incoming = native_handoff_floor(incoming, identity)
     incoming = apply_reviewed_floor(incoming)
     for end in _PREWIRE_CHAIN_ENDS:
         incoming["not_before"] = max(incoming["not_before"], end + 120)
@@ -2774,6 +2973,7 @@ _GUARD_COLLECTION_ID = None
 _GUARD_NEW_DIRECTORY = False
 _GUARD_FAILED_STATE = None
 _GUARD_REMOTE_INITIALIZING = False
+_GUARD_RESTORE_INCOMING = None
 
 
 def journal_generation(info):
@@ -3170,7 +3370,13 @@ def journal_invalidate():
 
 def journal_preopener():
     """Final publisher authority check, after request construction."""
-    global _LOCAL_FIRST_WIRE_VERIFIED
+    global _LOCAL_FIRST_WIRE_VERIFIED, _QA_FIRST_WIRE_CHECKED
+    if native_qa_context() and not _QA_FIRST_WIRE_CHECKED:
+        workflow_mode_guard()
+        native_qa_admission()
+        if latest_family_run() != _QA_PREDECESSOR:
+            raise AdapterError("Native predecessor changed before access", "access")
+        _QA_FIRST_WIRE_CHECKED = True
     if (
         os.environ.get("GITHUB_ACTIONS") != "true"
         and not _LOCAL_FIRST_WIRE_VERIFIED
@@ -3343,14 +3549,16 @@ def journal_mark_mature():
 @contextlib.contextmanager
 def journal_restore_scope(incoming):
     """Authorize creation only from the original verified incoming state."""
-    global _GUARD_REMOTE_INITIALIZING
+    global _GUARD_REMOTE_INITIALIZING, _GUARD_RESTORE_INCOMING
     validate_budget(incoming)
     if _GUARD_REMOTE_INITIALIZING:
         raise AdapterError("Nested publisher restore refused", "access")
     _GUARD_REMOTE_INITIALIZING = True
+    _GUARD_RESTORE_INCOMING = copy.deepcopy(incoming)
     try:
         yield
     finally:
+        _GUARD_RESTORE_INCOMING = None
         _GUARD_REMOTE_INITIALIZING = False
 
 
@@ -3956,11 +4164,16 @@ def execution():
         yield
     finally:
         try:
-            journal_finish()
+            if native_qa_context():
+                with phase("export", EXPORT_TIMEOUT):
+                    export_family_artifact()
         finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, previous)
-            _RUN_END = None
+            try:
+                journal_finish()
+            finally:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, previous)
+                _RUN_END = None
 
 
 @contextlib.contextmanager
@@ -4353,6 +4566,7 @@ def workflow_mode_guard():
     expected = (
         "active"
         if os.environ.get("GITHUB_ACTIONS") == "true"
+        and not native_qa_context()
         else "disabled_manually"
     )
     if (
@@ -4365,9 +4579,10 @@ def workflow_mode_guard():
         )
 
 
-def verify_finite_gap(identity):
+def verify_finite_gap(identity, pin=None):
     run, attempt, source = identity
-    pin = _FINITE_PREWIRE[run]
+    if pin is None:
+        pin = _FINITE_PREWIRE[run]
     row = _IDENTITIES[(run, attempt)]
     if (
         attempt != 1
@@ -4464,6 +4679,212 @@ def upgrade_legacy_budget(value):
     return validate_budget(upgraded)
 
 
+_NATIVE543_HANDOFF = {
+    "evidence": "https://github.com/YouthOpps/data-pipeline/issues/543#issuecomment-7371905045",
+    "run_id": 47061396947,
+    "attempt": 1,
+    "head": "5f0b611dcc1289bc228fb3c2279908980a99595c",
+    "workflow_id": 439321546,
+    "job_id": 144097508140,
+    "completed_at": "2026-12-03T07:56:01Z",
+    "artifact_id": 15697208607,
+    "artifact_digest": "sha256:876ee4284b2e2f7176ae2eb0d8f3b14929de210fa5e9fe27d989d393ca1b413f",
+    "state_sha256": "b0dc87454d5e48d572ab27313a860894e7f9ca5d8d6dd020a74fecddcf68ce50",
+    "state": {
+        "blocked": False,
+        "completed": 1796284553.7887676,
+        "completed_flight_id": "997f1da8de2dec140553c268de886ba5",
+        "completed_request_id": "f9770dcbd9a3791c16627c55698ad99c",
+        "family": "youthopps-campus-france-publisher-v1",
+        "flight_id": "997f1da8de2dec140553c268de886ba5",
+        "flight_kind": "policy",
+        "flight_started": 1796284345.7470024,
+        "in_flight": False,
+        "interval": 12.2,
+        "last_inventory_completed": 1796284553.763327,
+        "legacy_policy_history_unknown": True,
+        "legacy_rate_history_unknown": True,
+        "not_before": 1796284565.9887676,
+        "observed_at": 1796284553.7887676,
+        "page_interval": 30,
+        "rate_limit_strikes": 0,
+        "rate_limit_until": 0,
+        "request_id": "f9770dcbd9a3791c16627c55698ad99c",
+        "request_inventory": True,
+        "request_outcome": "response_assessed",
+        "request_started": 1796284552.9575038,
+        "schema": 3,
+        "starts": [
+            1796284496.4150686,
+            1796284509.4689398,
+            1796284522.1689246,
+            1796284552.9575038,
+        ],
+    },
+}
+
+
+def native_handoff_floor(incoming, identity):
+    """Preserve the accepted genuine native terminal owner before production."""
+    if native_qa_context():
+        return incoming
+    proof = _NATIVE543_HANDOFF
+    required = {
+        "evidence",
+        "run_id",
+        "attempt",
+        "head",
+        "workflow_id",
+        "job_id",
+        "completed_at",
+        "artifact_id",
+        "artifact_digest",
+        "state_sha256",
+        "state",
+    }
+    if (
+        type(proof) is not dict
+        or set(proof) != required
+        or proof["attempt"] != 1
+        or not re.fullmatch(
+            r"https://github\.com/YouthOpps/data-pipeline/issues/543#issuecomment-[1-9][0-9]*",
+            proof.get("evidence", ""),
+        )
+        or not re.fullmatch("[0-9a-f]{40}", proof.get("head", ""))
+        or not re.fullmatch(
+            "sha256:[0-9a-f]{64}", proof.get("artifact_digest", "")
+        )
+        or any(
+            type(proof.get(k)) is not int or proof[k] <= 0
+            for k in ("run_id", "workflow_id", "job_id", "artifact_id")
+        )
+    ):
+        raise AdapterError(
+            "Accepted native terminal handback is OFF", "access"
+        )
+    floor = validate_budget(copy.deepcopy(proof["state"]))
+    if (
+        hashlib.sha256(canonical_state(floor)).hexdigest()
+        != proof["state_sha256"]
+    ):
+        raise AdapterError("Native terminal state digest changed", "access")
+    if identity == _QA_PREDECESSOR:
+        verify_native_handoff(proof)
+    else:
+        successor = _IDENTITIES.get(identity[:2], {})
+        began = datetime.fromisoformat(
+            successor["run_started_at"].replace("Z", "+00:00")
+        )
+        ended = datetime.fromisoformat(
+            proof["completed_at"].replace("Z", "+00:00")
+        )
+        if began <= ended or any(
+            incoming[k] < floor[k]
+            for k in (
+                "completed",
+                "interval",
+                "page_interval",
+                "rate_limit_until",
+                "rate_limit_strikes",
+                "last_inventory_completed",
+            )
+        ):
+            raise AdapterError(
+                "Newer owned state lost native restrictions", "access"
+            )
+        if floor["blocked"] and not incoming["blocked"]:
+            raise AdapterError(
+                "Newer owned state lost native refusal", "access"
+            )
+    return merge_budgets(
+        incoming, floor, max(incoming["observed_at"], floor["observed_at"])
+    )
+
+
+def verify_native_handoff(proof):
+    run, attempt = proof["run_id"], proof["attempt"]
+    exact = workflow_api(f"/actions/runs/{run}/attempts/{attempt}")
+    if any(
+        exact.get(k) != v
+        for k, v in {
+            "id": run,
+            "run_attempt": attempt,
+            "head_sha": proof["head"],
+            "workflow_id": proof["workflow_id"],
+            "path": _QA_WORKFLOW,
+            "head_branch": _QA_REF.removeprefix("refs/heads/"),
+            "status": "completed",
+            "conclusion": "success",
+        }.items()
+    ) or any(
+        exact.get(k, {}).get("full_name") != "YouthOpps/data-pipeline"
+        for k in ("repository", "head_repository")
+    ):
+        raise AdapterError("Accepted native attempt changed", "access")
+    jobs = workflow_api(
+        f"/actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"
+    )
+    rows = jobs.get("jobs")
+    if (
+        jobs.get("total_count") != 1
+        or not isinstance(rows, list)
+        or len(rows) != 1
+    ):
+        raise AdapterError("Accepted native job inventory changed", "access")
+    if any(
+        rows[0].get(k) != v
+        for k, v in {
+            "id": proof["job_id"],
+            "run_id": run,
+            "run_attempt": attempt,
+            "head_sha": proof["head"],
+            "name": "native",
+            "status": "completed",
+            "conclusion": "success",
+            "completed_at": proof["completed_at"],
+        }.items()
+    ):
+        raise AdapterError("Accepted native job changed", "access")
+    artifacts = workflow_api(f"/actions/runs/{run}/artifacts?per_page=100")
+    rows = artifacts.get("artifacts")
+    if (
+        not isinstance(rows, list)
+        or artifacts.get("total_count") != len(rows)
+        or len(rows) > 100
+    ):
+        raise AdapterError(
+            "Accepted native artifact inventory changed", "access"
+        )
+    owned = [x for x in rows if x.get("name") == _ARTIFACT_NAME + "-1"]
+    if len(owned) != 1:
+        raise AdapterError("Accepted native owned artifact absent", "access")
+    item = owned[0]
+    if (
+        item.get("id") != proof["artifact_id"]
+        or item.get("expired") is not False
+        or item.get("digest") != proof["artifact_digest"]
+        or item.get("workflow_run", {}).get("id") != run
+        or item["workflow_run"].get("head_sha") != proof["head"]
+        or item["workflow_run"].get("head_branch")
+        != _QA_REF.removeprefix("refs/heads/")
+    ):
+        raise AdapterError(
+            "Accepted native artifact ownership changed", "access"
+        )
+    previous_identity = _IDENTITIES.get((run, attempt))
+    _IDENTITIES[(run, attempt)] = exact
+    try:
+        state = download_inert_artifact(
+            (run, attempt, SOURCE_ID), item["id"], item["digest"]
+        )
+    finally:
+        if previous_identity is None:
+            _IDENTITIES.pop((run, attempt), None)
+        else:
+            _IDENTITIES[(run, attempt)] = previous_identity
+    if canonical_state(state) != canonical_state(proof["state"]):
+        raise AdapterError("Accepted native terminal bytes changed", "access")
+
 def apply_reviewed_floor(incoming):
     reviewed_transition()
     floor = validate_budget(copy.deepcopy(_KNOWN_FLOOR))
@@ -4478,10 +4899,17 @@ def apply_reviewed_floor(incoming):
             )
         ):
             raise AdapterError("Campus France hosted handoff is OFF", "access")
+        hosted_floor = validate_budget(_CAMPUS417_HOSTED_FLOOR)
+        # Joining historical evidence must not make its owner newer than the
+        # genuine current predecessor or accepted native terminal owner.
         floor = merge_budgets(
-            floor, validate_budget(_CAMPUS417_HOSTED_FLOOR), time.time()
+            floor,
+            hosted_floor,
+            max(floor["observed_at"], hosted_floor["observed_at"]),
         )
-    return merge_budgets(incoming, floor, time.time())
+    return merge_budgets(
+        incoming, floor, max(incoming["observed_at"], floor["observed_at"])
+    )
 
 
 def verified_predecessor_artifact(identity):

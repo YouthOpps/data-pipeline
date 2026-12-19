@@ -343,3 +343,62 @@ restore their newest authentic production artifact. They require the exact
 already-reviewed continuation on that owner's immutable source and refuse
 lost timing state. The first handoff uses the separate maintainer approval
 that bound this source and its genuine QA lineage.
+
+If a browse page has no native inventory configuration or more than one, collection stops. Failure metadata gives the configuration count, requested inventory type and page, and a SHA-256 fingerprint of the decoded HTML encoded as UTF-8. The response text is kept out of the public error message.
+
+## Robots response investigation — issue #524
+
+The 28 November production attempt received nonempty robots text without a
+user-agent group, and preserved twelve last-good records. The original body
+was not retained, so its exact cause remains unconfirmed. A separately reviewed
+single-request GitHub Actions observation used the original transport and
+retained state. It returned HTTP 200 and a 92-byte valid robots document with
+only MSNBot and bingbot groups. The unchanged parser accepted it for YouthOpps.
+No policy rule was relaxed. Future invalid responses report classification,
+character count and SHA-256 without copying the response into public metadata.
+
+The producer imports the exact reviewed observation's timing through
+`YFE_ROBOTS_RESEARCH_HANDOFF`. It authenticates the retired single-use research
+workflow, exact job inventory and artifact digest, and merges the full retained
+constraints by MAX and request-start union. Subsequent producer revisions must
+carry the same marker and retain the resulting bounds. The prior unknown 429
+history, refusal state and stronger pacing remain effective.
+
+Research https://github.com/YouthOpps/data-pipeline/actions/runs/46164244636
+retained encrypted headers/body, complete state snapshots and actual transport
+receipts in artifact 15271221284 with SHA-256
+`bc32ffbf0ad761fd3a974a605c9da736705712c04352e2dff990cea0d7d6622d`.
+This scoped maintenance preserves opportunity parsing, identity, publication
+and expiry. A fresh complete production refresh and live indexing remain the
+acceptance evidence for recovery; the single robots observation is not a full
+native collection.
+
+The first resumed producer accepted the opening inventory and all fourteen
+details, then received malformed HTML for the closing inventory. Its exact
+body was not retained. A second bounded inventory observation returned a valid
+fourteen-record page. The subsequent original native test completed both
+inventory passes and all fourteen details, retaining seventeen HTTP 200
+responses, their headers and actual closure timings before interpretation.
+Its fourteen raw and twelve expiry-filtered records passed the current website
+consumer by exact ID set, together with empty and wrong-source controls.
+
+The final continuation authenticates that full native owner and carries the
+MAX and start union of every intervening retained observation. Full input
+capture https://github.com/YouthOpps/data-pipeline/actions/runs/46166570202
+is retained in artifact 15271898476, SHA-256
+`4b65864b485ace27c35ee0e83d0a1263a9d580a608fa375c40b35ae94cff202b`.
+Header-only encrypted envelopes include the full headers and an empty body;
+their zero body-byte counters do not indicate missing headers. The exact old
+malformed response remains unconfirmed. This continuation does not relax the
+complete closing-inventory comparison or robots assessment.
+
+### Malformed robots response diagnostics
+
+The 29 November scheduled refresh received an HTML robots response without a
+user-agent group. Issue #532 adds the number of HTML title elements, a fixed
+recognized error-title label, and the normalized title length and SHA-256 to
+the existing failure message. Unknown or ambiguous titles use `unrecognized`.
+Arbitrary title text and response bodies are not logged. Labels describe only
+the failed response and do not change access decisions. All malformed-policy
+rejection, transport, pacing and collection behavior remains in force. The
+original failed HTML was not retained, so its exact cause remains unknown.

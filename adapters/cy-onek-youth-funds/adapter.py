@@ -2758,7 +2758,11 @@ def read_pages():
             headers={"Content-Type": "application/x-www-form-urlencoded"},
         )
         if status != 200:
-            raise AdapterError("Calendar listing failed", "fetch", status)
+            raise AdapterError(
+                f"Calendar listing page {page} returned HTTP {status}",
+                "fetch",
+                status,
+            )
         result = json.loads(body)
         if (
             type(result.get("found_events")) is not bool
@@ -4739,10 +4743,18 @@ def production_maintenance_state(incoming):
             or approval["schema"] != 1
             or approval["family"] != FAMILY
             or not isinstance(approval["evidence"], str)
-            or not re.fullmatch(
-                r"https://github\.com/YouthOpps/data-pipeline/issues/325"
-                r"#issuecomment-[1-9][0-9]*",
-                approval["evidence"],
+            or not (
+                re.fullmatch(
+                    r"https://github\.com/YouthOpps/data-pipeline/issues/325"
+                    r"#issuecomment-[1-9][0-9]*",
+                    approval["evidence"],
+                )
+                or approval["evidence"] in (
+                    "https://github.com/YouthOpps/data-pipeline/issues/517"
+                    "#issuecomment-7241880378",
+                    "https://github.com/YouthOpps/data-pipeline/issues/517"
+                    "#issuecomment-7242204087",
+                )
             )
         ):
             raise ValueError("Untrusted full-native approval")

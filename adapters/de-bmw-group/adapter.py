@@ -801,6 +801,19 @@ def read_frontier(route, passes_left):
     return records
 
 
+def policy_fingerprint(main):
+    """Exclude only the screen-reader hint describing a new-window link."""
+    for link in main.find("a"):
+        if link.attrs.get("target") != "_blank":
+            continue
+        descriptions = link.attrs.get("aria-describedby", "").split()
+        for hint in link.find("span", css="sr-only"):
+            if (hint.attrs.get("id") in descriptions
+                    and hint.children == ["(opens in a new window)"]):
+                hint.children.clear()
+    return hashlib.sha256(clean(main.text()).encode()).hexdigest()
+
+
 def collect_body():
     ("Reconcile two complete native basic-facts frontiers "
      "without detail crawling.")
@@ -828,13 +841,11 @@ def collect_body():
     # copyright clauses remain unresolved; this is not a legal-clearance claim.
     for url in (GLOBAL_TERMS_URL, GLOBAL_LEGAL_URL, GB_LEGAL_URL):
         policy = NativeHTML(fetch_source(url)).root
-        policy_text = clean(single(policy.find("main"), "policy body").text())
-        if (
-            hashlib.sha256(policy_text.encode()).hexdigest()
-            != REVIEWED_POLICY_HASHES[url]
-        ):
+        observed_digest = policy_fingerprint(single(policy.find("main"), "policy body"))
+        if observed_digest != REVIEWED_POLICY_HASHES[url]:
             raise AdapterError(
-                "Reviewed publisher policy changed; review required", "access"
+                f"Reviewed publisher policy changed at {url} "
+                f"(observed SHA-256 {observed_digest}); review required", "access"
             )
     first = read_frontier(route, 2)
     closing = read_frontier(route, 1)
@@ -1545,6 +1556,28 @@ def latest_family_run():
                                    "access") from None
 
 
+def reviewed_preaccess_owner(ordered):
+    """Restore the exact prior owner of the reviewed pre-access timeout (#494)."""
+    gap_id, prior_id = 45965303770, 45923888649
+    if (len(ordered) < 2 or ordered[-1][2:] != (gap_id, 1, SOURCE_ID)
+            or ordered[-2][2:] != (prior_id, 1, SOURCE_ID)
+            or _ATTEMPT_HEADS.get((gap_id, 1)) != "9e63b6308a211ae163194eb5dff7ebd1703f92ca"
+            or _ATTEMPT_HEADS.get((prior_id, 1)) != "d0c2731027b50c6e85928883133c38cfe8153053"
+            or len(ordered) > 2 and ordered[-2][0] == ordered[-3][0]):
+        raise AdapterError("Reviewed BMW pre-access lineage differs", "access")
+    jobs = workflow_api(f"/actions/runs/{gap_id}/attempts/1/jobs?per_page=100")
+    expected_job = {"id": 140392445847, "run_id": gap_id, "run_attempt": 1,
+                    "head_sha": _ATTEMPT_HEADS[(gap_id, 1)], "status": "completed",
+                    "conclusion": "failure", "name": "collect", "head_branch": "main"}
+    if (jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1
+            or any(jobs["jobs"][0].get(k) != v for k, v in expected_job.items())):
+        raise AdapterError("Reviewed BMW pre-access job differs", "access")
+    empty = workflow_api(f"/actions/runs/{gap_id}/artifacts?per_page=100")
+    if empty.get("total_count") != 0 or empty.get("artifacts") != []:
+        raise AdapterError("Reviewed BMW pre-access artifacts differ", "access")
+    return ordered[-2][2:]
+
+
 def scan_family_history():
     """Select newest completed chronology, including older-ID rerun attempts."""
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
@@ -1562,8 +1595,7 @@ def scan_family_history():
     total, scanned = None, 0
     seen_ids = set()
     for page in range(1, 101):
-        route = ("/actions/runs" if hosted else
-                 ("/actions/workflows/" + str(definition["id"]) + "/runs"))
+        route = "/actions/workflows/" + str(definition["id"]) + "/runs"
         result = workflow_api(route + f"?per_page=100&page={page}")
         count, runs = result.get("total_count"), result.get("workflow_runs")
         if (type(count) is not int or count < 0 or not isinstance(runs, list) or
@@ -1585,10 +1617,8 @@ def scan_family_history():
             seen_ids.add(run_id)
             source = family_source(run)
             if not source:
-                if not hosted:
-                    raise AdapterError("Unexpected local family source",
-                                       "access")
-                continue
+                raise AdapterError("Unexpected source in BMW workflow history",
+                                   "access")
             if (run.get(("repository"), {}).get(
                 ("full_name")) != ("YouthOpps/data-pipeline") or
                     run.get("head_repository", {}).get("full_name")
@@ -1663,6 +1693,8 @@ def scan_family_history():
             if len(ordered) > 1 and ordered[-1][0] == ordered[-2][0]:
                 raise AdapterError(("Ambiguous family attempt chronology"),
                                    ("access"))
+            if ordered[-1][2:] == (45965303770, 1, SOURCE_ID):
+                return reviewed_preaccess_owner(ordered)
             return ordered[-1][2:]
         if len(runs) != 100:
             raise AdapterError("Incomplete workflow inventory", "access")
@@ -3579,6 +3611,40 @@ def production_maintenance_state(incoming):
     return merge_budget(validate_budget(incoming), validate_budget(candidate))
 
 
+def legal_review_handoff(incoming):
+    """Retain actual post-reservation starts and completed research scope (#494)."""
+    workflow = workflow_api("/actions/workflows/432522463")
+    if (workflow.get("id") != 432522463 or workflow.get("state") != "disabled_manually"
+            or workflow.get("path") != ".github/workflows/qa-bmw494-capture.yml"):
+        raise AdapterError("BMW policy research owner must remain retired", "access")
+    history = workflow_api("/actions/workflows/432522463/runs?per_page=2")
+    rows = history.get("workflow_runs", [])
+    if history.get("total_count") != 1 or len(rows) != 1:
+        raise AdapterError("BMW policy research history changed", "access")
+    expected = {"id": 45967296430, "run_attempt": 1, "status": "completed",
+                "conclusion": "success", "head_sha": "3162ff3c7404caeeea0ad1769b29b58ba8184826",
+                "head_branch": "qa/494-legal-body", "workflow_id": 432522463}
+    if any(rows[0].get(key) != value for key, value in expected.items()):
+        raise AdapterError("BMW policy research attempt changed", "access")
+    artifacts = workflow_api("/actions/runs/45967296430/artifacts?per_page=2")
+    rows = artifacts.get("artifacts", [])
+    if (artifacts.get("total_count") != 1 or len(rows) != 1
+            or rows[0].get("id") != 15183207238 or rows[0].get("expired") is not False
+            or rows[0].get("digest") != "sha256:4f29eb5f7f3b21b84dea6fa2552c37e999b8a16a8c4fb77e36ed0f5238c99a4e"):
+        raise AdapterError("Reviewed BMW policy archive differs", "access")
+    observed = dict(incoming, completed=1795768845.7511, observed_at=1795768845.7511,
+                    until=1795768857.9511, starts=[1795768830.2058296, 1795768831.621175,
+                                                   1795768844.157197, 1795768845.5530152])
+    state = merge_budget(incoming, observed)
+    # The receipt digest is independent of the clock on the restoring runner.
+    state["observed_at"] = max(incoming["observed_at"], observed["observed_at"])
+    validate_budget(state)
+    digest = hashlib.sha256(json.dumps(state, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if digest != "79958400a57921c2646c8c6a191168986e15b5338c6ee4a725ae84bde8d32cdc":
+        raise AdapterError("BMW policy state handoff differs", "access")
+    return state
+
+
 def restore_family_artifact():
     global _RESTORED, _STATE_TRUSTED, _VERIFIED_REMOTE_CREATE
     latest = latest_family_run()
@@ -3606,8 +3672,14 @@ def restore_family_artifact():
             type(artifact.get("size_in_bytes")) is not int or
             not 0 < artifact["size_in_bytes"] <= 32768):
         raise AdapterError("Invalid family artifact binding", "access")
+    if latest == (45923888649, 1, SOURCE_ID) and (
+            artifact["id"] != 15165713870 or artifact["size_in_bytes"] != 1132
+            or artifact["digest"] != "sha256:d4a398ac805706b549acbbb5496a9d83595b29615bd30d24adbe0f2600aed8f0"):
+        raise AdapterError("Reviewed November 27 state artifact differs", "access")
     incoming = download_inert_artifact(latest, artifact["id"],
                                        artifact["digest"])
+    if latest == (45966059718, 1, SOURCE_ID):
+        incoming = legal_review_handoff(incoming)
     incoming = production_maintenance_state(incoming)
     incoming = merge_budget(incoming, reviewed_research_transition())
     _VERIFIED_REMOTE_CREATE = copy.deepcopy(incoming)
