@@ -136,6 +136,15 @@ log pins are checked; an unexpected attempt, artifact or changed owner blocks
 recovery. The first historical failure occurred at completed-identity metadata
 validation. Its hidden underlying API subcause is unknown.
 
+Issue #543 separately pins the December 2, 2026 attempt `46883050285/1`,
+which stopped in owned-archive download before journal initialization or any
+publisher path. Recovery requires its exact source/workflow blobs, job identity
+and completion, retained log digest and continued zero-artifact inventory.
+It is not a general missing-artifact exception: the preceding actual owned
+archive is still authenticated, every retained constraint is preserved, and
+the failed job end plus 120 seconds remains an administrative MAX bound.
+The #417 decision and original historical pins are unchanged.
+
 The original 427-byte owned archive from run `40005091304/1` is accepted only
 with its exact owner, archive/state digests and head. The conservative migration
 floor joins all 11 historical owned states, all seven historical workflow seed
@@ -156,6 +165,16 @@ family object, including unknown bytes, pending work or stronger retained state,
 blocks a zero-state receipt. A future consumer must prove the
 full chronology back to an authenticated older owned state. Missing evidence,
 unknown gaps or a possible publisher path cannot use that receipt.
+
+Artifact-service connection/time-out failures and HTTP 429/5xx now use this
+existing receipt path when all of its pre-request guards hold. Both the initial
+GitHub redirect response and signed archive response track closure failure;
+an unhealthy close prevents receipt export. HTTP 403, unsafe redirects,
+malformed ZIPs, owner/code/hash mismatches and corrupt state remain fail-closed.
+No automatic publisher retry or relaxed artifact validation is added. The
+December 2 log suppresses the underlying download cause, so that historical
+incident is classified only as a proven pre-request failure, not as a proven
+HTTP status or network error.
 
 Only the two explicit complete financial-support taxonomy review guards may
 settle an otherwise clean semantic deferral. Their exact script-response receipt,
@@ -317,3 +336,46 @@ scalar constraints and the last settled owner. The local initializer grant is
 disabled in the hosted change. Production requires a separate maintainer
 decision and the usual oldest-to-newest ownership checks against the latest
 authenticated predecessor.
+
+### Scoped hosted native review for #543
+
+The sole original nonpublishing test may run on the separately reviewed
+`qa/campus543-native` branch only under its finite authority. The adapter checks
+its real GitHub run, attempt 1, single `native` job, branch and workflow identity;
+immutable source, original test, observer and workflow bytes; an unexpired grant;
+and exactly one run in that QA branch's workflow inventory. Publication tokens
+and `--publish` are refused. This does not impersonate a main-branch run.
+
+Production must be manually paused, with its complete attempt history terminal.
+The normal owned-state restoration still runs, including the exact #543 gap
+proof and authentic predecessor. The adapter repeats pause, genuine QA identity
+and predecessor checks immediately before the first publisher opener, after the
+existing startup quiet period. Source concurrency remains shared with normal
+production. The source's bounded finalizer exports its genuine QA-owned terminal
+state before closing journal descriptors. A separate independently reviewed
+terminal-state handback is required before production resumes; a passing
+collection alone does not authorize restoring the pre-QA allowance. The one-use QA authority is retired in the production candidate.
+
+The authorized hosted native run `47061396947/1` completed on December 3, 2026
+with 379 complete raw and current records. All eight physical responses and
+19 successful journal writes were retained for private independent review;
+actual raw/current IDs matched the pinned website consumer. No actual collected
+record was expired; the valid-empty consumer case remained a separately labeled
+check. Minimum observed physical/inventory gaps were 12.2167/30.0254 seconds.
+The actual terminal journal matched the genuine QA-owned exported envelope.
+
+Production handback binds that exact run, successful job, immutable producer,
+owned archive digest and terminal-state digest. On the first resumed production
+restore, the original authenticated predecessor and the actual QA archive are
+both verified. The QA terminal state is merged first, and historical floors
+retain their original observation chronology while being combined. Only the
+final merge into the owned journal advances observation time. Newly authorized
+empty journal creation starts from the verified incoming state itself, rather
+than a fresh empty budget. Existing newer journals retain their own identities
+and stronger constraints; established empty/missing journals remain errors.
+This preserves actual request/flight IDs as
+well as numeric restrictions. A later normal owner must start after the QA job
+finished and retain its constraints; the immutable accepted floor continues to
+join MAX values and request history without requiring a perpetually retained QA
+archive. Missing, changed, pending or downgraded evidence stops access. This
+handoff does not make a missing newer production artifact eligible for fallback.

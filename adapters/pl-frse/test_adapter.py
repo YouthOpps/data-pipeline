@@ -14,9 +14,11 @@ class TestFRSE(unittest.TestCase):
             with adapter.phase("prepublication", adapter.COLLECTION_TIMEOUT):
                 attempt = adapter.utc_now()
                 adapter.prepare_collection()
-                pages = adapter.read_pages()
+                known_news = adapter.known_news_candidates()
+                pages = adapter.read_pages(known_news)
                 records = adapter.parse_inventory(pages)
                 adapter.fresh_records(records, [], attempt, adapter.utc_now())
+        self.assertTrue(set(known_news).issubset(pages[0]))
         adapter.validate_records(records)
         for key, info in adapter.ACCESS_POLICIES.items():
             root = pages[0][info["url"]]

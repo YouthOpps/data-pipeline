@@ -4749,9 +4749,11 @@ def production_maintenance_state(incoming):
                     r"#issuecomment-[1-9][0-9]*",
                     approval["evidence"],
                 )
-                or approval["evidence"] == (
+                or approval["evidence"] in (
                     "https://github.com/YouthOpps/data-pipeline/issues/517"
-                    "#issuecomment-7241880378"
+                    "#issuecomment-7241880378",
+                    "https://github.com/YouthOpps/data-pipeline/issues/517"
+                    "#issuecomment-7242204087",
                 )
             )
         ):

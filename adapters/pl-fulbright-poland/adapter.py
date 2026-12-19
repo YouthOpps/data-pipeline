@@ -1822,6 +1822,10 @@ _INFRASTRUCTURE_UNTIL = {}
 _LOCAL_FIRST_ACCESS_CHECKED = False
 _COLLECTION_PREPARED = False
 _RESTORED_LATEST = _RESTORED_HISTORY = None
+_PREWIRE_ERROR = None
+_SOURCE_PATH_ENTERED = _INFRA_CLOSE_FAILED = False
+_SCANNED_CANDIDATES = []
+_SCANNED_CONCLUSIONS = {}
 _PUBLISHER_HOSTS = {"fulbright.edu.pl", "www.fulbright.edu.pl"}
 _LEGACY_NO_JOB = {}
 _LOCAL_RESEARCH_MIGRATION = {'schema': 1,
@@ -3567,7 +3571,14 @@ def request_timeout(publisher=False):
 
 def verify_local_publisher_start():
     """Recheck remote continuity after the local startup quiet guard."""
-    global _LOCAL_FIRST_ACCESS_CHECKED
+    global _LOCAL_FIRST_ACCESS_CHECKED, _QA_FIRST_WIRE_CHECKED
+    if native_qa_context() and not _QA_FIRST_WIRE_CHECKED:
+        native_qa_admission()
+        latest = latest_family_run()
+        current = (_SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS)
+        if latest != _QA_PREDECESSOR or current != _RESTORED_HISTORY:
+            raise AdapterError("Native history changed before publisher access", "access")
+        _QA_FIRST_WIRE_CHECKED = True
     if (
         os.environ.get("GITHUB_ACTIONS") == "true"
         or _LOCAL_FIRST_ACCESS_CHECKED
@@ -3614,7 +3625,164 @@ def workflow_api(path):
 
 
 
+def verified_code(head, path):
+    if not re.fullmatch("[0-9a-f]{40}", head):
+        raise AdapterError("Invalid immutable Poland head", "access")
+    v = workflow_api("/contents/" + path + "?ref=" + head)
+    if (
+        v.get("type") != "file"
+        or v.get("encoding") != "base64"
+        or type(v.get("size")) is not int
+        or not 0 < v["size"] <= 1000000
+    ):
+        raise AdapterError("Invalid immutable Poland code", "access")
+    raw = base64.b64decode("".join(v["content"].split()), validate=True)
+    blob = hashlib.sha1(
+        b"blob " + str(len(raw)).encode() + b"\0" + raw
+    ).hexdigest()
+    if len(raw) != v["size"] or blob != v.get("sha"):
+        raise AdapterError("Immutable Poland bytes differ", "access")
+    return raw, blob
+
+
+def native_workflow_paused():
+    value = workflow_api("/actions/workflows/" + str(_WORKFLOW_IDS[SOURCE_ID]))
+    if (value.get("id") != _WORKFLOW_IDS[SOURCE_ID]
+            or value.get("path") != ".github/workflows/fetch-" + SOURCE_ID + ".yml"
+            or value.get("state") != "disabled_manually"):
+        raise AdapterError("Native production workflow is not paused", "access")
+
+
+_QA_REF = "refs/heads/qa/poland542-native-redirect"
+_QA_WORKFLOW = ".github/workflows/qa-poland542-native-redirect.yml"
+_QA_OBSERVER = ".github/qa/poland542-native.py"
+_QA_AUTHORITY = None
+_QA_ADMITTED = None
+_QA_FIRST_WIRE_CHECKED = False
+_QA_PREDECESSOR = (46623046365, 1, SOURCE_ID)
+
+
+def native_qa_context():
+    return os.environ.get("GITHUB_REF") == _QA_REF
+
+
+def native_qa_admission():
+    """Admit only the reviewed nonpublishing hosted observer and real job."""
+    global _QA_ADMITTED
+    authority = _QA_AUTHORITY
+    if (
+        not native_qa_context()
+        or os.environ.get("GITHUB_ACTIONS") != "true"
+        or os.environ.get("GITHUB_REPOSITORY") != "YouthOpps/data-pipeline"
+        or os.environ.get("DATA_SOURCE_TOKEN")
+        or _PUBLISHING
+        or "--publish" in sys.argv
+        or os.environ.get("GITHUB_JOB") != "native"
+        or os.environ.get("GITHUB_EVENT_NAME") != "push"
+        or os.environ.get("POLAND_QA_OBSERVER_PATH") != _QA_OBSERVER
+        or type(authority) is not dict
+        or set(authority) != {
+            "evidence", "observer_sha256", "workflow_blob", "expires_at"
+        }
+        or type(authority.get("expires_at")) is not int
+        or time.time() >= authority["expires_at"]
+        or not re.fullmatch(
+            r"https://github\.com/YouthOpps/data-pipeline/issues/542#issuecomment-[1-9][0-9]*",
+            authority.get("evidence", ""),
+        )
+    ):
+        raise AdapterError("Reviewed hosted native authority is OFF", "access")
+    head = os.environ.get("GITHUB_SHA", "")
+    run = os.environ.get("GITHUB_RUN_ID", "")
+    if (
+        not re.fullmatch("[0-9a-f]{40}", head)
+        or not re.fullmatch("[1-9][0-9]*", run)
+        or os.environ.get("GITHUB_RUN_ATTEMPT") != "1"
+        or os.environ.get("GITHUB_WORKFLOW_SHA") != head
+        or os.environ.get("GITHUB_WORKFLOW_REF")
+        != "YouthOpps/data-pipeline/" + _QA_WORKFLOW + "@" + _QA_REF
+    ):
+        raise AdapterError("Native workflow identity changed", "access")
+    run = int(run)
+    source = "adapters/" + SOURCE_ID + "/adapter.py"
+    test = "adapters/" + SOURCE_ID + "/test_adapter.py"
+    root = os.environ.get("GITHUB_WORKSPACE", "")
+    if not root or os.path.realpath(__file__) != os.path.join(root, source):
+        raise AdapterError("Native checkout location changed", "access")
+    for path in (source, test, _QA_OBSERVER):
+        raw, _ = verified_code(head, path)
+        with open(os.path.join(root, path), "rb") as stream:
+            local = stream.read(1000001)
+        if raw != local:
+            raise AdapterError("Native executing bytes changed", "access")
+        if path == test and hashlib.sha256(raw).hexdigest() != (
+            "78fcfd737d0d6687f2985aff3792475b4a2dbd7e89ad91d3be25d38456678e45"
+        ):
+            raise AdapterError("Original native test changed", "access")
+        if path == _QA_OBSERVER and hashlib.sha256(raw).hexdigest() != authority[
+            "observer_sha256"
+        ]:
+            raise AdapterError("Native observer changed", "access")
+    if verified_code(head, _QA_WORKFLOW)[1] != authority["workflow_blob"]:
+        raise AdapterError("Native workflow bytes changed", "access")
+    exact = workflow_api(f"/actions/runs/{run}/attempts/1")
+    if (
+        exact.get("id") != run
+        or exact.get("run_attempt") != 1
+        or exact.get("head_sha") != head
+        or exact.get("head_branch") != _QA_REF.removeprefix("refs/heads/")
+        or exact.get("path") != _QA_WORKFLOW
+        or exact.get("status") != "in_progress"
+        or exact.get("repository", {}).get("full_name")
+        != "YouthOpps/data-pipeline"
+        or exact.get("head_repository", {}).get("full_name")
+        != "YouthOpps/data-pipeline"
+    ):
+        raise AdapterError("Native actual attempt changed", "access")
+    inventory = workflow_api(
+        f"/actions/workflows/{exact['workflow_id']}/runs"
+        "?branch=qa/poland542-native-redirect&per_page=100"
+    )
+    attempts = inventory.get("workflow_runs")
+    if (
+        inventory.get("total_count") != 1
+        or not isinstance(attempts, list)
+        or len(attempts) != 1
+        or attempts[0].get("id") != run
+        or attempts[0].get("run_attempt") != 1
+        or attempts[0].get("head_sha") != head
+    ):
+        raise AdapterError("Native one-use workflow inventory changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run}/attempts/1/jobs?per_page=100")
+    rows = jobs.get("jobs")
+    if (
+        jobs.get("total_count") != 1
+        or not isinstance(rows, list)
+        or len(rows) != 1
+        or any(
+            rows[0].get(key) != value
+            for key, value in {
+                "run_id": run, "run_attempt": 1, "head_sha": head,
+                "name": "native", "status": "in_progress",
+            }.items()
+        )
+    ):
+        raise AdapterError("Native actual job changed", "access")
+    native_workflow_paused()
+    _QA_ADMITTED = (run, 1, head)
+    return run, 1
+
+
 def current_run_identity():
+    if native_qa_context():
+        if _QA_ADMITTED is None:
+            return native_qa_admission()
+        expected = tuple(os.environ.get(k) for k in (
+            "GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA"
+        ))
+        if expected != tuple(map(str, _QA_ADMITTED)):
+            raise AdapterError("Native export identity changed", "access")
+        return _QA_ADMITTED[:2]
     if (
         os.environ.get("GITHUB_REPOSITORY") != "YouthOpps/data-pipeline"
         or os.environ.get("GITHUB_REF") != "refs/heads/main"
@@ -3627,7 +3795,6 @@ def current_run_identity():
     if any(not re.fullmatch(r"[1-9][0-9]*", value) for value in values):
         raise AdapterError("Invalid workflow run identity", "access")
     return tuple(map(int, values))
-
 
 
 def family_source(run):
@@ -3752,6 +3919,7 @@ def completed_identity(run, expected=None, revision=None):
         if not 0 <= began <= finished <= time.time() + 1:
             raise ValueError("Invalid attempt chronology")
         _ATTEMPT_HEADS[(identity, attempt)] = run["head_sha"]
+        _SCANNED_CONCLUSIONS[(identity, attempt)] = run.get("conclusion")
         return finished, began, identity, attempt, source
     except Exception:
         raise AdapterError(
@@ -3761,24 +3929,49 @@ def completed_identity(run, expected=None, revision=None):
 
 
 def latest_family_run():
-    """Retry bounded inventory races without retaining partial candidates."""
-    for attempt in range(3):
+    """Allow bounded API visibility convergence without partial history reuse."""
+    for attempt in range(12):
         try:
             return scan_family_history()
-        except InventoryRace:
-            if attempt == 2:
-                raise AdapterError(
+        except InventoryRace as error:
+            print(json.dumps({"event": "workflow_inventory_race",
+                              "attempt": attempt + 1,
+                              "reason": str(error)}), file=sys.stderr, flush=True)
+            if attempt == 11:
+                raise InventoryUnavailable(
                     "Workflow inventory remained unstable", "access"
                 ) from None
-
+            request_timeout()
+            time.sleep(15)
 
 
 class InventoryRace(AdapterError):
     """The complete workflow inventory changed or omitted this attempt."""
 
 
+class InventoryUnavailable(AdapterError):
+    """Only exhausted, structurally valid inventory races qualify for a receipt."""
 
-def source_revision_digest(head, source):
+
+@contextlib.contextmanager
+def infrastructure_response(response):
+    """Latch response entry/exit failures independently of transport classification."""
+    global _INFRA_CLOSE_FAILED
+    body_error = None
+    try:
+        with response:
+            try:
+                yield
+            except BaseException as error:
+                body_error = error
+                raise
+    except BaseException as error:
+        if error is not body_error:
+            _INFRA_CLOSE_FAILED = True
+        raise
+
+
+def source_revision_digest(head, source, receipt=False):
     """Bind an artifact code digest to its authenticated source revision."""
     if not re.fullmatch(r"[0-9a-f]{40}", head or ""):
         raise ValueError("Invalid source revision")
@@ -3794,6 +3987,8 @@ def source_revision_digest(head, source):
     blob = b"blob " + str(len(content)).encode() + b"\0" + content
     if hashlib.sha1(blob).hexdigest() != result.get("sha"):
         raise ValueError("Source revision blob mismatch")
+    if receipt and b"class InventoryUnavailable(AdapterError):" not in content:
+        raise ValueError("Producer does not implement inventory receipts")
     return hashlib.sha256(content).hexdigest()
 
 
@@ -3823,7 +4018,7 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             response = _OPENER.open(request, timeout=request_timeout())
         except urllib.error.HTTPError as error:
             response = error
-        with response:
+        with infrastructure_response(response):
             retain_infrastructure_retry(
                 url, response.headers.get("Retry-After")
             )
@@ -3889,7 +4084,7 @@ def download_inert_artifact(identity, artifact_id, digest=None):
         run_id, attempt, source = identity
         if (
             type(envelope["schema"]) is not int
-            or envelope["schema"] != 1
+            or envelope["schema"] not in (1, 2)
             or envelope["repository"] != "YouthOpps/data-pipeline"
             or type(envelope["run_id"]) is not int
             or type(envelope["run_attempt"]) is not int
@@ -3898,7 +4093,8 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             or envelope["source"] != source
             or envelope["head_sha"] != _ATTEMPT_HEADS.get((run_id, attempt))
             or envelope["adapter_sha256"]
-            != source_revision_digest(envelope["head_sha"], source)
+            != source_revision_digest(envelope["head_sha"], source,
+                                      envelope["schema"] == 2)
             or envelope["state_sha256"]
             != hashlib.sha256(
                 json.dumps(
@@ -3907,6 +4103,11 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             ).hexdigest()
         ):
             raise ValueError("Artifact ownership mismatch")
+        if envelope["schema"] == 2:
+            if (envelope["state"] is not None
+                    or _SCANNED_CONCLUSIONS.get((run_id, attempt)) != "failure"):
+                raise ValueError("Pre-access receipt cannot contain state")
+            return None
         return validate_budget(envelope["state"])
     except Exception:
         raise AdapterError(
@@ -4289,13 +4490,45 @@ def write_owned_artifact(root, directory, name, envelope):
                     raise
 
 
+def prewire_namespace_absent():
+    """Prove no local modern or legacy budget exists under the actual temp root."""
+    if (not isinstance(_PREWIRE_ERROR, InventoryUnavailable)
+            or _SOURCE_PATH_ENTERED or _INFRA_CLOSE_FAILED
+            or _RESTORED or _STATE_TRUSTED or _PUBLISHER_GATE_FAILED
+            or _LAST_KNOWN_STATE is not None or _JOURNAL_ACK is not None
+            or _JOURNAL_WRITE_ACK is not None or _JOURNAL_LOCKS
+            or _JOURNAL_GUARDS or _STATE_PATH is not None
+            or _STATE_PARENT_FD is not None):
+        raise AdapterError("Pre-access receipt is not admissible", "access")
+    collection_lock_authority()
+    if os.fstat(_COLLECTION_LOCK_FD).st_size != 0:
+        raise AdapterError("Collection lock contains unknown state", "access")
+    root = tempfile.gettempdir()
+    descriptor = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        before = os.fstat(descriptor)
+        current = os.stat(root, follow_symlinks=False)
+        if (before.st_dev, before.st_ino) != (current.st_dev, current.st_ino):
+            raise AdapterError("Temporary parent changed", "access")
+        for name in (FAMILY + "-" + str(os.getuid()),
+                     SOURCE_ID + "-pacing-" + str(os.getuid())):
+            try:
+                os.stat(name, dir_fd=descriptor, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            raise AdapterError("Existing publisher budget forbids receipt", "access")
+    finally:
+        os.close(descriptor)
+
+
 def export_family_artifact():
     """Atomically export trusted state; invalidate owned output on failure."""
     global _STATE_TRUSTED, _PUBLISHER_GATE_FAILED
     path = os.environ.get("PL_FULBRIGHT_PACING_ARTIFACT_PATH")
     if not path:
         return
-    if not _STATE_TRUSTED or _PUBLISHER_GATE_FAILED:
+    receipt = isinstance(_PREWIRE_ERROR, InventoryUnavailable)
+    if (not _STATE_TRUSTED and not receipt) or _PUBLISHER_GATE_FAILED:
         invalidate_family_artifact()
         return
     with owned_artifact_directory(path) as (root, directory):
@@ -4305,14 +4538,18 @@ def export_family_artifact():
         output_fd = None
         try:
             run_id, attempt = current_run_identity()
-            with locked_budget():
-                state = load_budget()
-            if state["in_flight"]:
+            if receipt:
+                prewire_namespace_absent()
+                state = None
+            else:
+                with locked_budget():
+                    state = load_budget()
+            if state is not None and state["in_flight"]:
                 raise AdapterError(
                     "Unsettled state cannot be exported", "access"
                 )
             envelope = {
-                "schema": 1,
+                "schema": 2 if receipt else 1,
                 "repository": "YouthOpps/data-pipeline",
                 "run_id": run_id,
                 "run_attempt": attempt,
@@ -4348,6 +4585,8 @@ def export_family_artifact():
             )
             output_fd = None
             verify_current_journal()
+            if receipt:
+                prewire_namespace_absent()
             workflow_output_signal("true")
         except BaseException:
             _STATE_TRUSTED = False
@@ -4472,6 +4711,9 @@ def physical_request_bytes(
         )
     host = (urllib.parse.urlsplit(url).hostname or "").lower()
     publisher = host in _PUBLISHER_HOSTS
+    global _SOURCE_PATH_ENTERED
+    if publisher:
+        _SOURCE_PATH_ENTERED = True
     if not publisher and not infrastructure:
         raise AdapterError(
             "Explicit infrastructure transport required", "access"
@@ -4561,7 +4803,7 @@ def physical_request_bytes(
         with (
             header_rate_limit_response(response)
             if publisher and response.status == 429
-            else response
+            else infrastructure_response(response) if infrastructure else response
         ):
             status = response.status
             if infrastructure:
@@ -4749,12 +4991,37 @@ def local_workflow_definition():
 
 
 
+def completed_attempts(run, source, workflow, include_latest):
+    """Authenticate every attempt so a rerun receipt cannot skip its owner."""
+    identity, latest_attempt = run["id"], run["run_attempt"]
+    if type(latest_attempt) is not int or not 1 <= latest_attempt <= 100:
+        raise AdapterError("Family attempt history exceeds bound", "access")
+    candidates = []
+    stop = latest_attempt + 1 if include_latest else latest_attempt
+    for attempt in range(1, stop):
+        exact = run if attempt == latest_attempt else workflow_api(
+            f"/actions/runs/{identity}/attempts/{attempt}")
+        completed = completed_identity(
+            exact, (identity, attempt, source), (run["head_sha"], workflow))
+        _SCANNED_HISTORY[(identity, attempt)] = (run["head_sha"], workflow)
+        if identity in (46102871211, 46930189128) and attempt == 1:
+            verify_reviewed_preaccess_failure(exact)
+        elif completed is not None:
+            candidates.append(completed)
+    return candidates
+
+
 def scan_family_history():
     """Read complete producer history and rank exact job completion."""
     global _SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS
+    global _SCANNED_CANDIDATES, _SCANNED_CONCLUSIONS
+    _SCANNED_CANDIDATES, _SCANNED_CONCLUSIONS = [], {}
     _SCANNED_HISTORY, _SCANNED_JOB_DIGESTS, _ATTEMPT_HEADS = {}, {}, {}
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
-    current = current_run_identity() if hosted else (None, None)
+    native_qa = native_qa_context()
+    if native_qa:
+        native_qa_admission()
+    current = current_run_identity() if hosted and not native_qa else (None, None)
     if not hosted:
         local_workflow_definition()
     seen, candidates, current_seen = set(), [], False
@@ -4774,6 +5041,33 @@ def scan_family_history():
                 raise AdapterError("Invalid family run inventory", "access")
             if total is not None and size != total:
                 raise InventoryRace("Family inventory changed", "access")
+            if (hosted and not native_qa and page == 1 and size == len(runs)
+                    and len(runs) < 100
+                    and all(isinstance(row, dict) for row in runs)
+                    and not any(row.get("id") == current[0] for row in runs)):
+                identities = set()
+                for row in runs:
+                    row_id, row_attempt = row.get("id"), row.get("run_attempt")
+                    if (type(row_id) is not int or row_id <= 0
+                            or row_id in identities
+                            or type(row_attempt) is not int or not 1 <= row_attempt <= 100
+                            or family_source(row) != expected_source
+                            or row.get("workflow_id") != workflow
+                            or row.get("repository", {}).get("full_name")
+                            != "YouthOpps/data-pipeline"
+                            or row.get("head_repository", {}).get("full_name")
+                            != "YouthOpps/data-pipeline"
+                            or row.get("head_branch") != "main"
+                            or not re.fullmatch(r"[0-9a-f]{40}",
+                                                row.get("head_sha", ""))
+                            or row.get("status") not in (
+                                "completed", "queued", "waiting", "requested",
+                                "pending", "in_progress")):
+                        raise AdapterError("Untrusted family run identity", "access")
+                    identities.add(row_id)
+                raise InventoryRace(
+                    "Current attempt absent from complete single-page inventory",
+                    "access")
             total = size
             count += len(runs)
             for run in runs:
@@ -4783,7 +5077,7 @@ def scan_family_history():
                     or identity <= 0
                     or identity in seen
                     or type(attempt) is not int
-                    or attempt <= 0
+                    or not 1 <= attempt <= 100
                     or family_source(run) != expected_source
                     or run.get("workflow_id") != workflow
                     or run.get("repository", {}).get("full_name")
@@ -4814,23 +5108,14 @@ def scan_family_history():
                             "Current family attempt changed", "access"
                         )
                     current_seen = True
-                    if attempt > 1:
-                        prior = workflow_api(
-                            f"/actions/runs/{identity}/attempts/{attempt - 1}"
-                        )
-                        candidates.append(
-                            completed_identity(
-                                prior,
-                                (identity, attempt - 1, expected_source),
-                                (run["head_sha"], workflow),
-                            )
-                        )
+                    candidates.extend(completed_attempts(
+                        run, expected_source, workflow, include_latest=False))
                     continue
                 _SCANNED_HISTORY[(identity, attempt)] = (
                     run.get("head_sha"),
                     workflow,
                 )
-                if not hosted and run.get("status") != "completed":
+                if (not hosted or native_qa) and run.get("status") != "completed":
                     raise AdapterError(
                         "Local family history is not terminal", "access"
                     )
@@ -4840,27 +5125,15 @@ def scan_family_history():
                     "requested",
                     "pending",
                 ):
-                    if attempt > 1:
-                        prior = workflow_api(
-                            f"/actions/runs/{identity}/attempts/{attempt - 1}"
-                        )
-                        candidates.append(
-                            completed_identity(
-                                prior,
-                                (identity, attempt - 1, expected_source),
-                                (run["head_sha"], workflow),
-                            )
-                        )
+                    candidates.extend(completed_attempts(
+                        run, expected_source, workflow, include_latest=False))
                     continue
                 if run.get("status") != "completed":
                     raise AdapterError(
                         "Another family publisher is active", "access"
                     )
-                completed = completed_identity(run)
-                if identity == 46102871211:
-                    verify_reviewed_preaccess_failure(run)
-                else:
-                    candidates.append(completed)
+                candidates.extend(completed_attempts(
+                    run, expected_source, workflow, include_latest=True))
             if count >= total:
                 if count != total:
                     raise AdapterError(
@@ -4873,7 +5146,7 @@ def scan_family_history():
             raise AdapterError(
                 "Family inventory exceeds bounded metadata scan", "access"
             )
-    if hosted and not current_seen:
+    if hosted and not native_qa and not current_seen:
         raise InventoryRace(
             "Current attempt missing from complete family history", "access"
         )
@@ -4882,24 +5155,35 @@ def scan_family_history():
         raise AdapterError("Existing publisher history missing", "access")
     if len(ordered) > 1 and ordered[-1][0] == ordered[-2][0]:
         raise AdapterError("Ambiguous actual family completion", "access")
+    _SCANNED_CANDIDATES = ordered
     return ordered[-1][2:]
 
 
 
 
 def verify_reviewed_preaccess_failure(run):
-    """Retain the exact failed scan without inventing a publisher state."""
-    if (
-        run.get("run_attempt") != 1
-        or run.get("head_sha") != "a9451c5a168699394f80c361230e0af0dd17067d"
-        or run.get("conclusion") != "failure"
-        or _SCANNED_JOB_DIGESTS.get((46102871211, 1, 1))
-        != "d692f76059e53df2e3c4729d006d268810f383296c64517847f9fe7c695a77df"
-    ):
+    """Admit only independently inspected historical zero-publisher failures."""
+    reviewed = {
+        46102871211: (
+            "a9451c5a168699394f80c361230e0af0dd17067d",
+            "d692f76059e53df2e3c4729d006d268810f383296c64517847f9fe7c695a77df"),
+        46930189128: (
+            "903983748b6399b6eb4f72407c96489ef2a9126c",
+            "28242c4a071e8597adc6fa8b69367e20da9a28c7c03ab5ca7a21d0b7526f65d0"),
+    }
+    identity = run.get("id")
+    expected = reviewed.get(identity)
+    if (expected is None or run.get("run_attempt") != 1
+            or run.get("head_sha") != expected[0]
+            or run.get("conclusion") != "failure"
+            or _SCANNED_JOB_DIGESTS.get((identity, 1, 1)) != expected[1]):
         raise AdapterError("Reviewed pre-access failure changed", "access")
+    if (identity == 46930189128
+            and source_revision_digest(expected[0], SOURCE_ID)
+            != "90eef594c73b6492864a08094f406fa5cd422a20afe87497e158ae9194aaa0b3"):
+        raise AdapterError("Reviewed pre-access producer changed", "access")
     artifacts = workflow_api(
-        "/actions/runs/46102871211/artifacts?per_page=100"
-    )
+        f"/actions/runs/{identity}/artifacts?per_page=100")
     if artifacts.get("total_count") != 0 or artifacts.get("artifacts") != []:
         raise AdapterError("Reviewed pre-access artifacts changed", "access")
 
@@ -5254,9 +5538,14 @@ def execution():
     finally:
         try:
             try:
-                close_collection_lock()
+                if native_qa_context():
+                    enter_phase("export", EXPORT_TIMEOUT)
+                    export_family_artifact()
             finally:
-                close_retained_export()
+                try:
+                    close_collection_lock()
+                finally:
+                    close_retained_export()
         finally:
             _RUN_END = _SOURCE_END = _PHASE_END = _PHASE_NAME = None
 
@@ -5491,13 +5780,475 @@ def reviewed_migration_state():
     return validate_budget(state)
 
 
+def restore_owned_artifact(identity, expected_artifact=None):
+    """Authenticate exactly one chronological owner, never a missing fallback."""
+    run_id, attempt, source = identity
+    value = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    artifacts = value.get("artifacts")
+    if (
+        not isinstance(artifacts, list)
+        or value.get("total_count") != len(artifacts)
+        or len(artifacts) > 100
+    ):
+        raise AdapterError("Incomplete newest artifact inventory", "access")
+    matches = [
+        item
+        for item in artifacts
+        if item.get("name") == f"{_ARTIFACT_NAME}-{attempt}"
+    ]
+    if len(matches) != 1:
+        raise AdapterError(
+            "Newest state missing; no older fallback", "access"
+        )
+    item = matches[0]
+    if (expected_artifact is not None
+            and (item.get("id"), item.get("digest")) != expected_artifact):
+        raise AdapterError("Reviewed exact artifact changed", "access")
+    if (
+        type(item.get("id")) is not int
+        or item["id"] <= 0
+        or item.get("expired") is not False
+        or item.get("workflow_run", {}).get("id") != run_id
+        or item.get("workflow_run", {}).get("head_sha")
+        != _ATTEMPT_HEADS.get((run_id, attempt))
+        or type(item.get("size_in_bytes")) is not int
+        or not 0 < item["size_in_bytes"] <= 32768
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", item.get("digest", ""))
+    ):
+        raise AdapterError("Newest artifact binding invalid", "access")
+    return download_inert_artifact(identity, item["id"], item["digest"])
+
+
+# Exact independently decrypted failed-native RAM, including the unissued
+# reservation. Never replace this snapshot with an older publisher budget.
+_REVIEWED_FAILED_NATIVE_RAM = {'blocked': False,
+ 'completed': 1796285203.2211792,
+ 'family': 'youthopps-pl-fulbright-poland-publisher-v1',
+ 'in_flight': True,
+ 'interval': 12.2,
+ 'inventory_completed': 1796285010.6069434,
+ 'legacy_429_history': 'unknown',
+ 'legacy_access_history_unknown': True,
+ 'legacy_access_observations': [{'access_scope': 'antecedent_unlogged_unknown_not_a_proven_content_hold',
+                                 'head_sha': 'f77eed642c4544bbeed009440c406064a4f5c6ad',
+                                 'log_sha256': '6516eabc845db06bf538d3f279a0b11002007f9d7c6f01b049523920d90c3571',
+                                 'run_attempt': 1,
+                                 'run_id': 38763419096,
+                                 'source': 'pl-fulbright-poland',
+                                 'stage': 'publish'}],
+ 'legacy_hold_history': 'unlogged_fields_unknown',
+ 'observed_429_since_transition': 0,
+ 'observed_at': 1796285203.2214072,
+ 'page_gap': 30,
+ 'rate_limit_until': 0,
+ 'research_provenance': {'complete_legacy_attempts': 28,
+                         'completion_upper_bounds': [{'jobs_sha256': '4740a6000a6c788d5771d530a4c599fde53284c958ad7a3b3151023bb3c29894',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38825421994,
+                                                      'time': 1792108055.0},
+                                                     {'jobs_sha256': '9cacdf54fd7f99c87fb5746629a74c1a0b79f390c044124a8d6c60aa70f2057a',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38763419096,
+                                                      'time': 1792079648.0},
+                                                     {'jobs_sha256': '1196264ed6167144329a16df248a85b86aa03728239f8370d284e9f76f9c4692',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38721259467,
+                                                      'time': 1792060927.0},
+                                                     {'jobs_sha256': 'af73f6b5f23b6b7779bd6573ef9dfa2678c4f3cc55ad7f087cd1568a93f35b0c',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38720083607,
+                                                      'time': 1792060134.0},
+                                                     {'jobs_sha256': 'b94db75da7ca52945a8d02f07dfacd94ada63ef6e31ecbcfc693a97d61df01cb',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38685495484,
+                                                      'time': 1792049481.0},
+                                                     {'jobs_sha256': 'bcdc8a2dff8e05247c9bc49aa54a9bf74493250231be48cac5f14dd71afbf0d7',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38684236155,
+                                                      'time': 1792047508.0},
+                                                     {'jobs_sha256': '3a289b818e4f3bf315b5385b51e30af84b440e14e9c1f4a59824a042078a55d9',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38644094315,
+                                                      'time': 1792015447.0},
+                                                     {'jobs_sha256': 'c72703089114aa88e17e9a30c9617be3e9c336ca22214fff978bb4e974ceb14f',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38608073731,
+                                                      'time': 1791999692.0},
+                                                     {'jobs_sha256': 'a0a05c66cb1a2726200a2c744ecfa973953eeb898b300c1ca39cd9d04d853b16',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38563380367,
+                                                      'time': 1791980780.0},
+                                                     {'jobs_sha256': '4e0562e71587d398971ff009743bf913c454d6290b1958e91b84e856fccca265',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38534815209,
+                                                      'time': 1791968248.0},
+                                                     {'jobs_sha256': '362297aafe9b4bd60caf347a138cfbe126bb9e4daf6ac02180ef9277e42dcf10',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38516460936,
+                                                      'time': 1791955608.0},
+                                                     {'jobs_sha256': 'bd45d5fc1c1e124b571ff5a3c17e6220ed4a260feaeeff36ff6333807aa4cad7',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38482292637,
+                                                      'time': 1791933167.0},
+                                                     {'jobs_sha256': 'f5b9321cf6c1db4d6cbbd05bc1b042436cb76ab55cdf7cb48ab6308edc6779ce',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38414598116,
+                                                      'time': 1791902359.0},
+                                                     {'jobs_sha256': '5cab1031afa02212961c8b9e2e228f5eab56bfa066ee9d90e64cb6974dafe279',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38329858046,
+                                                      'time': 1791853449.0},
+                                                     {'jobs_sha256': 'b1aee9249dbec5988f1947b4e07640ba8380874a32755ac949960fd94b4a9bb7',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38275155904,
+                                                      'time': 1791821375.0},
+                                                     {'jobs_sha256': 'e853752a54a8e104d259bb64da9368545a5510253f20eb76ab81d2e2ce83aa2d',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38212988856,
+                                                      'time': 1791786916.0},
+                                                     {'jobs_sha256': '75c9c36c3f747c6b200ccd4f86bc1739cac60b90e52195fe890d780f04da54d3',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38180538545,
+                                                      'time': 1791757949.0},
+                                                     {'jobs_sha256': '8e67abe29d0fdbc85e53fe5ccd3c8660271387f016ce856927f3ccdac61ccf7d',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38143532468,
+                                                      'time': 1791725687.0},
+                                                     {'jobs_sha256': '567db425a80c7ba59207780a566b5532e70517b75abff3003c1ec5d16256795b',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38118099239,
+                                                      'time': 1791700225.0},
+                                                     {'jobs_sha256': '8efaa6b04283d37e1725ddda9092de3006919f27c9be290f3ab527a3e8aa4e0e',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38089704891,
+                                                      'time': 1791669969.0},
+                                                     {'jobs_sha256': 'fca0859b1567662298ded1fa7381ed20bc73090e59b830b1e24f892b4a3acb90',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38071840307,
+                                                      'time': 1791655668.0},
+                                                     {'jobs_sha256': '565341e8a6ff61d05a2c42899050f5a5f0de936906757b6ef2dbb488c7c7b5f7',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38054248675,
+                                                      'time': 1791637551.0},
+                                                     {'jobs_sha256': '707f5964ccfe740982611831913aa565522f2448f44450e946d3eb86dd9239a7',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38030743591,
+                                                      'time': 1791613561.0},
+                                                     {'jobs_sha256': '81723cd8be6a2f3ba4076799619e46891be25f5875f76b210cc0cac87a684e12',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 38001660202,
+                                                      'time': 1791586584.0},
+                                                     {'jobs_sha256': '34e17efff1f9b4aaa5449accb82b3cf225647a738fc0d282a236406dcc3322a2',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 37973829042,
+                                                      'time': 1791570813.0},
+                                                     {'jobs_sha256': '321f93e4f2d8211fceb9cefbeedfc3ac977fa911ae79bfbb46cd69bde5b0d04f',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 37894981123,
+                                                      'time': 1791528322.0},
+                                                     {'jobs_sha256': 'af308dab17be1e5dda3dc8e37253ac8fa4b6bf06d13cb3df71195d7afb650cc2',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 37846330041,
+                                                      'time': 1791494838.0},
+                                                     {'jobs_sha256': 'a77107dba1fe82f6f73d174ee3dd59110971f1f01ec725937d3ea32286d1aff4',
+                                                      'kind': 'legacy_job_completion_UPPER_BOUND_not_wire',
+                                                      'run_attempt': 1,
+                                                      'run_id': 37846319809,
+                                                      'time': 1791494697.0}],
+                         'initial_in_flight_false': 'Conditional proposed '
+                                                    'first-generation value only after '
+                                                    'exact no-owned chain + actual '
+                                                    'current ABSENT evidence + '
+                                                    'separate public approval; not '
+                                                    'generic oldschema conversion.',
+                         'known_publish_failure_not_proven_source_denial': [{'access_scope': 'antecedent_unlogged_unknown_not_a_proven_content_hold',
+                                                                             'head_sha': 'f77eed642c4544bbeed009440c406064a4f5c6ad',
+                                                                             'log_sha256': '6516eabc845db06bf538d3f279a0b11002007f9d7c6f01b049523920d90c3571',
+                                                                             'run_attempt': 1,
+                                                                             'run_id': 38763419096,
+                                                                             'source': 'pl-fulbright-poland',
+                                                                             'stage': 'publish'}],
+                         'missing_original_local_state': 'Saved earlier absence is not '
+                                                         'fresh absence, zero history, '
+                                                         'or permission; ROOT must '
+                                                         'recover any current raw '
+                                                         'constraints and replace this '
+                                                         'proposal if present.',
+                         'saved_history_sha256': '932ff7255910e3f7aaf2a2015e373b4a406c08c5c8ab52082a25255951de68dd',
+                         'status': 'PROPOSAL_ONLY_no_current_namespace_observation_or_access'},
+ 'schema': 3,
+ 'starts': [1796119829.3730342,
+            1796119842.4028203,
+            1796119855.1816103,
+            1796119868.2293499,
+            1796119880.876644,
+            1796284930.2079375,
+            1796284978.0834033,
+            1796285009.3746023,
+            1796285022.807065,
+            1796285035.7497962,
+            1796285048.5109653,
+            1796285061.462977,
+            1796285074.2299469,
+            1796285087.142015,
+            1796285099.967913,
+            1796285112.9099884,
+            1796285126.00875,
+            1796285139.0785375,
+            1796285152.0850894,
+            1796285164.9020822,
+            1796285177.635027,
+            1796285190.4938307,
+            1796285203.218541],
+ 'until': 1796284930.207805}
+
+
+def reviewed_native_failure_state(predecessor, incoming):
+    """Settle only the captured observer denial before its underlying opener."""
+    if predecessor != (46623046365, 1, SOURCE_ID):
+        return incoming
+    if not native_qa_context():
+        raise AdapterError("Accepted complete native handback required", "access")
+    run_id, head = 47062496267, "c6de0d5b407834d542589b808facf077b418be1c"
+    exact = workflow_api(f"/actions/runs/{run_id}/attempts/1")
+    expected = {
+        "id": run_id, "run_attempt": 1, "workflow_id": 439328111,
+        "head_sha": head, "head_branch": "qa/poland542-native",
+        "path": ".github/workflows/qa-poland542-native.yml",
+        "status": "completed", "conclusion": "failure",
+    }
+    if (any(exact.get(key) != value for key, value in expected.items())
+            or exact.get("repository", {}).get("full_name")
+            != "YouthOpps/data-pipeline"
+            or exact.get("head_repository", {}).get("full_name")
+            != "YouthOpps/data-pipeline"):
+        raise AdapterError("Reviewed failed native owner changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    if hashlib.sha256(json.dumps(
+            jobs, sort_keys=True, separators=(",", ":")).encode()).hexdigest() != (
+                "44b3857bcdc0187354a65c93286f00ec9af107108d30bed4fb582d96c5b63d30"):
+        raise AdapterError("Reviewed failed native jobs changed", "access")
+    if source_revision_digest(head, SOURCE_ID) != (
+            "55137795eb3522f2cf6559226e8d937126d9faf439cac87ba8b8411482293b40"):
+        raise AdapterError("Reviewed failed native producer changed", "access")
+    observer, _ = verified_code(head, ".github/qa/poland542-native.py")
+    if hashlib.sha256(observer).hexdigest() != (
+            "324301d98d52bb6a8a57b9a4e5021de6e9b88d1bf56e6611fa994a9f91c22539"):
+        raise AdapterError("Reviewed no-wire observer changed", "access")
+    inventory = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    rows = inventory.get("artifacts")
+    if (inventory.get("total_count") != 1 or not isinstance(rows, list)
+            or len(rows) != 1):
+        raise AdapterError("Reviewed native capture inventory changed", "access")
+    artifact = rows[0]
+    if (artifact.get("id") != 15699365299
+            or artifact.get("name") != "poland542-native-47062496267-1"
+            or artifact.get("expired") is not False
+            or artifact.get("digest") != "sha256:"
+            "e37c578a0b14c9dae9cd21820c213c6a6d8c23c31ac7b1e821946a6652b65c59"
+            or artifact.get("workflow_run", {}).get("id") != run_id
+            or artifact.get("workflow_run", {}).get("head_sha") != head):
+        raise AdapterError("Reviewed native capture binding changed", "access")
+    original = validate_budget(copy.deepcopy(_REVIEWED_FAILED_NATIVE_RAM))
+    if hashlib.sha256(json.dumps(
+            original, sort_keys=True, separators=(",", ":")).encode()).hexdigest() != (
+                "9fb262940a10042498d35008a850c11cb9a40dc132e616b42fc6f475fdebf166"):
+        raise AdapterError("Reviewed pending native snapshot changed", "access")
+    if (original["in_flight"] is not True or original["blocked"] is not False
+            or max(original["starts"]) != 1796285203.218541
+            or original["completed"] != 1796285203.2211792):
+        raise AdapterError("Reviewed unopened reservation changed", "access")
+    # Independent full-capture review proved all 17 prior responses closed,
+    # all 103 writes matched, and the observer assertion preceded event append
+    # and original_open for only /topminds-2025/. Preserve every other field.
+    settled = copy.deepcopy(original)
+    settled["in_flight"] = False
+    finished = datetime.fromisoformat(
+        jobs["jobs"][0]["completed_at"].replace("Z", "+00:00")).timestamp()
+    settled["until"] = max(settled["until"], finished + 120)
+    settled["observed_at"] = max(settled["observed_at"], finished)
+    return merge_budget(incoming, validate_budget(settled))
+
+
+# This is the exact captured final RAM snapshot, not a manufactured budget.
+# Its historical OR pending bit remains true; current flight authority comes
+# from the separately authenticated genuine terminal journal below.
+_REVIEWED_COMPLETED_NATIVE_RAM = copy.deepcopy(_REVIEWED_FAILED_NATIVE_RAM)
+_REVIEWED_COMPLETED_NATIVE_RAM.update({'completed': 1796286791.239564,
+ 'inventory_completed': 1796286598.0465574,
+ 'observed_at': 1796286791.2397654,
+ 'starts': [1796119829.3730342,
+            1796119842.4028203,
+            1796119855.1816103,
+            1796119868.2293499,
+            1796119880.876644,
+            1796284930.2079375,
+            1796284978.0834033,
+            1796285009.3746023,
+            1796285022.807065,
+            1796285035.7497962,
+            1796285048.5109653,
+            1796285061.462977,
+            1796285074.2299469,
+            1796285087.142015,
+            1796285099.967913,
+            1796285112.9099884,
+            1796285126.00875,
+            1796285139.0785375,
+            1796285152.0850894,
+            1796285164.9020822,
+            1796285177.635027,
+            1796285190.4938307,
+            1796285203.218541,
+            1796286515.146548,
+            1796286566.8364062,
+            1796286597.532103,
+            1796286610.2466724,
+            1796286623.3214815,
+            1796286636.0728455,
+            1796286649.251894,
+            1796286662.4403942,
+            1796286675.321781,
+            1796286688.1478684,
+            1796286701.2628856,
+            1796286714.096844,
+            1796286726.9796145,
+            1796286739.8156464,
+            1796286752.5873358,
+            1796286765.3625586,
+            1796286778.1847858,
+            1796286790.7262604],
+ 'until': 1796286515.1463904})
+
+
+def reviewed_native_handback(predecessor, incoming):
+    """Hand back actual completed QA ownership once, before first production."""
+    if predecessor != (46623046365, 1, SOURCE_ID):
+        return incoming
+    run_id, head = 47066437756, "f524c8c20724222874a45bf20e4db7e95ce330d5"
+    exact = workflow_api(f"/actions/runs/{run_id}/attempts/1")
+    expected = {
+        "id": run_id, "run_attempt": 1, "workflow_id": 439352144,
+        "head_sha": head, "head_branch": "qa/poland542-native-redirect",
+        "path": ".github/workflows/qa-poland542-native-redirect.yml",
+        "status": "completed", "conclusion": "success",
+    }
+    if (any(exact.get(key) != value for key, value in expected.items())
+            or exact.get("repository", {}).get("full_name")
+            != "YouthOpps/data-pipeline"
+            or exact.get("head_repository", {}).get("full_name")
+            != "YouthOpps/data-pipeline"):
+        raise AdapterError("Reviewed completed native owner changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    if hashlib.sha256(json.dumps(
+            jobs, sort_keys=True, separators=(",", ":")).encode()).hexdigest() != (
+                "d94761f473f03593ca1362802016cea06d1a868515ed5b1562970f50d23fa757"):
+        raise AdapterError("Reviewed completed native jobs changed", "access")
+    inventory = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    rows = inventory.get("artifacts")
+    expected_artifacts = {
+        15699289105: (
+            "poland542-native-47066437756-1",
+            "sha256:e93b350d5d5b8bd718970a76d9b466331a9f9fb641f2b7aa907d9436296b2ee9"),
+        15698804625: (
+            "pl-fulbright-poland-pacing-state-1",
+            "sha256:4ac87828af0e773eef0ac88fd046dfaa353c9067f29aff8ccff7d609f48e7efe"),
+    }
+    if (inventory.get("total_count") != 2 or not isinstance(rows, list)
+            or len(rows) != 2
+            or {item.get("id") for item in rows} != set(expected_artifacts)):
+        raise AdapterError("Reviewed terminal artifact inventory changed", "access")
+    for item in rows:
+        if ((item.get("name"), item.get("digest"))
+                != expected_artifacts[item["id"]]
+                or item.get("expired") is not False
+                or item.get("workflow_run", {}).get("id") != run_id
+                or item.get("workflow_run", {}).get("head_sha") != head
+                or item.get("workflow_run", {}).get("head_branch")
+                != "qa/poland542-native-redirect"):
+            raise AdapterError("Reviewed terminal artifact binding changed", "access")
+    key = (run_id, 1)
+    present, previous = key in _ATTEMPT_HEADS, _ATTEMPT_HEADS.get(key)
+    _ATTEMPT_HEADS[key] = head
+    try:
+        terminal = restore_owned_artifact(
+            (run_id, 1, SOURCE_ID),
+            (15698804625, expected_artifacts[15698804625][1]))
+    finally:
+        if present:
+            _ATTEMPT_HEADS[key] = previous
+        else:
+            _ATTEMPT_HEADS.pop(key, None)
+    if (terminal is None or terminal["in_flight"] or terminal["blocked"]
+            or hashlib.sha256(json.dumps(
+                terminal, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+            != "d15f34e575a7026bcd3aba3502046989dbd060ccfd99553de89bc4b6b5afb316"):
+        raise AdapterError("Reviewed current terminal state changed", "access")
+    ram = validate_budget(copy.deepcopy(_REVIEWED_COMPLETED_NATIVE_RAM))
+    if hashlib.sha256(json.dumps(
+            ram, sort_keys=True, separators=(",", ":")).encode()).hexdigest() != (
+                "758bbc791319b8c19dbdb2e9245f7a365015ce79fbb6e37858e1eae923e8d8df"):
+        raise AdapterError("Reviewed native RAM snapshot changed", "access")
+    # Independent complete-capture review matched every one of 18 physical
+    # closes to a subsequent persisted settled completion (104 exact writes).
+    # RAM pending is historical OR, not another current flight. Preserve that
+    # snapshot unchanged, transferring only these explicitly qualified fields.
+    scalar_max = (
+        "until", "interval", "page_gap", "completed", "inventory_completed",
+        "observed_429_since_transition", "rate_limit_until", "observed_at")
+    transferred = copy.deepcopy(terminal)
+    for name in scalar_max:
+        transferred[name] = max(transferred[name], ram[name])
+    transferred["starts"] = sorted(set(terminal["starts"] + ram["starts"]))
+    for name in ("research_provenance", "legacy_access_observations",
+                 "legacy_access_history_unknown", "legacy_429_history",
+                 "legacy_hold_history", "blocked"):
+        if terminal[name] != ram[name]:
+            raise AdapterError("Reviewed RAM constraint disagreement", "access")
+    finished = datetime.fromisoformat(
+        jobs["jobs"][0]["completed_at"].replace("Z", "+00:00")).timestamp()
+    transferred["until"] = max(transferred["until"], finished + 120)
+    transferred["observed_at"] = max(transferred["observed_at"], finished)
+    return merge_budget(incoming, validate_budget(transferred))
+
+
 def restore_family_artifact():
     """Exact reviewed zero-artifact ancestry, then strict newest owned state."""
     global _RESTORED, _STATE_TRUSTED, _RESTORED_LATEST, _RESTORED_HISTORY
     global _VERIFIED_REMOTE_CREATE
     _STATE_TRUSTED = False
     latest = latest_family_run()
+    if native_qa_context() and latest != _QA_PREDECESSOR:
+        raise AdapterError("Native predecessor changed", "access")
     run_id, attempt, source = latest
+    cursor = latest
     if run_id in _LEGACY_ATTEMPTS:
         expected = {
             (identity, 1): (value["head_sha"], value["workflow_id"])
@@ -5530,43 +6281,43 @@ def restore_family_artifact():
                 )
         incoming = reviewed_migration_state()
     else:
-        value = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
-        artifacts = value.get("artifacts")
-        if (
-            not isinstance(artifacts, list)
-            or value.get("total_count") != len(artifacts)
-            or len(artifacts) > 100
-        ):
-            raise AdapterError("Incomplete newest artifact inventory", "access")
-        matches = [
-            item
-            for item in artifacts
-            if item.get("name") == f"{_ARTIFACT_NAME}-{attempt}"
-        ]
-        if len(matches) != 1:
-            raise AdapterError(
-                "Newest state missing; no older fallback", "access"
-            )
-        item = matches[0]
-        if (
-            type(item.get("id")) is not int
-            or item["id"] <= 0
-            or item.get("expired") is not False
-            or item.get("workflow_run", {}).get("id") != run_id
-            or item.get("workflow_run", {}).get("head_sha")
-            != _ATTEMPT_HEADS.get((run_id, attempt))
-            or type(item.get("size_in_bytes")) is not int
-            or not 0 < item["size_in_bytes"] <= 32768
-            or not re.fullmatch(r"sha256:[0-9a-f]{64}", item.get("digest", ""))
-        ):
-            raise AdapterError("Newest artifact binding invalid", "access")
-        incoming = download_inert_artifact(latest, item["id"], item["digest"])
+        incoming = restore_owned_artifact(latest)
+        receipt_barrier = 0
+        cursor = latest
+        visited = set()
+        while incoming is None:
+            if cursor in visited:
+                raise AdapterError("Pre-access receipt cycle", "access")
+            visited.add(cursor)
+            positions = [index for index, row in enumerate(_SCANNED_CANDIDATES)
+                         if row[2:] == cursor]
+            if len(positions) != 1 or positions[0] == 0:
+                raise AdapterError("Pre-access receipt ancestry missing", "access")
+            index = positions[0]
+            receipt_barrier = max(receipt_barrier,
+                                  _SCANNED_CANDIDATES[index][0] + 120)
+            predecessor = _SCANNED_CANDIDATES[index - 1]
+            if (index > 1
+                    and predecessor[0] == _SCANNED_CANDIDATES[index - 2][0]):
+                raise AdapterError("Ambiguous receipt predecessor completion", "access")
+            if predecessor[0] >= _SCANNED_CANDIDATES[index][1]:
+                raise AdapterError("Pre-access receipt attempts overlap", "access")
+            cursor = predecessor[2:]
+            incoming = restore_owned_artifact(cursor)
+        if receipt_barrier:
+            incoming = copy.deepcopy(incoming)
+            incoming["until"] = max(incoming["until"], receipt_barrier)
+            incoming["observed_at"] = max(incoming["observed_at"],
+                                           receipt_barrier - 120)
+            incoming = validate_budget(incoming)
+    incoming = reviewed_native_handback(cursor, incoming)
     _VERIFIED_REMOTE_CREATE = incoming
     try:
         with locked_budget():
             local = load_budget()
             combined = merge_budget(local, incoming)
-            combined["until"] = max(combined["until"], time.time() + 60)
+            combined["until"] = max(
+                combined["until"], time.time() + (120 if native_qa_context() else 60))
             write_budget(combined)
             if combined["in_flight"]:
                 raise AdapterError("Unsettled newest publisher state", "access")
@@ -5590,7 +6341,7 @@ class PhaseExpired(AdapterError):
 
 
 def main():
-    global _PUBLISHING
+    global _PUBLISHING, _PREWIRE_ERROR
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--publish",
@@ -5604,6 +6355,9 @@ def main():
             # Trusted continuity precedes the original data-source snapshot.
             prepare_collection()
             return run_body(args.publish)
+        except InventoryUnavailable as error:
+            _PREWIRE_ERROR = error
+            raise
         finally:
             # Export remains possible after a transient snapshot failure.
             primary = sys.exc_info()[0] is not None

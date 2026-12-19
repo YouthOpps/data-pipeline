@@ -4,6 +4,7 @@ import argparse
 import ast
 import base64
 import contextlib
+import copy
 import datetime
 import email.utils
 import fcntl
@@ -245,7 +246,33 @@ def check_robots(url):
         and not any(g["agents"] for g in groups)
         and not all(line.startswith("sitemap:") for line in directives)
     ):
-        raise AdapterError("Robots policy is unavailable or invalid", "access")
+        kind = "HTML" if re.search(r"<(?:!doctype|html|head|body|title)\b", text, re.I) else "text"
+        digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+        try:
+            titles = PublicHtml(text).root.find(lambda node: node.tag == "title")
+            title = clean_text(titles[0].text()).casefold() if len(titles) == 1 else ""
+            title_count = len(titles)
+        except (ValueError, RecursionError):
+            title, title_count = "", -1
+        title_labels = {
+            "database error": "database_error",
+            "error establishing a database connection": "database_error",
+            "service unavailable": "service_unavailable",
+            "503 service unavailable": "service_unavailable",
+            "internal server error": "server_error",
+            "500 internal server error": "server_error",
+            "just a moment...": "challenge_title",
+            "access denied": "access_denied_title",
+            "403 forbidden": "access_denied_title",
+        }
+        title_label = title_labels.get(title, "unrecognized")
+        title_digest = hashlib.sha256(title.encode("utf-8")).hexdigest()
+        raise AdapterError(
+            "Robots policy has no user-agent group: "
+            f"kind={kind}, characters={len(text)}, sha256={digest}, "
+            f"title_count={title_count}, title_label={title_label}, "
+            f"title_characters={len(title)}, title_sha256={title_digest}", "access"
+        )
     agent = _USER_AGENT.split("/", 1)[0].lower()
     specific = [g for g in groups if agent in g["agents"]]
     legacy = [g for g in groups if "youthopp" in g["agents"]]
@@ -2790,6 +2817,128 @@ def capacity_handoff(latest, incoming):
     return merge_budget(incoming, validate_budget(carried))
 
 
+YFE_ROBOTS_RESEARCH_HANDOFF = {'blocked': False,
+ 'completed': 1795884491.5901895,
+ 'family': 'youthopps-youth-for-europe-publisher-v1',
+ 'interval': 12.2,
+ 'inventory_completed': 1795884491.5901895,
+ 'legacy_429_history': 'unknown',
+ 'observed_429_since_transition': 0,
+ 'observed_at': 1795884491.5901895,
+ 'page_gap': 30,
+ 'rate_limit_until': 0,
+ 'schema': 1,
+ 'starts': [1795876234.6859934,
+            1795882680.25145,
+            1795882681.4812741,
+            1795883293.0158963,
+            1795883305.9292514,
+            1795883318.8416414,
+            1795883331.7871525,
+            1795883344.7144365,
+            1795883690.6955757,
+            1795883691.6042907,
+            1795883704.4082954,
+            1795883705.2197196,
+            1795884242.5515594,
+            1795884243.5669973,
+            1795884256.163574,
+            1795884257.1323283,
+            1795884272.1936898,
+            1795884273.0544722,
+            1795884287.6871436,
+            1795884288.6090336,
+            1795884303.227889,
+            1795884304.0915098,
+            1795884318.548644,
+            1795884319.4885707,
+            1795884334.1790018,
+            1795884335.1199858,
+            1795884349.2680166,
+            1795884350.119606,
+            1795884364.45486,
+            1795884365.391947,
+            1795884379.995035,
+            1795884380.957332,
+            1795884395.4200287,
+            1795884396.2913406,
+            1795884410.6469235,
+            1795884411.5442257,
+            1795884425.9442368,
+            1795884426.9877465,
+            1795884441.5389962,
+            1795884442.420189,
+            1795884457.088425,
+            1795884457.9643137,
+            1795884472.3616164,
+            1795884473.3691988,
+            1795884487.8733487,
+            1795884488.780659],
+ 'until': 1795884242.5513954}
+
+
+def robots_research_handoff(latest, incoming):
+    """Carry the exact reviewed complete native observation into its next producer."""
+    carried = validate_budget(copy.deepcopy(YFE_ROBOTS_RESEARCH_HANDOFF))
+    if latest != (46164935314, 1, SOURCE_ID):
+        previous = capacity_immutable_file(
+            _ATTEMPT_HEADS.get(latest[:2]), "adapters/youth-for-europe/adapter.py"
+        )
+        try:
+            markers = [node.value for node in ast.parse(previous).body
+                       if isinstance(node, ast.Assign) and len(node.targets) == 1
+                       and isinstance(node.targets[0], ast.Name)
+                       and node.targets[0].id == "YFE_ROBOTS_RESEARCH_HANDOFF"]
+            inherited = len(markers) == 1 and ast.literal_eval(markers[0]) == carried
+        except (SyntaxError, ValueError):
+            inherited = False
+        if not inherited:
+            raise AdapterError("Newest producer lacks reviewed robots handback", "access")
+        for key in ("interval", "until", "page_gap", "completed", "inventory_completed",
+                    "observed_429_since_transition", "rate_limit_until", "observed_at"):
+            if incoming[key] < carried[key]:
+                raise AdapterError("Newest producer lost robots research constraints", "access")
+        return incoming
+    if _ATTEMPT_HEADS.get(latest[:2]) != "95d5622369c5cbaf4c2edc4950b54c911fe6f3a4":
+        raise AdapterError("Reviewed robots predecessor changed", "access")
+    run_id, workflow_id = 46166570202, 433880139
+    expected = {
+        "id": run_id, "run_attempt": 1,
+        "head_sha": "cfa0020c57bf3d44a6137fd107cfd636b0a1481a",
+        "head_branch": "qa/524-yfe-complete-capture",
+        "path": ".github/workflows/qa-yfe524-complete.yml",
+        "workflow_id": workflow_id, "status": "completed",
+        "conclusion": "success", "event": "push",
+    }
+    workflow = workflow_api(f"/actions/workflows/{workflow_id}")
+    if (workflow.get("id") != workflow_id or workflow.get("path") != expected["path"]
+            or workflow.get("state") != "disabled_manually"):
+        raise AdapterError("Robots research must remain retired", "access")
+    history = workflow_api(f"/actions/workflows/{workflow_id}/runs?per_page=100")
+    actual = workflow_api(f"/actions/runs/{run_id}/attempts/1")
+    if history.get("total_count") != 1 or len(history.get("workflow_runs", [])) != 1:
+        raise AdapterError("Robots research history changed", "access")
+    for row in (actual, history["workflow_runs"][0]):
+        if (any(row.get(k) != v for k, v in expected.items())
+                or any(row.get(k, {}).get("full_name") != "YouthOpps/data-pipeline"
+                       for k in ("repository", "head_repository"))):
+            raise AdapterError("Robots research owner changed", "access")
+    jobs = workflow_api(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    if capacity_state_sha(jobs) != "2042cd1f33a8c6a9945189d0a333604f4bba365116c46b84741fba5e25bca6e1":
+        raise AdapterError("Robots research jobs changed", "access")
+    artifacts = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    rows = artifacts.get("artifacts", [])
+    if artifacts.get("total_count") != 1 or len(rows) != 1:
+        raise AdapterError("Robots research archive inventory changed", "access")
+    artifact = rows[0]
+    if (artifact.get("id") != 15271898476 or artifact.get("expired") is not False
+            or artifact.get("digest") != "sha256:4b65864b485ace27c35ee0e83d0a1263a9d580a608fa375c40b35ae94cff202b"
+            or artifact.get("workflow_run", {}).get("id") != run_id
+            or artifact.get("workflow_run", {}).get("head_sha") != expected["head_sha"]):
+        raise AdapterError("Robots research archive changed", "access")
+    return merge_budget(incoming, carried)
+
+
 def restore_family_artifact():
     """Require exact history for the reviewed legacy state handoff."""
     global _RESTORED, _STATE_TRUSTED
@@ -2892,6 +3041,7 @@ def restore_family_artifact():
             latest, matches[0]["id"], matches[0]["digest"]
         )
     incoming = capacity_handoff(latest, incoming)
+    incoming = robots_research_handoff(latest, incoming)
     with journal_restore_scope(incoming), locked_budget():
         local = load_budget()
         combined = merge_budget(local, incoming)

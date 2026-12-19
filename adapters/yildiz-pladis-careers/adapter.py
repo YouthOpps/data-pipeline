@@ -713,10 +713,14 @@ class Transport:
                         'Incomplete/oversized response remains pending')
                     self.diagnostic['body_sha256'] = digest(body)
                     text = body.decode('utf-8', errors='strict')
+                    challenge = any(
+                        value.lower() == 'challenge' for value in
+                        self.header_values(response.headers, 'cf-mitigated'))
                     if visible_refusal(text,
                                        human_only=(robots and
                                                    400 <= status < 500 and
-                                                   status != 429)):
+                                                   status != 429),
+                                       challenge=challenge):
                         retain_refusal(state, 'visible_refusal', url, status,
                                        self.time.time())
                         self.journal.save(state)
@@ -852,6 +856,7 @@ class Page(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.stack = []
         self.visible = []
+        self.visible_body = []
         self.jobs = []
         self.script = None
         self.script_text = []
@@ -895,12 +900,17 @@ class Page(HTMLParser):
             self.script_text.append(text)
         if not self.stack or not self.stack[-1][1]:
             self.visible.append(text)
+            if any(tag == 'body' for tag, _ in self.stack):
+                self.visible_body.append(text)
 
 
-def visible_refusal(text, human_only=False):
+def visible_refusal(text, human_only=False, challenge=False):
     page = Page()
     page.feed(text)
     visible = ' '.join(' '.join(page.visible).split())
+    body = ' '.join(' '.join(page.visible_body).split())
+    if challenge and re.search(r'\bsecurity check\b', body, re.I):
+        return True
     human = r'\b(?:verify (?:that )?you are human|captcha verification|unusual traffic)\b'
     generic = r'\b(?:access denied|request blocked|automated access (?:is )?(?:denied|prohibited))\b'
     return bool(
@@ -2245,10 +2255,194 @@ class OwnedExport:
             raise
 
 
+# Exact failed native evidence; this is a restrictive handoff, not recovery.
+CHALLENGE_RUN = 47180620437
+CHALLENGE_HEAD = '53cc99a2aa7d77f4e3f19f2d5cf447f67e7eb8d3'
+CHALLENGE_SOURCE_SHA = (
+    '0125f2cf73038ee04e9d1b74c676965db92b1b4fd7b880d7515792d02864acbf')
+CHALLENGE_STATE_SHA = (
+    '79361d55f00688002d86a873bb0249666dc7f81f3a28afd2050f8e8605bb332d')
+CHALLENGE_STATE_BASE64 = (
+    'eyJibG9ja2VkIjp0cnVlLCJjb21wbGV0ZWQiOjE3OTYzMjQ2NzUuNjk3OTgwMiwiZXZlbnRz'
+    'IjpbXSwiZmFtaWx5IjoicmVzZWFyY2gteWlsZGl6LXBsYWRpcyIsImhvbGRfZXZpZGVuY2Ui'
+    'OnsiYm9keV9zaGEyNTYiOiIzY2RjNTQ5ZDJhZTgwY2MxMDA5MDA3MDA0MzdmMTRkMGU3ZTZl'
+    'YTAwMTIxZGRjZDhmNDFhZGQwMmU2OTE5YTMzIiwiY2xhc3NpZmljYXRpb24iOiJBY3R1YWwg'
+    'Y29udGVudCBDbG91ZEZyb250IFJlcXVlc3QgYmxvY2tlZDsgbm8gZnVydGhlciBwdWJsaXNo'
+    'ZXIgcmVxdWVzdHMgbWFkZSIsImhvc3QiOiJ3d3cucGxhZGlzZ2xvYmFsLmNvbSIsInNjb3Bl'
+    'X3Jldmlld19yZXF1aXJlZCI6dHJ1ZSwic3RhdHVzIjo0MDMsInVybCI6Imh0dHBzOi8vd3d3'
+    'LnBsYWRpc2dsb2JhbC5jb20vd29ya2luZy1wbGFkaXMifSwiaW50ZXJ2YWwiOjE5NS4yLCJp'
+    'bnZlbnRvcnlfY29tcGxldGVkIjoxNzk2MDY4NTI1LjY3MTUyNSwibGVnYWN5X2hpc3Rvcnki'
+    'OiJ1bmtub3duIiwibmF0aXZlX2FkYXB0ZXJfYWNjZXB0YW5jZSI6ZmFsc2UsIm9ic2VydmVk'
+    'X2F0IjoxNzk2MzI0Njc1LjY5Nzk4MDIsInBhZ2VfaW50ZXJ2YWwiOjQ4MCwicGVuZGluZyI6'
+    'ZmFsc2UsInJlc2VhcmNoX29ubHkiOnRydWUsInJldGFpbmVkX3Njb3BlIjp7ImRlY2lzaW9u'
+    'Ijp7ImJvZHlfc2hhMjU2IjoiM2NkYzU0OWQyYWU4MGNjMTAwOTAwNzAwNDM3ZjE0ZDBlN2U2'
+    'ZWEwMDEyMWRkY2Q4ZjQxYWRkMDJlNjkxOWEzMyIsImRlbmllZF9vcmlnaW5zIjpbImh0dHBz'
+    'Oi8vcGxhZGlzZ2xvYmFsLmNvbSIsImh0dHBzOi8vd3d3LnBsYWRpc2dsb2JhbC5jb20iXSwi'
+    'ZXZpZGVuY2UiOiJodHRwczovL2dpdGh1Yi5jb20vWW91dGhPcHBzL2RhdGEtcGlwZWxpbmUv'
+    'aXNzdWVzLzM3OSNpc3N1ZWNvbW1lbnQtNjk0MjIyMzc3MCIsImZhbWlseSI6InJlc2VhcmNo'
+    'LXlpbGRpei1wbGFkaXMiLCJoZWxkX3NoYTI1NiI6ImE5ZDNjNWJmMmQwMjIwN2VjNWI3ZWQ5'
+    'NjMzNGFkOGM4ZjRjMmFiMTczZDM2MDRiOGIxMzYzNGU4Yzk3NzA0Y2QiLCJyZXZpc2lvbiI6'
+    'InBsYWRpczM3OS1yZXRhaW5lZC1jb3Jwb3JhdGUtb3JpZ2luLXYxIiwic2NoZW1hIjoxLCJz'
+    'ZXJ2aWNlX29yaWdpbiI6Imh0dHBzOi8vcGxhZGlzLndkMy5teXdvcmtkYXlqb2JzLmNvbSIs'
+    'InNlcnZpY2Vfc2l0ZSI6InBsYWRpc19DYXJlZXJzIiwic291cmNlIjoieWlsZGl6LXBsYWRp'
+    'cy1jYXJlZXJzIn0sImV2ZW50Ijp7ImJvZHlfc2hhMjU2IjoiM2NkYzU0OWQyYWU4MGNjMTAw'
+    'OTAwNzAwNDM3ZjE0ZDBlN2U2ZWEwMDEyMWRkY2Q4ZjQxYWRkMDJlNjkxOWEzMyIsImNvbXBs'
+    'ZXRlZCI6MTc5NDg0OTY3MS43NzM3ODM0LCJraW5kIjoicmV0YWluZWRfY29ycG9yYXRlX3Jl'
+    'ZnVzYWwiLCJzb3VyY2VfcmV2aXNpb24iOiI5ZjQwYmM5OTJkYjg1MzZiZDljZDE1ZDdmZjYw'
+    'Mzc4NTM1NzU5ZTY2M2RmMGFlNTU3NTA0YjhiNDJlZDVhMjAzIiwic3RhcnRlZCI6MTc5NDg0'
+    'OTY3MS41MTUzNCwic3RhdHVzIjo0MDMsInVybCI6Imh0dHBzOi8vd3d3LnBsYWRpc2dsb2Jh'
+    'bC5jb20vd29ya2luZy1wbGFkaXMifSwib3JpZ2luYWxfYmFzZTY0IjoiZXdvZ0lDSm1ZVzFw'
+    'YkhraU9pQWljbVZ6WldGeVkyZ3RlV2xzWkdsNkxYQnNZV1JwY3lJc0NpQWdJbk4wWVhKMGN5'
+    'STZJRnNLSUNBZ0lERTNPVFE0TkRrek5qY3VNVGMwTXpBeE5Dd0tJQ0FnSURFM09UUTRORGt6'
+    'T0RBdU9EVTBOemMzTml3S0lDQWdJREUzT1RRNE5EazBNalV1TmpFM05EUTRMQW9nSUNBZ01U'
+    'YzVORGcwT1RRek9DNDJOamMwTWpJekxBb2dJQ0FnTVRjNU5EZzBPVFExT0M0NE5UYzVNelEx'
+    'TEFvZ0lDQWdNVGM1TkRnME9UUTNNaTQzTlRZM056TTNMQW9nSUNBZ01UYzVORGcwT1RRNE5T'
+    'NDRNakF6TlRJMkxBb2dJQ0FnTVRjNU5EZzBPVFV4Tmk0M05UWXpPVGN5TEFvZ0lDQWdNVGM1'
+    'TkRnME9UVXpNUzR6T1RZek5EQTBMQW9nSUNBZ01UYzVORGcwT1RVME5DNDFOamsxTXl3S0lD'
+    'QWdJREUzT1RRNE5EazFPREV1TXpNM056UXdOeXdLSUNBZ0lERTNPVFE0TkRrMU9UUXVNakE0'
+    'TmpneU15d0tJQ0FnSURFM09UUTRORGsyTURZdU9UTTNNalk0TEFvZ0lDQWdNVGM1TkRnME9U'
+    'WTFPQzQ1TnpFM01UTTRMQW9nSUNBZ01UYzVORGcwT1RZM01TNDFNVFV6TkFvZ0lGMHNDaUFn'
+    'SW1OdmJYQnNaWFJsWkNJNklERTNPVFE0TkRrMk56RXVOemN6Tnpnek5Dd0tJQ0FpYVc1MlpX'
+    'NTBiM0o1WDJOdmJYQnNaWFJsWkNJNklERTNPVFE0TkRrMU9ESXVNREE0TlRZNE15d0tJQ0Fp'
+    'YVc1MFpYSjJZV3dpT2lBeE1pNHlMQW9nSUNKd1lXZGxYMmx1ZEdWeWRtRnNJam9nTXpBc0Np'
+    'QWdJbk4wY21sclpYTWlPaUF3TEFvZ0lDSjFiblJwYkNJNklEQXNDaUFnSW5CbGJtUnBibWNp'
+    'T2lCbVlXeHpaU3dLSUNBaVlteHZZMnRsWkNJNklIUnlkV1VzQ2lBZ0lteGxaMkZqZVY5b2FY'
+    'TjBiM0o1SWpvZ0luVnVhMjV2ZDI0aUxBb2dJQ0pvYjJ4a1gyVjJhV1JsYm1ObElqb2dld29n'
+    'SUNBZ0ltaHZjM1FpT2lBaWQzZDNMbkJzWVdScGMyZHNiMkpoYkM1amIyMGlMQW9nSUNBZ0lu'
+    'VnliQ0k2SUNKb2RIUndjem92TDNkM2R5NXdiR0ZrYVhObmJHOWlZV3d1WTI5dEwzZHZjbXRw'
+    'Ym1jdGNHeGhaR2x6SWl3S0lDQWdJQ0p6ZEdGMGRYTWlPaUEwTURNc0NpQWdJQ0FpWW05a2VW'
+    'OXphR0V5TlRZaU9pQWlNMk5rWXpVME9XUXlZV1U0TUdOak1UQXdPVEF3TnpBd05ETTNaakUw'
+    'WkRCbE4yVTJaV0V3TURFeU1XUmtZMlE0WmpReFlXUmtNREpsTmpreE9XRXpNeUlzQ2lBZ0lD'
+    'QWlZMnhoYzNOcFptbGpZWFJwYjI0aU9pQWlRV04wZFdGc0lHTnZiblJsYm5RZ1EyeHZkV1JH'
+    'Y205dWRDQlNaWEYxWlhOMElHSnNiMk5yWldRN0lHNXZJR1oxY25Sb1pYSWdjSFZpYkdsemFH'
+    'VnlJSEpsY1hWbGMzUnpJRzFoWkdVaUxBb2dJQ0FnSW5OamIzQmxYM0psZG1sbGQxOXlaWEYx'
+    'YVhKbFpDSTZJSFJ5ZFdVS0lDQjlMQW9nSUNKeVpYTmxZWEpqYUY5dmJteDVJam9nZEhKMVpT'
+    'd0tJQ0FpYm1GMGFYWmxYMkZrWVhCMFpYSmZZV05qWlhCMFlXNWpaU0k2SUdaaGJITmxDbjA9'
+    'In0sInNjaGVtYSI6MSwic3RhcnRzIjpbMTc5NDg0OTM2Ny4xNzQzMDE0LDE3OTQ4NDkzODAu'
+    'ODU0Nzc3NiwxNzk0ODQ5NDI1LjYxNzQ0OCwxNzk0ODQ5NDM4LjY2NzQyMjMsMTc5NDg0OTQ1'
+    'OC44NTc5MzQ1LDE3OTQ4NDk0NzIuNzU2NzczNywxNzk0ODQ5NDg1LjgyMDM1MjYsMTc5NDg0'
+    'OTUxNi43NTYzOTcyLDE3OTQ4NDk1MzEuMzk2MzQwNCwxNzk0ODQ5NTQ0LjU2OTUzLDE3OTQ4'
+    'NDk1ODEuMzM3NzQwNywxNzk0ODQ5NTk0LjIwODY4MjMsMTc5NDg0OTYwNi45MzcyNjgsMTc5'
+    'NDg0OTY1OC45NzE3MTM4LDE3OTQ4NDk2NzEuNTE1MzQsMTc5NjMyNDY3NS4xOTQzNTEyXSwi'
+    'c3RyaWtlcyI6NCwidW50aWwiOjE3OTYzMzkwNzUuNjgyMzkwNX0='
+)
+
+
+def reviewed_challenge_state():
+    """Preserve original bytes and add the independently proved refusal."""
+    raw = base64.b64decode(CHALLENGE_STATE_BASE64, validate=True)
+    require(digest(raw) == CHALLENGE_STATE_SHA, 'Challenge state changed')
+    original = validate(json.loads(raw))
+    require(not original['pending'], 'Challenge response was not settled')
+    state = copy.deepcopy(original)
+    retain_refusal(state, 'visible_refusal', ORIGIN + '/robots.txt', 429,
+                   original['completed'])
+    return state
+
+
+def retain_reviewed_challenge(history, state, prior):
+    """Transfer exact failed QA custody; never open the protected service."""
+    held = reviewed_challenge_state()
+    event = held['events'][-1]
+    if event in state['events']:
+        # A genuine normal owned successor already carries this event. Preserve
+        # all MAX/union fields without depending forever on expiring QA assets.
+        return merge(state, held)
+    require(prior and prior[-1]['run']['id'] == 47061636343 and
+            prior[-1]['run']['run_attempt'] == 1,
+            'Unreviewed normal history after the challenge')
+    http = history.http
+    def guard_qa_custody():
+        workflow = http.api('/actions/workflows/440020605')
+        require(workflow.get('id') == 440020605 and
+                workflow.get('path') ==
+                '.github/workflows/qa-pladis540-native-capacity.yml' and
+                workflow.get('state') == 'disabled_manually',
+                'Challenge QA workflow is not retired')
+        inventory = hosted_pages(http, '/actions/workflows/440020605/runs',
+                                 'workflow_runs')
+        latest = http.api(f'/actions/runs/{CHALLENGE_RUN}')
+        require(len(inventory) == 1 and
+                inventory[0].get('id') == latest.get('id') == CHALLENGE_RUN and
+                type(latest.get('run_attempt')) is int and
+                type(inventory[0].get('run_attempt')) is int and
+                inventory[0].get('run_attempt') == latest['run_attempt'] == 1 and
+                latest.get('head_sha') == CHALLENGE_HEAD and
+                latest.get('workflow_id') == 440020605 and
+                latest.get('status') == 'completed' and
+                latest.get('conclusion') == 'failure',
+                'Unreviewed later challenge QA attempt')
+
+    guard_qa_custody()
+    run = http.api(f'/actions/runs/{CHALLENGE_RUN}/attempts/1')
+    require(run.get('id') == CHALLENGE_RUN and
+            type(run.get('run_attempt')) is int and
+            run.get('run_attempt') == 1 and
+            run.get('head_sha') == CHALLENGE_HEAD and
+            run.get('head_branch') == 'qa/pladis540-native-capacity' and
+            run.get('workflow_id') == 440020605 and
+            run.get('path') ==
+            '.github/workflows/qa-pladis540-native-capacity.yml' and
+            run.get('status') == 'completed' and
+            run.get('conclusion') == 'failure' and
+            run.get('repository', {}).get('full_name') ==
+            PIPELINE_REPOSITORY and
+            run.get('head_repository', {}).get('full_name') ==
+            PIPELINE_REPOSITORY,
+            'Challenge attempt identity changed')
+    jobs = hosted_pages(http, f'/actions/runs/{CHALLENGE_RUN}/attempts/1/jobs',
+                        'jobs')
+    require(len(jobs) == 1, 'Challenge job inventory changed')
+    job = jobs[0]
+    require(job.get('id') == 144518542827 and
+            job.get('run_id') == CHALLENGE_RUN and
+            type(job.get('run_attempt')) is int and
+            job.get('run_attempt') == 1 and
+            job.get('head_sha') == CHALLENGE_HEAD and
+            job.get('head_branch') == 'qa/pladis540-native-capacity' and
+            job.get('name') == 'collect' and
+            job.get('status') == 'completed' and
+            job.get('conclusion') == 'failure',
+            'Challenge job identity changed')
+    began = hosted_timestamp(job.get('started_at'))
+    finished = hosted_timestamp(job.get('completed_at'))
+    current = history.attempt(*history.current, current=True)
+    require(prior[-1]['finished'] <= began <= held['completed'] <= finished
+            <= current['began'],
+            'Challenge chronology changed')
+    require(digest(hosted_contents(http, 'adapters/' + SOURCE + '/adapter.py',
+                                   CHALLENGE_HEAD)) == CHALLENGE_SOURCE_SHA,
+            'Challenge producer changed')
+    artifacts = hosted_pages(http, f'/actions/runs/{CHALLENGE_RUN}/artifacts',
+                             'artifacts')
+    def exact_artifact(identity, expected_digest):
+        matches = [item for item in artifacts if item['id'] == identity]
+        require(len(matches) == 1 and matches[0].get('expired') is False and
+                matches[0].get('digest') == 'sha256:' + expected_digest and
+                matches[0].get('workflow_run', {}).get('id') ==
+                CHALLENGE_RUN and
+                matches[0].get('workflow_run', {}).get('head_sha') ==
+                CHALLENGE_HEAD,
+                'Challenge evidence artifact changed or expired')
+        return matches[0]
+    exact_artifact(
+        15762708770,
+        '2b9c24f80c12f89dca1f210e2e569837d7faa7045b984722cd394b0230960768')
+    owned = exact_artifact(
+        15762818675,
+        '30e5ecc28059ef0f8c74bee315810b75072aa0f9ee96849f5a459466c7e72d46')
+    original = history.artifact({'run': run}, owned)
+    require(digest(canonical(original)) == CHALLENGE_STATE_SHA,
+            'Challenge owned state differs from reviewed bytes')
+    guard_qa_custody()
+    return merge(merge(state, original), held)
+
+
 def prepare_hosted(http):
     seed = reviewed_hosted_handoff()
     history = HostedHistory(http)
     state, prior = history.restore(seed)
+    state = retain_reviewed_challenge(history, state, prior)
     prior_queued = copy.deepcopy(history.queued_snapshot)
     # This is a fresh owned local inode restored only from authenticated
     # remote continuity, never a fallback after a local write failure.

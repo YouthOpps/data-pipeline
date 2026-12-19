@@ -9,3 +9,29 @@ The exact native GitHub Actions branch runs `test_adapter.py` without a publicat
 The [original hosted collection](https://github.com/YouthOpps/data-pipeline/actions/runs/44514781493) verified both complete 2027 admission tracks without retaining publisher bodies. The current website consumer accepted the complete result and the valid empty result at the exact cutoff. The first production workflow checks the settled state and sole retired native workflow owner against the [reviewed transition](https://github.com/YouthOpps/data-pipeline/issues/458#issuecomment-7007871247). Later runs restore the newest authenticated producer attempt. A missing owned artifact or unresolved publisher state stops collection.
 
 Failed requests log the observed connection and response phases. For wrapped network errors, the log may include a recognized exception class. These diagnostics do not settle the request or authorize another attempt.
+
+## Exact closed no-response recovery
+
+Issue #528 reviews production 45739453421, job 139640603555, using its
+original adapter revision and owned artifact 15080258456. Physical request
+`b80a7384cdaa4cedb9e605777aff5325` ended with `URLError`, no observed status,
+no response file, successful connection closure and no read, close or clock
+error. The original CPython 3.12.16 `AbstractHTTPHandler.do_open` wraps an
+`OSError` from `h.request` before calling `h.getresponse`. Its authoritative
+source is `python/cpython`, tag `v3.12.16`, `Lib/urllib/request.py`, Git blob
+`6320598c3ceda64addd0a0871b195ea6da21a7cf`. The original response witness also
+records CONNECT status lines.
+
+This finite historical assessment settles only that exact archived transaction
+as `no_http_response_assessed`. The original DNS, TLS or send failure subtype
+remains unknown. It does not prove zero bytes on the wire or alter future
+transport error handling, TLS validation or retries. All 26 original starts,
+policy and rate uncertainty flags, stronger limits and refusal flags remain.
+Completion and quiet bounds advance by MAX from the actual closed receipt.
+A changed original state, artifact, head or attempt fails closed.
+
+Three later exact jobs stopped in production preflight before publisher access.
+Their full job-inventory digests and empty artifact inventories are checked
+before selecting the original owned state. Unknown later failures retain the
+normal newest-owner requirement. Successful new production becomes the next
+ordinary owner. This migration does not claim a new native collection test.
