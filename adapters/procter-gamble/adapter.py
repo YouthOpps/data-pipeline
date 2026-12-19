@@ -321,6 +321,10 @@ class AdapterError(Exception):
         self.stage = stage
 
 
+class GoneRequisition(AdapterError):
+    """The publisher expressly retired this particular detail URL."""
+
+
 class DeadlineExceeded(BaseException):
     pass
 
@@ -1863,6 +1867,9 @@ def fetch_source(url, inventory=False, robots=False):
                 if robots and 400 <= status < 500:
                     return ""
                 if status != 200:
+                    if (status == 410 and not inventory and not robots and
+                            JOB_PATH.fullmatch(urlsplit(url).path)):
+                        raise GoneRequisition("P&G requisition retired", "fetch")
                     raise AdapterError("P&G returned HTTP " + str(status),
                                        "fetch")
                 return text
@@ -2178,11 +2185,18 @@ def collect():
         records = []
         excluded = {}
         for card in cards.values():
-            record, reason = parse_detail(fetch_source(card["url"]), card)
+            try:
+                document = fetch_source(card["url"])
+            except GoneRequisition:
+                excluded["gone"] = excluded.get("gone", 0) + 1
+                continue
+            record, reason = parse_detail(document, card)
             if record is None:
                 excluded[reason] = excluded.get(reason, 0) + 1
             else:
                 records.append(record)
+        if cards and excluded.get("gone") == len(cards):
+            raise AdapterError("All P&G candidate details returned HTTP 410")
         closing = collect_catalog()
         if cards != closing[0] or (not cards and partitions != closing[2]):
             raise AdapterError("P&G complete youth candidate inventory changed during collection")
