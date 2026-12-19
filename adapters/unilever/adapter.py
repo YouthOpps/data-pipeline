@@ -53,8 +53,8 @@ MAX_STATE_BYTES = 2 * 1024 * 1024
 MAX_BODY_BYTES = 8 * 1024 * 1024
 WORKFLOW_SHA256 = '0f7b23fd987132b66a03c94193148a15400f77e789554b66267683bd78a5c71d'
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
-NATIVE_BRANCH = 'qa/unilever-native3-260-dec06'
-NATIVE_WORKFLOW = '.github/workflows/qa-unilever-native3-260-dec06.yml'
+NATIVE_BRANCH = 'qa/unilever-native4-260-dec19'
+NATIVE_WORKFLOW = '.github/workflows/qa-unilever-native4-260-dec19.yml'
 NATIVE_READY = True
 NATIVE_HANDOFF = None
 NATIVE_ANCESTORS = [{
@@ -73,23 +73,31 @@ NATIVE_ANCESTORS = [{
     'conclusion': 'failure',
     'ref': 'refs/heads/qa/unilever-native2-260-dec06',
     'workflow': '.github/workflows/qa-unilever-native2-260-dec06.yml'
+}, {
+    'run_id': 47592628582,
+    'workflow_id': 442547164,
+    'head_sha': '5ec0c3e40ac2ec881c0ba4e0a5f4d8ec2236b266',
+    'job_id': 145902271974,
+    'conclusion': 'failure',
+    'ref': 'refs/heads/qa/unilever-native3-260-dec06',
+    'workflow': '.github/workflows/qa-unilever-native3-260-dec06.yml'
 }]
 CONTROL_OWNERS = []
 NATIVE_PREDECESSOR = {
     'run_id':
-        47590438346,
+        47592628582,
     'workflow_id':
-        442532122,
+        442547164,
     'head_sha':
-        'eecd793794fc1ef6ba11d6e68b00748ac3814483',
+        '5ec0c3e40ac2ec881c0ba4e0a5f4d8ec2236b266',
     'job_id':
-        145895307517,
+        145902271974,
     'artifact_id':
-        15962597606,
+        15963836942,
     'archive_sha256':
-        'bd7f791577180383cc3a249c6fb4774c8588fd04eff440e2fd9ed80797b2a871',
+        '7a045bce46ea96760935612c154f7fa4f692dd899130e6ca9fe730883b2be570',
     'state_sha256':
-        'c5134d094a1b0a0c954d603c2fcf1189f43110bdcd31a25ff4615393ddc0cbe0'
+        '61ceaca7ad48a126c3ca9326564e6e5f1bcdf5dbe015f772e9223349703b9b72'
 }
 BOOTSTRAP_EVIDENCE = 'https://github.com/YouthOpps/ai-workspace/actions/runs/47588155165'
 RESEARCH_JOURNAL_SHA256 = 'd04533fa3ce7cb4ab8ddd4188513b1eefb31507ced580ea5343de07b5c144cc0'
@@ -1297,8 +1305,8 @@ def owned_native_state(handoff, branch, workflow, conclusion):
 def native_predecessor_state():
     """Restore only the exact latest failed native owner, never an older seed."""
     return owned_native_state(
-        NATIVE_PREDECESSOR, 'qa/unilever-native2-260-dec06',
-        '.github/workflows/qa-unilever-native2-260-dec06.yml', 'failure')
+        NATIVE_PREDECESSOR, 'qa/unilever-native3-260-dec06',
+        '.github/workflows/qa-unilever-native3-260-dec06.yml', 'failure')
 
 
 def native_handoff_state():
