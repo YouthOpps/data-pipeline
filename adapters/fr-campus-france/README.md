@@ -29,7 +29,7 @@ used. The adapter checks the reviewed application script and support taxonomy
 before collection.
 
 Output contains native IDs, factual titles, native support-type labels,
-original share URLs and an independently written short summary. Publisher
+verified catalogue references and an independently written short summary. Publisher
 `synthese`, descriptions, images and detailed conditions are not copied.
 Titles can remain French when the English catalogue provides a fallback;
 title language is `und`, while the original summary is English.
@@ -87,9 +87,11 @@ when native Study and Research types coexist. An internship scholarship does
 not assert the existence of a separate internship vacancy. No regional filter
 or arbitrary sample excludes programmes.
 
-Stable IDs are `fr-campus-france-<bourseId>`. Final validation binds each ID to
-its exact source share URL and rejects case-insensitive duplicate IDs. No
-record identity depends on title or inventory position.
+Stable IDs are `fr-campus-france-<bourseId>`. Final validation rejects
+case-insensitive duplicate IDs and checks the programme-overview scope,
+support labels and exact lookup instructions for the shared catalogue URL.
+Legacy share URLs still require the matching ID when reading older snapshots.
+Record identity does not depend on title, URL or inventory position.
 
 The catalogue's `endAt` has not been proved to be an application deadline;
 `updatedAt` is not a publication date. Both published/deadline fields remain
@@ -199,8 +201,8 @@ HTTP status or network error.
 
 Only a missing or ambiguous public bundle, a new main bundle awaiting route
 review, explicit financial-support taxonomy guards and a fully assessed
-programme-page identity mismatch may settle a clean semantic deferral.
-Their exact homepage, script or programme-page receipt,
+catalogue containing a possible direct link may settle a clean semantic
+deferral. Their exact homepage, script or inventory receipt,
 logical/physical owners, durable generation, locks, constraints and close must
 all be verified. Generic parser errors, changed routes/legal scope/frontiers,
 retained holds, pending physical work and IO failures remain conservative.
@@ -278,27 +280,23 @@ duplicate candidate arrays or a changed mapping cannot authorize collection.
 Only the existing English catalogue endpoint is admitted, subject to the same
 terms and publisher access checks. No replacement service is inferred.
 
-Between the two full inventories, the smallest and largest native programme
-IDs are checked against the previously reviewed public share route. Each must
-return an HTML page with the catalogue title and its exact canonical or
-Open Graph URL. These checks verify route continuity, not every detail page.
-No redirect is followed for this check. A mismatch fails the refresh without
-replacing earlier records. A settled programme response must have an exact
-owned detail receipt. A refusal, cooldown or incomplete response cannot be
-released by that receipt. The two additional detail requests remain subject
-to the existing family budget and do not change the inventory floor.
-
 [Run 50510900803](https://github.com/YouthOpps/data-pipeline/actions/runs/50510900803)
-verified the complete six-label map and reached an HTML response at the
-reviewed historical share URL. The page did not confirm both identity checks.
-The exact title can include a separate CampusBourses or Campus France
-branding component. Canonical and Open Graph links must all identify the
-same programme, either by its original URL or an explicit matching ID on
-the original portal root. No link is constructed from a search expression.
-The collector never follows or publishes those alternate paths. A redirect,
-missing or contradictory identity, generic shell or unrelated search link
-fails the refresh. Diagnostics report only page structure and known query
-key names without their values.
+verified the six-label map and reached HTML at the historical share URL.
+[Run 50511510531](https://github.com/YouthOpps/data-pipeline/actions/runs/50511510531)
+found only a generic shell there, with no matching title, canonical URL,
+Open Graph destination or programme anchor. The current share control
+exposes a search, without proof of a link to a single programme.
+
+For the exact reviewed application and bundle, each programme therefore links
+to the English catalogue entry actually fetched by the collector. The summary
+asks visitors to look up that programme by title. No search string or deep
+link is invented. The public catalogue still supplies each programme title,
+native ID and support types. These must agree across both full inventories.
+A nonempty destination field or a possible programme link in either inventory
+stops publication for review. The previous historical share probe is retired.
+The legal-page fingerprint, service, exact route and ownership checks still
+apply. A catalogue-location deferral requires the healthy receipt for the
+exact inventory request and cannot clear any refusal or pending request.
 
 ## Run and publication
 

@@ -40,6 +40,10 @@ PUBLISHER_TYPE = "public-institution"
 ATTRIBUTION = "Source: CampusBourses / Campus France"
 SERVICE_URL = "https://bourses-api.campusfrance.org/"
 INDEX_URL = SERVICE_URL + "sgetgrants/en"
+CATALOGUE_SUMMARY = (
+    "Find this programme by its title in the official CampusBourses catalogue. "
+    "Check the programme details there for application conditions and dates."
+)
 POLICY_URL = (
     "https://www.campusfrance.org/fr/conditions-generales-d-utilisation"
 )
@@ -1109,7 +1113,20 @@ def validate_records(records, published=False):
         native = re.fullmatch(
             re.escape(SOURCE_ID) + r"-([1-9][0-9]{0,11})", record["id"]
         )
-        if not native or record["url"] != programme_url(int(native[1])):
+        if not native:
+            raise AdapterError("Invalid native programme ID", "validate")
+        if record["url"] == SOURCE_URL:
+            if (
+                record.get("kind") != "programme-overview"
+                or record.get("summary") != CATALOGUE_SUMMARY
+                or record.get("status") != "unknown"
+                or not isinstance(record.get("tags"), list)
+                or not record["tags"]
+                or any(tag not in TYPE_LABELS.values() for tag in record["tags"])
+                or len(record["tags"]) != len(set(record["tags"]))
+            ):
+                raise AdapterError("Invalid catalogue reference", "validate")
+        elif record["url"] != programme_url(int(native[1])):
             raise AdapterError(
                 "Native programme identity/link mismatch", "validate"
             )
@@ -3189,8 +3206,32 @@ def read_configuration(script):
         )
 
 
-def read_frontier():
+def has_programme_link(value):
+    """Block catalogue fallback when a structured destination needs review."""
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if not child:
+                continue
+            if re.search(
+                r"url|href|link|lien|permalink|canonical|slug|route|path|uri$",
+                key, re.I,
+            ) or has_programme_link(child):
+                return True
+    elif isinstance(value, list):
+        return any(has_programme_link(child) for child in value)
+    elif isinstance(value, str):
+        text = unescape(value).strip()
+        return bool(re.search(
+            r"^(?:https?://|//|/[^/])|campusbourses\.campusfrance\.org/"
+            r"|<a\s+[^>]*href\s*=", text, re.I,
+        ))
+    return False
+
+
+def read_frontier(*, catalogue=False):
     _, _, body = fetch_inventory_page(source_request, INDEX_URL)
+    if catalogue and _LAST_RESPONSE_URL != INDEX_URL:
+        raise AdapterError("Unexpected catalogue response route", "access")
     try:
         result = json.loads(body)
     except (ValueError, UnicodeError):
@@ -3222,6 +3263,10 @@ def read_frontier():
         types = row["typeListId"].split(",")
         if len(types) != len(set(types)):
             raise AdapterError("Duplicate native support type", "parse")
+        if catalogue and has_programme_link(row):
+            raise CatalogueReviewDeferred(
+                "Published programme destination requires review"
+            )
         records[row["bourseId"]] = (
             clean(row.get("title")),
             tuple(sorted(types)),
@@ -4567,8 +4612,8 @@ class ContentReviewDeferred(AdapterError):
         self.url = _LAST_RESPONSE_URL
 
 
-class ProgrammeReviewDeferred(ContentReviewDeferred):
-    """An assessed public programme page did not confirm the prior link."""
+class CatalogueReviewDeferred(ContentReviewDeferred):
+    """An assessed catalogue row may supply its own programme destination."""
 
 
 class BundleReviewDeferred(ContentReviewDeferred):
@@ -4886,11 +4931,8 @@ def clean_semantic_deferral(error):
     if homepage:
         if error.url != SOURCE_URL:
             return False
-    elif type(error) is ProgrammeReviewDeferred:
-        if not re.fullmatch(
-            re.escape(WEBSITE_URL) + r"ws/cfgrant\.php\?id=[1-9][0-9]{0,11}_en",
-            error.url,
-        ):
+    elif type(error) is CatalogueReviewDeferred:
+        if error.url != INDEX_URL:
             return False
     elif (type(error) is not ContentReviewDeferred
           or not error.url.startswith(WEBSITE_URL)
@@ -4901,7 +4943,9 @@ def clean_semantic_deferral(error):
         journal_verify()
         valid = (
             state["in_flight"]
-            and state["request_inventory"] is homepage
+            and state["request_inventory"] is (
+                homepage or type(error) is CatalogueReviewDeferred
+            )
             and not state["blocked"]
             and state["rate_limit_until"] <= time.time()
             and state["flight_id"] == _ACTIVE_FLIGHT_ID
@@ -4913,152 +4957,14 @@ def clean_semantic_deferral(error):
     return valid and not _GUARD_FATAL
 
 
-class ProgrammePage(HTMLParser):
-    """Match the publisher's page identity without retaining descriptions."""
-
-    def __init__(self):
-        super().__init__()
-        self.titles = []
-        self.urls = []
-        self.anchors = []
-        self.scripts = 0
-        self.redirect = False
-        self.title = None
-
-    def handle_starttag(self, tag, attrs):
-        fields = dict(attrs)
-        if tag == "title":
-            self.title = []
-        elif tag == "meta":
-            prop = fields.get("property")
-            if (fields.get("http-equiv") or "").lower() == "refresh":
-                self.redirect = True
-            if prop == "og:title":
-                self.titles.append(fields.get("content") or "")
-            elif prop == "og:url":
-                self.urls.append(fields.get("content") or "")
-        elif tag == "link" and (fields.get("rel") or "").lower() == "canonical":
-            self.urls.append(fields.get("href") or "")
-        elif tag == "a" and fields.get("href"):
-            self.anchors.append(fields["href"])
-        elif tag == "script":
-            self.scripts += 1
-
-    def handle_data(self, data):
-        if self.title is not None:
-            self.title.append(data)
-
-    def handle_endtag(self, tag):
-        if tag == "title" and self.title is not None:
-            self.titles.append("".join(self.title))
-            self.title = None
-
-    @staticmethod
-    def title_matches(value, title):
-        """Allow the official site name only as a separate title component."""
-        value = " ".join(value.split())
-        if value == title:
-            return True
-        brands = {"CampusBourses", "Campus France", "CampusBourses / Campus France"}
-        return any(
-            value in (title + sep + brand, brand + sep + title)
-            for brand in brands
-            for sep in (" - ", " | ", " – ", " — ", " : ")
-        )
-
-    @staticmethod
-    def native_link(url, identifier):
-        """Verify the exact source host and a single explicit programme ID."""
-        if not url.startswith((WEBSITE_URL, "/")) or url.startswith("//") or "\\" in url:
-            return False
-        url = urllib.parse.urljoin(WEBSITE_URL, url)
-        if url == programme_url(identifier):
-            return True
-        if not url.startswith(WEBSITE_URL + "?") or "#" in url:
-            return False
-        values = urllib.parse.parse_qsl(
-            urllib.parse.urlsplit(url).query, keep_blank_values=True
-        )
-        if len(values) != len(dict(values)):
-            return False
-        fields = dict(values)
-        if fields.pop("lang", "en") != "en" or len(fields) != 1:
-            return False
-        key, value = fields.popitem()
-        return key in {"id", "bourseId", "bourse", "grantId"} and value in {
-            str(identifier), f"{identifier}_en"
-        }
-
-    def matches(self, identifier, title):
-        if self.redirect or not self.urls:
-            return False
-        return all(
-            self.native_link(url, identifier) for url in self.urls
-        ) and any(self.title_matches(text, title) for text in self.titles)
-
-    def report(self, identifier, title):
-        """Report identity shapes without echoing any source strings or values."""
-        def link_shape(url):
-            if not url.startswith((WEBSITE_URL, "/")) or url.startswith("//"):
-                return "other"
-            target = urllib.parse.urlsplit(url)
-            route = (
-                target.path if target.path in ("/", "/ws/cfgrant.php") else "other"
-            )
-            params = urllib.parse.parse_qsl(target.query, keep_blank_values=True)
-            return {
-                "route": route,
-                "keys": [
-                    key if key in {
-                        "lang", "id", "search", "grantId", "bourse",
-                        "bourseId", "program", "programme"
-                    } else "other"
-                    for key, _ in params[:5]
-                ],
-                "explicit_id": any(v in (str(identifier), f"{identifier}_en")
-                                   for _, v in params),
-                "fragment": bool(target.fragment),
-            }
-
-        print("CampusBourses page identity:", json.dumps({
-            "titles": len(self.titles),
-            "exact_or_branded": any(self.title_matches(t, title) for t in self.titles),
-            "has_title": any(title in " ".join(t.split()) for t in self.titles),
-            "canonical": [link_shape(u) for u in self.urls[:3]],
-            "anchors": len(self.anchors),
-            "native_anchors": sum(self.native_link(u, identifier) for u in self.anchors),
-            "anchor_shapes": [link_shape(u) for u in self.anchors[:3]],
-            "script_count": self.scripts,
-            "refresh": self.redirect,
-        }), file=sys.stderr)
-
-
-def confirm_programme_page(identifier, title):
-    """Check a previously reviewed share route without following redirects."""
-    url = programme_url(identifier)
-    status, headers, body = request_bytes(url)
-    if _LAST_RESPONSE_URL != url:
-        raise AdapterError("Unexpected programme page receipt", "access")
-    if status != 200 or headers.get_content_type() != "text/html":
-        raise ProgrammeReviewDeferred(
-            f"Programme share page returned HTTP {status} or non-HTML"
-        )
-    page = ProgrammePage()
-    page.feed(body.decode(headers.get_content_charset() or "utf-8", "strict"))
-    page.close()
-    if not page.matches(identifier, title):
-        page.report(identifier, title)
-        raise ProgrammeReviewDeferred(
-            "Programme share title or canonical identity changed"
-        )
-
-
 def original_collect():
     """Read two complete anonymous UI inventories, keeping minimal facts."""
     global _COLLECTION_END
     prepare_collection()
     _COLLECTION_END = time.monotonic() + COLLECTION_TIMEOUT
     home = fetch_inventory_page(fetch_source, SOURCE_URL)
+    if _LAST_RESPONSE_URL != SOURCE_URL:
+        raise AdapterError("Unexpected public catalogue entry", "access")
     script_url = application_bundle(home)
     script = fetch_source(script_url)
     if _LAST_RESPONSE_URL != script_url:
@@ -5069,6 +4975,9 @@ def original_collect():
         if not reviewed_routes(script):
             raise ContentReviewDeferred("Public client requires route review")
     read_configuration(script)
+    catalogue = current_public_catalogue(script)
+    if catalogue and script_url != WEBSITE_URL + "main-PNGZRVIY.js":
+        raise ContentReviewDeferred("Unreviewed catalogue bundle path")
     policy = PolicyText()
     policy.feed(fetch_source(POLICY_URL))
     policy_text = " ".join(" ".join(policy.parts).split())
@@ -5078,20 +4987,22 @@ def original_collect():
         != REVIEWED_POLICY_HASH
     ):
         raise AdapterError("Reviewed legal-page scope changed", "access")
-    first = read_frontier()
-    if current_public_catalogue(script):
-        for identifier in sorted({min(first), max(first)}):
-            confirm_programme_page(identifier, first[identifier][0])
-    closing = read_frontier()
+    first = read_frontier(catalogue=catalogue)
+    closing = read_frontier(catalogue=catalogue)
     if first != closing:
         raise AdapterError(
             "Closing full catalogue differs; no partial output", "parse"
         )
+    return programme_records(first, catalogue=catalogue)
+
+
+def programme_records(first, *, catalogue):
+    """Keep distinct programme facts and IDs when the public URL is shared."""
     records = []
     for identifier, (title, types) in sorted(first.items()):
         record = make_record(
             title,
-            programme_url(identifier),
+            SOURCE_URL if catalogue else programme_url(identifier),
             (
                 ["scholarships", "grants"]
                 if "1" in types and "2" in types
@@ -5105,7 +5016,7 @@ def original_collect():
         record.update(
             id=SOURCE_ID + "-" + str(identifier),
             summary_language="en",
-            summary=(
+            summary=CATALOGUE_SUMMARY if catalogue else (
                 "CampusBourses lists this financial support programme. "
                 "Check the original source for current application conditions "
                 "and dates."
@@ -5113,6 +5024,8 @@ def original_collect():
         )
         records.append(record)
     validate_records(records)
+    if catalogue and any(record["url"] != SOURCE_URL for record in records):
+        raise AdapterError("Unexpected catalogue destination", "validate")
     print(
         json.dumps(
             {
