@@ -67,6 +67,11 @@ navigation, legal text or presentation do not by themselves reject a run.
    related-programme and generic apply-now headings stop that context. A
    related-programme group is not an independent programme; its named cards
    and actual advertised links remain subject to normal evidence checks.
+   A career progression story and a promotional sentence inviting successful
+   interns to the student programme are narrative headings, not separate
+   opportunities. The observed patterns are excluded from programme names and
+   mark boundaries for scoped facts. Actual named programme links and reviewed
+   detail routes remain subject to their own evidence checks.
    Whole-name aliases retain
    legacy identities, while a distinct named internship or trainee track is
    not folded into the generic programme. US internships and co-ops remain
