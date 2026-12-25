@@ -92,14 +92,18 @@ Robots 200 requires explicit text/plain, complete non-markup REP and the existin
 query/percent-octet/wildcard matcher. Decisions retain their actual target,
 policy-body digest and physical receipt. Unreviewed rate extensions, denied
 routes or policy failures stop the collection. Bounded REP parser errors identify
-the failing check and, where applicable, its line. Bounded directive parser failures include
-the origin and SHA-256 digest without copying publisher text. When a policy
-failure leaves a trusted physical journal with an unresolved logical owner,
-production retains its validated timing and owner fields in a separate
-`google-pending-review-<attempt>` diagnostic archive. Restoration only accepts
-the existing pacing artifact format and name. Integrity failures do not export
-an untrusted journal. Generic copyright notices do not
-alone become an access prohibition.
+the failing check, line and token class without copying publisher text.
+Numeric product names and slash-separated numeric versions remain separate
+groups only for unambiguous other crawlers. Invalid wildcard, ambiguous
+YouthOpps or oversized product tokens stop the policy check. Both YouthOppsBot
+and YouthOpps checks and the global rate-directive stop still apply.
+
+An unresolved logical owner with a trusted physical journal produces a
+`google-pending-review-<attempt>` diagnostic archive. A completed REP transport
+also retains its request ID, URL, target, status and body SHA-256 when matched
+to that journal. These diagnostic files cannot substitute for normal pacing
+archives. Integrity failures do not export an untrusted journal. Generic
+copyright notices alone do not become an access prohibition.
 
 Responses accept one supported chunked transfer coding only when the standard
 HTTPResponse actually dechunks it and no Content-Length is present. Duplicate,
@@ -367,18 +371,29 @@ never accepted as pacing state or permission to skip an earlier attempt.
 [Issue #655](https://github.com/YouthOpps/data-pipeline/issues/655) authorizes
 one new production history after [run 51668147346](https://github.com/YouthOpps/data-pipeline/actions/runs/51668147346).
 The 36 subsequent failed runs since [run 44633700508](https://github.com/YouthOpps/data-pipeline/actions/runs/44633700508)
-have no complete request history. Their responses remain unknown. The first
-main push or manual refresh checks the exact run sequence, jobs and missing
-terminal archive before reading ZIP 14581849060 as a restrictive floor.
-It preserves the original owner, known starts, limits, denials, rate history
-and any active backoff.
+have no complete request history. Their responses remain unknown. The initial
+handoff checked the run sequence and terminal jobs before using the known
+limits from ZIP 14581849060. This one-time transition has been consumed.
+The scanner checks the frozen records by run ID, attempt, revision and
+conclusion. It checks the most recent completed attempt of each later run.
+Old records may expire. A new attempt on an old run still blocks.
 
-Existing startup spacing and publisher policy checks still apply. Later
-attempts use their own production history. A new missing archive cannot
-repeat this transition. Collection, expiry and atomic publication are unchanged.
+## Google robots review on December 25, 2026
 
-The hosted scanner checks all 81 frozen workflow records by run ID, attempt,
-revision and conclusion. It checks the boundary jobs and the most recent
-completed attempt of each later run. The full digest is mandatory at cutover.
-A later producer must provide its own archive. Old records may then expire
-without retaining their jobs or ZIPs. A new attempt on an old run still blocks.
+[Issue #658](https://github.com/YouthOpps/data-pipeline/issues/658) covers
+[one failed producer](https://github.com/YouthOpps/data-pipeline/actions/runs/51767498349/job/160036817490).
+The 229th physical request completed. An unrecognized user-agent on line
+271 left its robots decision open. A fresh main push or manual run can
+resume only that logical owner after checking the exact producer code, job,
+sole ZIP 17840812911, member bytes and journal. The 228 original starts,
+229th reservation, timing bounds and unresolved owner survive restoration.
+
+The first publisher request remains a direct GET of
+`https://www.google.com/robots.txt` under the normal startup quiet period
+and durable pacing. It must return a fresh, fully assessed HTTP 200 response
+with the same body SHA-256. Full policy parsing and both target decisions
+must succeed before the original owner closes. The new reservation remains
+in the history alongside the prior 229. A changed response or unresolved
+policy blocks content and retains a separate review record. A subsequent
+producer must use its own ordinary authenticated pacing archive. The
+collection routes, expiry rules and atomic publication remain unchanged.
