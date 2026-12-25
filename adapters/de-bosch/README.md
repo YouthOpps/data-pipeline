@@ -52,7 +52,11 @@ navigation, legal text or presentation do not by themselves reject a run.
    Unreadable advertised sections stop publication. If a reviewed detail
    route lacks programme evidence, Actions logs the bounded public heading
    hierarchy, exact-name matches and scoped evidence flags for diagnosis,
-   not the response body. Whole-name aliases retain
+   not the response body. On the global JMP detail page, the reviewed
+   trainee-program feature group supplies international assignments, rotations
+   and mentoring evidence beneath its exact programme heading. Subsequent
+   trainee perspectives, alumni stories and FAQs are outside that group.
+   Whole-name aliases retain
    legacy identities, while a distinct named internship or trainee track is
    not folded into the generic programme. US internships and co-ops remain
    separate identities; explicitly shared requirements apply to both. New
