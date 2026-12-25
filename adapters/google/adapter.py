@@ -661,8 +661,8 @@ def pace(*, inventory=False):
             request_inventory=inventory,
             observed_at=max(state["observed_at"], now),
         )
-        # Keep both reviewed reservations and the first subsequent REP
-        # observation beyond the rolling window. Never edit the signed seed.
+        # Keep the 236 reviewed starts and first subsequent REP observation
+        # beyond the rolling window. Never edit the signed seed.
         retained = []
         if os.environ.get("GITHUB_ACTIONS") == "true":
             if not set(_REVIEW_STARTS).issubset(state["starts"]):
@@ -1273,11 +1273,6 @@ def request_bytes(
                 raise AdapterError(
                     "Invalid Google publisher purpose", "access"
                 )
-            if _PENDING_RECHECK is not None and (
-                not robots or current != _REVIEW_ROBOTS or hop
-                or _ACTIVE_FLIGHT_ID != _REVIEW_FLIGHT or _REQUEST_STARTS
-            ):
-                raise AdapterError("Only one direct Google REP check is allowed", "access")
             if not robots:
                 check_robots(current)
             if inventory:
@@ -1958,24 +1953,29 @@ def verify_december_history(rows):
     return successor
 
 
-# Issue #658 pins two completed robots responses under one unresolved
-# policy owner. Only the newest authenticated receipt can authorize a recheck.
+# Issue #658. The last request closed, but the logical decision never did.
+# Archive it as unknown, independently of any new policy transaction.
 _REVIEW_OWNER = (
-    51770129326, 1, SOURCE_ID, "b0835d9bd6b55ad0c4ac1143b4291b786f1f3f87"
+    51771369210, 1, SOURCE_ID, "980b9d354a3319d58e96d028b384519af3b9c5d7"
 )
-_REVIEW_ARCHIVE = 17842192673
+_REVIEW_ARCHIVE = 17843143125
 _REVIEW_ZIP = (
-    "sha256:d6af8f25434246985575158accf8bb755e7cbf76c931f3ea9f22ffd92fcd378b"
+    "sha256:1e6b2c2cb45061a09dcafddf090cf796fb9cac7b243b8d3aaf949546a784aec8"
 )
-_REVIEW_STARTS = (1798193128.9075148, 1798194374.3088036)
+_REVIEW_STARTS = (
+    1798193128.9075148, 1798194374.3088036, 1798194975.1279356,
+    1798195136.716059, 1798195149.1312096, 1798195161.504526,
+    1798195173.9101355, 1798195186.4546142,
+)
 _REVIEW_RECEIPTS = (
     "09dd1602263a782ecac1a00e239df90c",
     "d4635260cf9465dbddc46cf6967e3812",
+    "533223a40881d67c1c283e14a4ae9a4f",
 )
-_REVIEW_FLIGHT = "aaad45a400e29b7bd87b445d43eecc6f"
-_REVIEW_ROBOTS = "https://www.google.com/robots.txt"
-_REVIEW_BODY = "7c4296648e493c8d559002f03311bf44c2426ca6d5f056c53c629093e3f404f5"
-_PENDING_RECHECK = None
+_UNKNOWN_FLIGHT = ("6014819ea5719e84e9e774de1e02e4ed", "policy", 1798195174.257584)
+_REVIEW_COMPLETED = "f27ed9e7e5bdb9177e184eb7d876694a"
+_REVIEW_JOB_END = 1798195191  # 2026-12-25T10:39:51Z
+_RESTORED_OWNER = None
 _REP_RECEIPT = None
 
 
@@ -1989,7 +1989,7 @@ def verify_review_owner(artifacts):
         or os.environ.get("GITHUB_EVENT_NAME") not in ("push", "workflow_dispatch")
         or len(artifacts) != 1
     ):
-        raise AdapterError("Unexpected Google policy recheck context", "access")
+        raise AdapterError("Unexpected Google history transition context", "access")
     item = artifacts[0]
     owner = item.get("workflow_run", {})
     if (
@@ -1997,7 +1997,7 @@ def verify_review_owner(artifacts):
         or item.get("id") != _REVIEW_ARCHIVE
         or item.get("digest") != _REVIEW_ZIP
         or item.get("expired") is not False
-        or item.get("size_in_bytes") != 2232
+        or item.get("size_in_bytes") != 2132
         or owner.get("id") != run_id or owner.get("head_sha") != head
         or owner.get("head_branch") != "main"
         or owner.get("repository_id") != 1163601208
@@ -2016,25 +2016,25 @@ def verify_review_owner(artifacts):
         raise AdapterError("Reviewed Google run changed", "access")
     job = jobs["jobs"][0]
     if (
-        job["id"] != 160045241591 or job["run_id"] != run_id
+        job["id"] != 160049277659 or job["run_id"] != run_id
         or job["run_attempt"] != 1 or job["head_branch"] != "main"
         or job["head_sha"] != head or job["name"] != "collect"
         or job["status"] != "completed" or job["conclusion"] != "failure"
-        or job["completed_at"] != "2026-12-25T10:26:38Z"
+        or job["completed_at"] != "2026-12-25T10:39:51Z"
         or hashlib.sha256(verified_source(head)).hexdigest()
-        != "ed063d7791642c47d46e93dc036b43393770154869fe466cce48153a21426fdb"
+        != "7672050eca090f962fb1e8fc57d74755f0ecb79bc4dac54b97f6023df7ce39ff"
     ):
         raise AdapterError("Reviewed Google producer changed", "access")
 
 
 def reviewed_pending_state(artifacts):
-    """Import the existing physical receipt without completing its policy."""
+    """Verify the exact archived owner and carry only authenticated limits."""
     verify_review_owner(artifacts)
     raw = download_state_member(
         _REVIEW_ARCHIVE, _REVIEW_ZIP, "google-pending-review.json"
     )
     if hashlib.sha256(raw).hexdigest() != (
-        "d80722475e50c5a2333210b6c1d66a192144016ecb8d728c8c5a134b798ab89e"
+        "f16ee20a4f788574e61228f60503c4d9cd473233134d6e2c2b49787614fb20c0"
     ):
         raise AdapterError("Reviewed Google member changed", "access")
     envelope = json.loads(raw)
@@ -2043,34 +2043,39 @@ def reviewed_pending_state(artifacts):
         "purpose": "manual-review-only", "repository": "YouthOpps/data-pipeline",
         "source": SOURCE_ID, "head_sha": _REVIEW_OWNER[3],
         "run_id": _REVIEW_OWNER[0], "run_attempt": 1,
-        "robots_receipt": {
-            "url": _REVIEW_ROBOTS, "target": WEBSITE_URL, "status": 200,
-            "request_id": _REVIEW_RECEIPTS[-1], "body_sha256": _REVIEW_BODY,
-        },
+        "robots_receipt": None,
     } or hashlib.sha256(canonical_state(state)).hexdigest() != (
-        "db8b8071299f2b98ad9ef85e118490334996d448731d0e56226b577d5eb4e1fc"
+        "4fe19781da30269090da6b5c69fea424d26e10a1c7418ea12ebca2f1280b9196"
     ):
         raise AdapterError("Reviewed Google policy receipt changed", "access")
     floor = approved_hosted_floor()
     if (
         state["starts"] != floor["starts"] + list(_REVIEW_STARTS)
         or not state["in_flight"] or state["blocked"]
-        or state["flight_id"] != _REVIEW_FLIGHT
-        or state["completed_flight_id"] == _REVIEW_FLIGHT
+        or (state["flight_id"], state["flight_kind"], state["flight_started"]) != _UNKNOWN_FLIGHT
+        or state["completed_flight_id"] != _REVIEW_COMPLETED
         or state["request_outcome"] != "response_assessed"
         or state["request_id"] != _REVIEW_RECEIPTS[-1]
         or state["completed_request_id"] != _REVIEW_RECEIPTS[-1]
         or state["request_inventory"]
         or state["request_started"] != _REVIEW_STARTS[-1]
-        or state["completed"] != 1798194391.153439
+        or state["completed"] != 1798195186.6088562
+        or state["last_inventory_completed"] != 1798195161.7075846
         or any(state[k] < floor[k] for k in _TIMING_LIMITS)
     ):
         raise AdapterError("Unassessed Google review owner", "access")
-    return state
+    # Preserve the last completed ID and the assessed physical receipt. The
+    # interrupted policy owner is never credited with a decision.
+    return validate_budget(dict(
+        state, in_flight=False, flight_id=None, flight_kind=None, flight_started=0,
+        observed_at=max(state["observed_at"], _REVIEW_JOB_END),
+        not_before=max(state["not_before"], _REVIEW_JOB_END + state["interval"],
+                       _REVIEW_JOB_END + state["page_interval"]),
+    ))
 
 
 def restore_family_artifact():
-    global _PENDING_RECHECK
+    global _RESTORED_OWNER
     if _RESTORED:
         return
     latest = latest_family_run()
@@ -2078,6 +2083,7 @@ def restore_family_artifact():
         raise AdapterError("Mature Google family history is missing", "access")
     if os.environ.get("GITHUB_ACTIONS") == "true" and latest[0] < _REVIEW_OWNER[0]:
         raise AdapterError("Google history predates reviewed producer", "access")
+    _RESTORED_OWNER = latest
     run_id, attempt, source, head = latest
     result = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
     artifacts = result.get("artifacts")
@@ -2090,9 +2096,7 @@ def restore_family_artifact():
     ):
         raise AdapterError("Incomplete family artifact inventory", "access")
     if latest == _REVIEW_OWNER:
-        incoming = reviewed_pending_state(artifacts)
-        install_owned_state(incoming, pending=True)
-        _PENDING_RECHECK = incoming
+        install_owned_state(reviewed_pending_state(artifacts), transition=True)
         return
     matches = [
         a
@@ -2123,8 +2127,8 @@ def restore_family_artifact():
     install_owned_state(hosted_floor(incoming, latest))
 
 
-def install_owned_state(incoming, *, pending=False):
-    """A pending receipt is admissible only on a fresh isolated runner."""
+def install_owned_state(incoming, *, transition=False):
+    """The one-time history transition needs a fresh isolated runner."""
     global _JOURNAL_BOOTSTRAP_ALLOWED, _RESTORED, _STATE_TRUSTED
     _JOURNAL_BOOTSTRAP_ALLOWED = (
         _STATE_INITIALIZING
@@ -2137,8 +2141,8 @@ def install_owned_state(incoming, *, pending=False):
             # A current-time empty runner sentinel must not outrank the
             # authenticated prior source's completed logical or physical owner.
             combined = copy.deepcopy(incoming)
-        elif pending:
-            raise AdapterError("Google recheck requires a fresh journal", "access")
+        elif transition:
+            raise AdapterError("Google transition requires a fresh journal", "access")
         else:
             combined = merge_budgets(original, incoming, time.time())
         combined["not_before"] = max(combined["not_before"], time.time() + 60)
@@ -2274,7 +2278,7 @@ def prepare_collection():
         preserve_legacy_pacing()
         with locked_budget():
             state = load_budget()
-            if state["blocked"] or state["in_flight"] != (_PENDING_RECHECK is not None):
+            if state["blocked"] or state["in_flight"]:
                 raise AdapterError(
                     "Restored Google state requires review", "access"
                 )
@@ -2294,8 +2298,10 @@ def document_root(text, complete=True):
         r"</body\s*>\s*</html\s*>\s*(?:<!--[\s\S]*?-->\s*)*$", text, re.I
     ):
         raise AdapterError("Incomplete public HTML", "parse")
-    root = PublisherHTML(text).root
-    return root
+    document = PublisherHTML(text)
+    if any(n.tag in {"script", "style"} for n in document.stack):
+        raise AdapterError("Incomplete Google policy document", "access")
+    return document.root
 
 
 def remove_expired_records(records, checked_at):
@@ -3073,11 +3079,6 @@ def check_robots(url):
             "request_id": _LAST_RESPONSE_RECEIPT,
             "body_sha256": hashlib.sha256(body).hexdigest(),
         }
-        if _PENDING_RECHECK is not None and (
-            status != 200 or _LAST_RESPONSE_URL != _REVIEW_ROBOTS
-            or _REP_RECEIPT["body_sha256"] != _REVIEW_BODY
-        ):
-            raise AdapterError("Reviewed Google REP response differs", "access")
         if 400 <= status < 500 and status != 429:
             _ROBOTS[origin] = None
             body_digest = None
@@ -3218,8 +3219,9 @@ def preserve_legacy_pacing():
 class MaterialFacts(HTMLParser):
     """Bind full visible facts, literal links and all actual filter controls."""
 
-    def __init__(self):
+    def __init__(self, target, digest):
         super().__init__(convert_charrefs=True)
+        self.target, self.digest = target, digest
         self.skip = 0
         self.text, self.links, self.controls, self.h1 = [], [], [], []
         self.capture = False
@@ -3227,7 +3229,9 @@ class MaterialFacts(HTMLParser):
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
         if len(values) != len(attrs):
-            raise AdapterError("Duplicate material HTML attributes", "parse")
+            raise AdapterError(
+                f"Duplicate material HTML attributes on {self.target} ({self.digest})", "parse"
+            )
         if tag in {"script", "style"}:
             self.skip += 1
         if tag == "h1":
@@ -3260,8 +3264,8 @@ class MaterialFacts(HTMLParser):
                 self.h1.append(text)
 
 
-def html_fingerprint(body):
-    parser = MaterialFacts()
+def html_fingerprint(body, target, response_digest):
+    parser = MaterialFacts(target, response_digest)
     parser.feed(body)
     parser.close()
     if parser.skip:
@@ -3273,10 +3277,10 @@ def html_fingerprint(body):
     return digest, parser.h1
 
 
-def embedded_html(body):
+def embedded_html(body, info):
     """Decode only the observed ds:0 first string, never execute scripts."""
     text = body.decode("utf-8", "strict")
-    document_root(text, complete=False)
+    outer = document_root(text, complete=False)
     pattern = r"AF_initDataCallback\(\{key: 'ds:0', hash: '[0-9]+', data:\["
     matches = list(re.finditer(pattern, text))
     if len(matches) != 1:
@@ -3295,8 +3299,14 @@ def embedded_html(body):
         or len(value.encode()) > 8388608
     ):
         raise AdapterError("Invalid Google embedded document envelope", "parse")
-    document_root(value)
-    return value
+    inner = document_root(value)
+    if not info["h1"] or [n.text() for n in nodes(inner, "h1")] != info["h1"]:
+        raise AdapterError("Changed Google programme heading", "access")
+    check_crawler_metadata(outer)
+    check_crawler_metadata(inner)
+    if has_access_notice(outer.text()):
+        raise AdapterError("Unreviewed Google outer access language", "access")
+    return value, has_access_notice(inner.text())
 
 
 def public_url(value):
@@ -3315,9 +3325,62 @@ def public_url(value):
 
 
 def read_input(url):
+    """Close the verified policy owner before purely editorial validation."""
+    info = INPUTS[url]
+    digest = None
     with policy_operation():
         with inventory_page(url):
-            return read_guarded_input(url, INPUTS[url])
+            status, headers, body = fetch_public(url)
+            if status != 200 or headers.get_all("Refresh", []):
+                raise AdapterError("Unassessed Google content response", "access")
+            if url != "https://policies.google.com/terms":
+                for value in headers.get_all("X-Robots-Tag", []):
+                    check_crawler_directives(value)
+            if info["format"] == "embedded-html":
+                document, policy_sensitive = embedded_html(body, info)
+                if policy_sensitive:
+                    # Only the exact previously approved material can settle
+                    # ambiguous access language. No word-based exceptions.
+                    digest, h1 = html_fingerprint(document, url, hashlib.sha256(body).hexdigest())
+                    if digest != info["sha256"] or h1 != info["h1"]:
+                        raise AdapterError("Unreviewed Google access language", "access")
+            else:
+                digest = read_guarded_input(url, info, headers, body)
+        verify_content_receipt(url)
+    if digest is not None:
+        return digest
+    digest, h1 = html_fingerprint(document, url, hashlib.sha256(body).hexdigest())
+    if digest != info["sha256"] or h1 != info["h1"]:
+        raise DataReviewDeferred(
+            "Current Google programme/directory material requires review: " + url,
+            "configured-material", url, _LAST_RESPONSE_RECEIPT,
+        )
+    return digest
+
+
+def check_crawler_directives(value):
+    """Only unqualified, explicitly permissive directives need no review."""
+    if not value or any(
+        item.strip().casefold() not in ("all", "index", "follow")
+        for item in value.split(",")
+    ):
+        raise AdapterError("Unreviewed Google crawler directive", "access")
+
+
+def check_crawler_metadata(root, *, terms=False):
+    for node in nodes(root, "meta"):
+        purpose = (node.attrs.get("name") or "").strip().casefold()
+        directive = (node.attrs.get("http-equiv") or "").strip().casefold()
+        if node.duplicate_attrs or directive == "refresh":
+            raise AdapterError("Ambiguous Google crawler or redirect metadata", "access")
+        if (
+            purpose in ("robots", "youthopps") or purpose.endswith("bot")
+            or directive == "x-robots-tag"
+        ):
+            # The exact terms fingerprint already incorporates these fields.
+            if terms and directive != "x-robots-tag" and purpose != "youthopps":
+                continue
+            check_crawler_directives(node.attrs.get("content"))
 
 
 def terms_fingerprint(headers, root):
@@ -3339,7 +3402,7 @@ def terms_fingerprint(headers, root):
 
     policies = []
     for node in nodes(document, "meta"):
-        purpose = node.attrs.get("name", "").casefold()
+        purpose = node.attrs.get("name", "").strip().casefold()
         if node.attrs.get("http-equiv", "").casefold() == "refresh":
             raise AdapterError("Google terms client redirect changed", "parse")
         if purpose == "robots" or purpose.endswith("bot"):
@@ -3379,18 +3442,19 @@ def terms_fingerprint(headers, root):
     return fingerprint, [node.text() for node in nodes(main, "h1")]
 
 
-def read_guarded_input(url, info):
-    _, headers, body = fetch_public(url)
-    if info["format"] == "embedded-html":
-        digest, h1 = html_fingerprint(embedded_html(body))
-    elif info["format"] == "html":
+def read_guarded_input(url, info, headers, body):
+    """Terms and redirect evidence remain part of the policy decision."""
+    if info["format"] == "html":
         text = body.decode("utf-8", "strict")
         root = document_root(
             text,
             complete=urllib.parse.urlsplit(url).hostname
             != "policies.google.com",
         )
+        check_crawler_metadata(root, terms=url == "https://policies.google.com/terms")
         if url == SOURCE_URL:
+            if any(node.duplicate_attrs for node in nodes(root, "script")):
+                raise AdapterError("Ambiguous Google redirect script", "access")
             scripts = [
                 urllib.parse.urljoin(url, node.attrs["src"])
                 for node in nodes(root, "script")
@@ -3407,7 +3471,7 @@ def read_guarded_input(url, info):
                 )
         digest, h1 = (
             terms_fingerprint(headers, root) if url == "https://policies.google.com/terms"
-            else html_fingerprint(text)
+            else html_fingerprint(text, url, hashlib.sha256(body).hexdigest())
         )
     elif info["format"] == "redirect-js":
         text = body.decode("utf-8", "strict")
@@ -3420,19 +3484,6 @@ def read_guarded_input(url, info):
     else:
         raise AdapterError("Invalid guarded Google input type", "parse")
     if digest != info["sha256"] or h1 != info["h1"]:
-        if (
-            url in INPUTS
-            and info == INPUTS[url]
-            and info["format"] == "embedded-html"
-            and reviewable_embedded_material(body, h1, info["h1"])
-        ):
-            raise DataReviewDeferred(
-                "Current Google programme/directory material requires review: "
-                + url,
-                "configured-material",
-                url,
-                _LAST_RESPONSE_RECEIPT,
-            )
         raise AdapterError(
             "Reviewed Google material facts/frontier changed: " + url, "parse"
         )
@@ -3441,9 +3492,6 @@ def read_guarded_input(url, info):
 
 def read_pages():
     """Exhaust all twenty-three guarded inputs plus three fresh robots origins."""
-    if _PENDING_RECHECK is not None:
-        with policy_operation(recheck=True):
-            check_robots(WEBSITE_URL)
     return {url: read_input(url) for url in INPUTS}
 
 
@@ -4745,8 +4793,8 @@ def journal_before_wire():
             if os.environ.get("GITHUB_ACTIONS") == "true":
                 owner = _HOSTED_IDENTITY
                 current_job_context()
-                if _PENDING_RECHECK is not None and latest_family_run() != _REVIEW_OWNER:
-                    raise AdapterError("Google recheck predecessor changed", "access")
+                if _RESTORED_OWNER is None or latest_family_run() != _RESTORED_OWNER:
+                    raise AdapterError("Google restored predecessor changed", "access")
                 if owner is None or _HOSTED_IDENTITY != owner:
                     raise AdapterError("Original Google producer changed during startup quiet", "access")
                 workflow_mode_guard()
@@ -5721,7 +5769,7 @@ def begin_transaction():
         journal_verify()
         if refusal is None:
             ident = os.urandom(16).hex()
-            if ident == state["flight_id"]:
+            if ident in (state["flight_id"], state["completed_flight_id"], _UNKNOWN_FLIGHT[0]):
                 raise AdapterError("Google owner identity collision", "access")
             state.update(
                 in_flight=True,
@@ -5735,59 +5783,19 @@ def begin_transaction():
     if refusal:
         raise AdapterError(refusal, "access")
 
-def begin_reviewed_policy():
-    """Resume one old logical owner without reviving the closed request."""
-    global _ACTIVE_FLIGHT_ID
-    check_deadline()
-    if (
-        not _PENDING_RECHECK or not _STATE_TRUSTED or _PUBLISHER_GATE_FAILED
-        or _JOURNAL_FATAL or _REQUEST_STARTS or _TRANSACTION_DEPTH
-        or _ACTIVE_FLIGHT_ID or _ACTIVE_REQUEST_ID or _REQUEST_FRAMES
-        or _ROBOTS or _REP_TARGETS or _REP_PROVENANCE
-    ):
-        raise AdapterError("Untrusted Google policy recheck", "access")
-    with locked_budget():
-        state = load_budget()
-        prior = _PENDING_RECHECK
-        if (
-            any(state[k] < prior[k] for k in _TIMING_LIMITS)
-            or not set(prior["starts"]).issubset(state["starts"])
-            or any(state[k] != prior[k] for k in prior
-                   if k not in _TIMING_LIMITS and k != "starts")
-            or state["blocked"] or state["rate_limit_until"] > time.time()
-            or state["rate_limit_strikes"] >= 100
-        ):
-            raise AdapterError("Reviewed Google receipt changed", "access")
-    _ACTIVE_FLIGHT_ID = _REVIEW_FLIGHT
-
-
 @contextlib.contextmanager
-def policy_operation(*, recheck=False):
-    global _TRANSACTION_DEPTH, _ACTIVE_FLIGHT_ID, _PENDING_RECHECK
+def policy_operation():
+    global _TRANSACTION_DEPTH, _ACTIVE_FLIGHT_ID
     outer = _TRANSACTION_DEPTH == 0
-    if recheck:
-        begin_reviewed_policy()
-    elif outer:
+    if outer:
         begin_transaction()
     _TRANSACTION_DEPTH += 1
     assessed = False
     try:
         yield
-        if recheck and (
-            _REQUEST_STARTS != 1 or _LAST_RESPONSE_RECEIPT in _REVIEW_RECEIPTS
-            or not _LAST_RESPONSE_RECEIPT
-            or _REP_TARGETS.get(WEBSITE_URL) != {
-                "status": 200, "body_sha256": _REVIEW_BODY,
-                "request_id": _LAST_RESPONSE_RECEIPT, "url": _REVIEW_ROBOTS,
-            }
-        ):
-            raise AdapterError("Missing complete Google policy assessment", "access")
         assessed = True
     except PublisherStop:
-        assessed = not recheck and not _PUBLISHER_GATE_FAILED and not _JOURNAL_FATAL
-        raise
-    except DataReviewDeferred as error:
-        assessed = not recheck and data_review_transport_assessed(error, outer)
+        assessed = not _PUBLISHER_GATE_FAILED and not _JOURNAL_FATAL
         raise
     finally:
         _TRANSACTION_DEPTH -= 1
@@ -5807,14 +5815,8 @@ def policy_operation(*, recheck=False):
                             or state["request_started"]
                             < state["flight_started"]
                             or state["completed"] < state["request_started"]
-                            or recheck and (
-                                state["flight_id"] != _REVIEW_FLIGHT
-                                or state["request_id"] != _LAST_RESPONSE_RECEIPT
-                                or state["request_started"] <= _REVIEW_STARTS[-1]
-                                or state["request_started"] not in state["starts"]
-                                or not set(_REVIEW_STARTS).issubset(state["starts"])
-                                or state["request_inventory"] or state["blocked"]
-                            )
+                            or state["request_id"] != _LAST_RESPONSE_RECEIPT
+                            or state["request_started"] not in state["starts"]
                             or _ACTIVE_REQUEST_ID is not None
                             or _REQUEST_FRAMES
                         ):
@@ -5835,8 +5837,6 @@ def policy_operation(*, recheck=False):
                         )
                         save_budget(state)
                     _ACTIVE_FLIGHT_ID = None
-                    if recheck:
-                        _PENDING_RECHECK = None
                 except BaseException:
                     fail_policy()
                     raise
@@ -6154,13 +6154,41 @@ def approved_hosted_floor():
     return approved
 
 
+def reviewed_or_new_owner(state):
+    """A snapshot failure can export before any fresh publisher request."""
+    if any(t > _REVIEW_STARTS[-1] for t in state["starts"]):
+        return (
+            min(t for t in state["starts"] if t > _REVIEW_STARTS[-1]) >= _REVIEW_JOB_END + 30
+            and state["request_id"] not in _REVIEW_RECEIPTS
+            and state["flight_kind"] == "policy"
+            and state["flight_started"] <= state["request_started"]
+            and state["request_id"] == state["completed_request_id"]
+            and state["request_outcome"] == "response_assessed"
+            and state["request_started"] in state["starts"]
+            and state["request_started"] >= _REVIEW_JOB_END + 30
+            and state["completed"] >= state["request_started"]
+            and state["flight_id"] and state["flight_id"] == state["completed_flight_id"]
+        )
+    return (
+        state["flight_id"] is None and state["flight_kind"] is None
+        and state["flight_started"] == 0 and state["completed_flight_id"] == _REVIEW_COMPLETED
+        and state["request_id"] == state["completed_request_id"] == _REVIEW_RECEIPTS[-1]
+        and state["request_started"] == _REVIEW_STARTS[-1] and not state["request_inventory"]
+        and state["request_outcome"] == "response_assessed"
+    )
+
+
 def hosted_floor(incoming, latest):
     if os.environ.get("GITHUB_ACTIONS") != "true":
         return incoming
     approved = approved_hosted_floor()
     if latest[0] > _REVIEW_OWNER[0] and (
         not set(_REVIEW_STARTS).issubset(incoming["starts"])
-        or not any(t > _REVIEW_STARTS[-1] for t in incoming["starts"])
+        or not reviewed_or_new_owner(incoming)
+        or incoming["completed"] < 1798195186.6088562
+        or incoming["last_inventory_completed"] < 1798195161.7075846
+        or incoming["not_before"] < _REVIEW_JOB_END + 30
+        or _UNKNOWN_FLIGHT[0] in (incoming["flight_id"], incoming["completed_flight_id"])
     ):
         raise AdapterError("Google review reservations missing", "access")
     if latest == _LEGACY_OWNER:
@@ -6463,23 +6491,8 @@ class DataReviewDeferred(AdapterError):
         self.receipt = receipt
 
 
-def reviewable_embedded_material(body, headings, expected):
-    """Recognize the same embedded document, never changed access policy."""
-    if not expected or headings != expected:
-        return False
-    document = embedded_html(body)
-    parser = MaterialFacts()
-    parser.feed(document)
-    parser.close()
-    outer = MaterialFacts()
-    outer.feed(body.decode("utf-8", "strict"))
-    outer.close()
-    if parser.skip or outer.skip:
-        return False
-    text = " ".join(parser.text + outer.text)
-    # Changed material with access-policy vocabulary needs policy review, even
-    # when its permission/negation wording is unfamiliar or far apart. This
-    # conservative gate deliberately prefers a hard barrier to inferred consent.
+def has_access_notice(text):
+    """Read policy language independently of all editorial HTML attributes."""
     policy_vocabulary = (
         r"\b(?:autom\w*|(?:chat)?bots?|robots?|crawl\w*|spider\w*|scrap\w*|"
         r"programmatic\w*|harvest\w*|bulk|permission|approv\w*|consent|"
@@ -6489,22 +6502,17 @@ def reviewable_embedded_material(body, headings, expected):
         r"api\s+(?:access|use)|machine[-\s]+(?:access|read\w*)|"
         r"(?:data|text)[-\s]+mining)\b"
     )
-    if re.search(policy_vocabulary, text, re.I):
-        return False
-    return bool(text.strip())
+    return bool(re.search(policy_vocabulary, text, re.I))
 
 
-def data_review_transport_assessed(error, outer):
-    """Semantic review cannot heal received/namespace/persistence failures."""
+def verify_content_receipt(url):
+    """The actual response and target policy must belong to this transaction."""
+    origin = urllib.parse.urlsplit(url)
+    policy = _REP_TARGETS.get(url)
     if (
-        type(error) is not DataReviewDeferred
-        or error.reason != "configured-material"
-        or error.target not in INPUTS
-        or INPUTS[error.target]["format"] != "embedded-html"
-        or error.target != _LAST_RESPONSE_URL
-        or not error.receipt
-        or error.receipt != _LAST_RESPONSE_RECEIPT
-        or not outer
+        url != _LAST_RESPONSE_URL or not _LAST_RESPONSE_RECEIPT
+        or not policy or policy != _REP_PROVENANCE.get(origin.scheme + "://" + origin.netloc)
+        or not policy["request_id"] or policy["request_id"] == _LAST_RESPONSE_RECEIPT
         or _TRANSACTION_DEPTH != 1
         or not _STATE_TRUSTED
         or _PUBLISHER_GATE_FAILED
@@ -6512,7 +6520,7 @@ def data_review_transport_assessed(error, outer):
         or _REQUEST_FRAMES
         or _ACTIVE_REQUEST_ID is not None
     ):
-        return False
+        raise AdapterError("Google policy or content receipt changed", "access")
     with locked_budget():
         state = load_budget()
         if (
@@ -6522,17 +6530,16 @@ def data_review_transport_assessed(error, outer):
             or state["blocked"]
             or not state["request_id"]
             or state["request_id"] != state["completed_request_id"]
-            or state["completed_request_id"] != error.receipt
+            or state["completed_request_id"] != _LAST_RESPONSE_RECEIPT
             or state["request_outcome"] != "response_assessed"
             or state["request_started"] < state["flight_started"]
             or state["completed"] < state["request_started"]
         ):
-            return False
+            raise AdapterError("Google content owner changed", "access")
     journal_verify()
     journal_verify_collection()
     verify_local_claims()
     verify_legacy_claims()
-    return True
 
 
 _JOURNAL_PRESERVE_UNKNOWN = False
