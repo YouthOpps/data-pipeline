@@ -556,14 +556,12 @@ def read_terms(client, url):
     for clause in re.split(r"(?<=[.!?;])\s+", text):
         if not (re.search(automation, clause, re.I) and re.search(refusal, clause, re.I)):
             continue
-        match = commercial_only.search(clause)
-        if match:
-            remainder = clause[:match.start()] + clause[match.end():]
-            broader_scope = (r"\b(?:nicht|non|auch|unabhängig|jeglich\w*|"
-                             r"jede\w*|stets)\b")
-            if not re.search(f"(?:{automation}|{refusal}|{broader_scope})",
-                             remainder, re.I):
-                continue
+        # Only formatting punctuation or article numbering may surround the
+        # complete scoped restriction; any substantive remainder defeats it.
+        isolated = re.sub(r"^\s*(?:§\s*)?\d+(?:\.\d+)*[.)]?\s+", "", clause)
+        isolated = isolated.strip(" \t\n.!?;")
+        if commercial_only.fullmatch(isolated):
+            continue
         raise Blocked(f"Explicit automated-use restriction at {urlsplit(url).path}")
     print(f"Read current public terms at {client.host}", flush=True)
 
