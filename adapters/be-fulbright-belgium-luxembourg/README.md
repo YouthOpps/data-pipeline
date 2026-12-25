@@ -1,5 +1,8 @@
 # Fulbright Belgium and Luxembourg
 
+> **Current execution:** run [fetch-be-fulbright-belgium-luxembourg](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-be-fulbright-belgium-luxembourg.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This source indexes award facts published by the Commission for Educational
 Exchange between the United States, Belgium, and Luxembourg on
 <https://www.fulbright.be/>. The stable entry is the
@@ -174,9 +177,6 @@ of normalized opportunities.
 
 Run the sole live, non-publishing test:
 
-```sh
-python -B adapters/be-fulbright-belgium-luxembourg/test_adapter.py
-```
 
 It retrieves and validates the complete nonempty raw inventory and emits one
 JSON document to stdout, with diagnostics on stderr. It never reads publication

@@ -1,5 +1,8 @@
 # Australian National University international admissions
 
+> **Current execution:** run [fetch-au-anu-international-admissions](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-au-anu-international-admissions.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 The adapter indexes the two reviewed 2027 direct international coursework intakes from ANU's [official international applications page](https://study.anu.edu.au/apply/international-applications). The publisher's original public robots response admitted this route for the YouthOpps bot and retained legacy product token. The reviewed page publishes factual application information without an observed applicable automation or indexing restriction.
 
 IDs contain the source slug, intake year and semester. Each record uses the published date-only application closing date and links to the ANU application guidance. The source provides no closing time or opening dates for these intakes. Programs with additional selection criteria can set different dates, and offer acceptance has a separate deadline.

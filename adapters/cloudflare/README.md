@@ -1,5 +1,8 @@
 # Cloudflare US Early Talent
 
+> **Current execution:** run [fetch-cloudflare](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-cloudflare.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone adapter indexes the complete public Cloudflare jobs inventory, selecting publisher-labelled **Career Site Department: Early Talent** roles with an explicit **Job Posting Location** ending in `, US`. Other countries and departments are excluded; a US location does not establish nationality eligibility or visa sponsorship. Titles identifying internships are `internships`; other publisher-labelled Early Talent roles are `jobs`. Talent-pool registration titles are excluded.
 
 The official [careers jobs page](https://www.cloudflare.com/careers/jobs/) advertises its `CareersJobsListing` component. The retained component explicitly fetches `https://boards-api.greenhouse.io/v1/boards/cloudflare/jobs` with `Accept: application/json`, then filters the complete jobs array locally. The adapter verifies every row, stable numeric ID, official application URL, metadata and `meta.total == len(jobs)`. It traverses the full inventory twice and reconciles every admitted US record's material facts; unrelated foreign or other-department churn is diagnostic. There is no row cap or guessed pagination route. Official Greenhouse application URLs are linked, never fetched.

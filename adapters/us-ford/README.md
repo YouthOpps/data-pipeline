@@ -1,5 +1,8 @@
 # Ford US student opportunities
 
+> **Current execution:** run [fetch-us-ford](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-us-ford.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone adapter indexes US student and early-career vacancies from Ford's official **intern-keyword search**. It does not claim coverage of every Ford graduate programme or every vacancy. The publisher's country query was observed to leave international results in the inventory, so US location is verified from each actual JobPosting instead.
 
 ## Official access and scope
@@ -20,9 +23,6 @@ Standing talent communities, non-current vacancies, unrelated roles and non-US o
 
 Run the sole nonpublishing live test on reviewed GitHub Actions:
 
-```sh
-python -B adapters/us-ford/test_adapter.py
-```
 
 Production runs the source-specific workflow, once daily at 19:37 UTC, on relevant main-branch changes, or by manual dispatch:
 

@@ -1,5 +1,8 @@
 # ONEK youth funding opportunities
 
+> **Current execution:** run [fetch-cy-onek-youth-funds](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-cy-onek-youth-funds.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter discovers opportunities from the
 [Youth Board of Cyprus funding website](https://youthfunds.onek.org.cy/en/).
 The source entry is the [Youth Initiatives programme](https://youthfunds.onek.org.cy/en/services/youth-initiatives/).
@@ -71,7 +74,6 @@ their live body and schedule; absent application deadlines remain unknown.
 ## Run and publication
 
 ```sh
-python -B adapters/cy-onek-youth-funds/test_adapter.py
 python -B adapters/cy-onek-youth-funds/adapter.py --publish
 ```
 

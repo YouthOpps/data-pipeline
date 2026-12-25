@@ -1,5 +1,8 @@
 # Federico II Foundation Program
 
+> **Current execution:** run [fetch-it-unina-apple-academy-foundation](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-it-unina-apple-academy-foundation.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This source indexes the Foundation Program notices issued by the Università degli Studi di Napoli Federico II on its Apple Developer Academy notice page. Open the university page for the original call, eligibility and application instructions. The source is the university and does not represent Apple employment or claim separate evidence of Apple funding. [Official university notice page](https://www.unina.it/it/servizi-e-opportunita/opportunita-e-iniziative/apple-developer-academy)
 
 The supported inventory is the current complete Foundation intake with cohorts I–IV. The collector verifies both current groups, original notice link identities, publication dates, cohort numbers and candidate cutoff dates from the visible HTML. It excludes unrelated Academy tracks, old undated editions, applicant results and commission documents. It does not open PDFs, attachments, application forms or Apple websites. Stable IDs pair the academic intake start year with the publisher's cohort marker. Each two-cohort call shares its own stated allocation. The 120 places for cohorts III and IV apply to the pair. Eligibility, venue and funding are unspecified in the indexed records.

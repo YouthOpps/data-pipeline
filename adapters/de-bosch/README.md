@@ -1,5 +1,8 @@
 # Bosch career programme overviews
 
+> **Current execution:** run [fetch-de-bosch](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-de-bosch.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This adapter covers 18 independently reviewed student and graduate programme
 identities on permitted official Bosch pages. It is a bounded programme overview,
 not the worldwide job inventory. Current vacancies, enrolment and deadlines are

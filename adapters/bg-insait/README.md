@@ -1,5 +1,8 @@
 # INSAIT public opportunities
 
+> **Current execution:** run [fetch-bg-insait](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-bg-insait.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter discovers current programme and call pages
 from INSAIT's Join INSAIT navigation and both publishers' advertised sitemap trees.
 It reads the selected pages on every run. New programme routes and editions are

@@ -1,5 +1,8 @@
 # KAUST Visiting Student Research Program
 
+> **Current execution:** run [fetch-sa-kaust-vsrp](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-sa-kaust-vsrp.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Indexes individual research internships from the university’s [official project inventory](https://admissions.kaust.edu.sa/internship/search). The [program overview](https://admissions.kaust.edu.sa/study/internships) describes eligibility, funding and the application process. Each record links directly to its official project page.
 
 Collection reads robots.txt and the complete project inventory once per refresh. The server renders all project cards in one HTML response. Sorting and filtering run on the client. The adapter checks the inventory heading, card boundaries, project URLs, unique identifiers and indexing directives. It omits descriptions, eligibility countries, ambiguous publication times and deadlines. Availability follows listing membership. Changes to older projects and removals require full reconciliation.

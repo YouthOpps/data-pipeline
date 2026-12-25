@@ -1,5 +1,8 @@
 # IKY financial programme facts
 
+> **Current execution:** run [fetch-gr-iky](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-gr-iky.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Indexes minimal facts from the Greek State Scholarships Foundation’s
 [scholarship catalogue](https://www.iky.gr/ypotrofies/). This is a programme
 overview index. It does not claim that a programme currently accepts
@@ -111,9 +114,6 @@ last-good records, and a successful refresh removes expired old records.
 
 Run without `DATA_SOURCE_TOKEN` for the one complete live, non-publishing test:
 
-```sh
-python -B adapters/gr-iky/test_adapter.py
-```
 
 The test writes the genuine complete records JSON only to stdout. Keep it in
 RAM; do not save a normalized dataset. Importing the test with a publication

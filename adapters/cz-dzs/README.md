@@ -1,5 +1,8 @@
 # DZS European Solidarity Corps
 
+> **Current execution:** run [fetch-cz-dzs](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-cz-dzs.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter collects grants and educational
 offers advertised by [Dům zahraniční spolupráce (DZS)](https://www.dzs.cz/en).
 Its source entry is the [ESC grant page](https://www.dzs.cz/program/evropsky-sbor-solidarity/projekty-granty).
@@ -89,7 +92,6 @@ residence; its previously guide-reviewed physical host is now left unknown.
 ## Test and publication
 
 ```sh
-python -B adapters/cz-dzs/test_adapter.py
 python -B adapters/cz-dzs/adapter.py --publish
 ```
 

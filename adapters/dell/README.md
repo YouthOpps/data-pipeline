@@ -1,5 +1,8 @@
 # Dell US internships and graduate vacancies
 
+> **Current execution:** run [fetch-dell](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-dell.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone adapter reads Dell's public Oracle HCM search API using the exact client-generated `intern` and `graduate` keyword streams for site `CX_1001`. It consumes every page of both streams at the publisher's observed page size 24, classifies every result, and repeats both complete searches before publication. This is coverage of those two official search streams, not every Dell vacancy or an assumption about search stemming. The actual first-page research reported 206 intern matches and 30 graduate matches; many are unrelated or senior roles.
 
 Only records whose actual `PrimaryLocationCountry` is `US` and whose title explicitly identifies an internship/co-op or a graduate/new-grad/recent-grad/entry-level vacancy are admitted. Graduate-title matches with senior/principal/staff/director/head/manager markers, programme-management/recruiter/coordinator roles and talent-pool registrations are excluded conservatively. Search membership, job location and title do not establish citizenship, visa sponsorship, student admission or nationality eligibility. Records link to the public job route derived from Dell's actual client router and retain the publisher's opaque identifier; identifiers may contain a letter prefix or be numeric.

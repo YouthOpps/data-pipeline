@@ -1,5 +1,8 @@
 # Université Paris-Saclay PhD Track
 
+> **Current execution:** run [fetch-fr-paris-saclay-phd-track](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-fr-paris-saclay-phd-track.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 The adapter indexes the single official [PhD Track programme announcement](https://www.universite-paris-saclay.fr/phd-track-programme-daccompagnement-vers-le-doctorat) as a factual scholarship and doctoral pathway. The publisher's 2026–27 cycle gives 5 January to 5 March 2027 for applications and lists 11:00 on the closing day. The page supplies no timezone. The record retains the stated hour in the summary and uses the confirmed civil date for conservative expiry. Before the announced opening or without a live application link, the record has `unknown` application status.
 
 The current programme offers ten places to current Paris-Saclay M1 students and second-year engineering students who will pursue a Paris-Saclay M2 in their third year. Candidates should contact their Graduate School before applying. Mentoring and master’s funding are included. The doctoral contract depends on doctoral school approval. The source does not represent general M1/M2 entry or infer applicant nationality. It links to the official programme page and publishes only short factual summaries.

@@ -1,5 +1,8 @@
 # IBM early-career programme information
 
+> **Current execution:** run [fetch-ibm](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-ibm.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This adapter discovers early-career programmes from the official [IBM careers site](https://www.ibm.com/careers). It follows the current entry-level hub, every card in its "Our programs" section, public next-page links, and programme links in the substantive article bodies. Titles, eligibility, funding statements, programme features, durations and tracks come from the current HTML, not stored profiles or expected page hashes. The currently advertised programmes are internships, apprenticeships, co-op, the Entry-Level Program and Sales Accelerator; this is observed coverage, not a fixed count.
 
 Programme overviews have unknown availability and no inferred closing date. Only explicitly labelled application closings produce deadline information. Complete ISO or English day/month/year dates can populate `deadline`; partial, unknown or conflicting dates remain null with the original closing statements retained in `deadline_text`. Every closing clause must resolve before a single deadline is asserted, so an unknown second-track closing keeps the combined deadline null. Event dates, project starts and article dates are not application deadlines, including when a project start shares a sentence with an application closing. These pages do not establish a worldwide vacancy inventory.

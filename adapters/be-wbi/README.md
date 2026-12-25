@@ -1,5 +1,8 @@
 # Wallonie-Bruxelles International
 
+> **Current execution:** run [fetch-be-wbi](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-be-wbi.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone, standard-library adapter indexes WBI's own public funding,
 training and paid-placement information. It publishes attributed titles, basic
 facts, source links and short independently written summaries. It does not
@@ -8,9 +11,6 @@ account pages or search results.
 
 Run the sole live, non-publishing test with Python 3.12:
 
-```sh
-python -B test_adapter.py
-```
 
 Complete raw JSON goes to stdout and diagnostics go to stderr. Normal production
 uses the canonical `fetch-be-wbi` workflow and its retained pacing artifact.

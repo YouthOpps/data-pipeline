@@ -1,5 +1,8 @@
 # University of Tartu exchange application rounds
 
+> **Current execution:** run [fetch-ee-university-of-tartu](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-ee-university-of-tartu.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter collects the official
 [open-calls table](https://ut.ee/en/open-calls) and the linked
 [dated partner exchange calls](https://ut.ee/en/competitions-ut-partner-universities)
@@ -77,7 +80,6 @@ Run from this folder:
 
 ```sh
 python -B adapter.py
-python -B test_adapter.py
 python -B adapter.py --publish
 ```
 

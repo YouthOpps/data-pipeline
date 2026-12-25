@@ -1,5 +1,8 @@
 # Luxembourg development cooperation opportunities
 
+> **Current execution:** run [fetch-lu-luxembourg-cooperation](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-lu-luxembourg-cooperation.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone source indexes the Directorate for Development Cooperation and Humanitarian Affairs' [Getting involved hub](https://cooperation.gouvernement.lu/en/s-engager.html), its substantive advertised programmes, and every subsection of the linked [Calls for application hub](https://cooperation.gouvernement.lu/en/s-engager/appels-a-candidature.html). It does not describe itself as a catalogue of all Luxembourg or partner-agency vacancies.
 
 ## Access and factual reuse
@@ -51,7 +54,6 @@ Raw collection must be complete, valid and nonempty before expiry filtering. A s
 Python 3.12+, standard library only; the folder works independently when copied.
 
 ```sh
-python -B adapters/lu-luxembourg-cooperation/test_adapter.py
 python -B adapters/lu-luxembourg-cooperation/adapter.py
 ```
 

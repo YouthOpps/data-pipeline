@@ -1,5 +1,8 @@
 # Comenius University — FMFI public opportunities
 
+> **Current execution:** run [fetch-sk-comenius-university](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-sk-comenius-university.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter covers the Faculty of Mathematics,
 Physics and Informatics (FMFI) public current funding, mobility, educational
 and job navigation. The assigned source is the [extraordinary scholarship
@@ -158,9 +161,6 @@ Collection-end checked timestamps follow all retrieval and validation.
 
 Run the one real nonpublishing test, retaining complete JSON only in memory:
 
-```sh
-python -B adapters/sk-comenius-university/test_adapter.py
-```
 
 It performs one collection, validates all retrieved records and emits actual complete JSON.
 It receives no publication credentials. Production is separate, after

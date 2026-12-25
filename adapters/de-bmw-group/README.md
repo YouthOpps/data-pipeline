@@ -1,5 +1,8 @@
 # BMW Group public youth vacancies
 
+> **Current execution:** run [fetch-de-bmw-group](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-de-bmw-group.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This adapter indexes minimal facts from the official [global career page](https://www.bmwgroup.jobs/en.html): native vacancy IDs, titles, original links, publication calendar dates, locations, legal employers, job fields and publisher career types. Summaries are brief original wording. It does not copy job descriptions, images or marketing prose, and does not collect applications or personal information.
 
 ## Inventory and original links
@@ -51,9 +54,6 @@ Production restores the newest actual completed family attempt before reading pu
 
 The sole live test performs a complete real nonpublishing collection and emits the full JSON array to stdout:
 
-```sh
-python -B adapters/de-bmw-group/test_adapter.py
-```
 
 It refuses inherited publication credentials. Keep the full output in RAM for validation and the actual current website consumer; normalized dataset files do not belong in development workspaces.
 

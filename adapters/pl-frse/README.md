@@ -1,5 +1,8 @@
 # FRSE public programmes and calls
 
+> **Current execution:** run [fetch-pl-frse](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-pl-frse.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Standalone `pl-frse` adapter for [Fundacja Rozwoju Systemu Edukacji](https://www.frse.org.pl/), the Polish Erasmus+ and European Solidarity Corps national agency.
 
 ## Discovery and coverage
@@ -46,9 +49,6 @@ collection. There is one bounded 503 retry, not a whole-collection retry.
 
 ## Validation and publication
 
-```sh
-python -B adapters/pl-frse/test_adapter.py
-```
 
 The sole live, nonpublishing test validates all actual records and emits the complete JSON on stdout, with diagnostics on stderr. Responses and records stay in memory. Checks in that same test perturb a late field of genuine retrieved HTML, verify freshness and distinguish full closing dates from unknown/projected/event/project dates. These checks do not substitute fixtures for real retrieval. The test receives no publication credential and writes no dataset files.
 

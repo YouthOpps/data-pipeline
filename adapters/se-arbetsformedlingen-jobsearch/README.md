@@ -1,5 +1,8 @@
 # Swedish public-agency trainee and apprenticeship advertisements
 
+> **Current execution:** run [fetch-se-arbetsformedlingen-jobsearch](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-se-arbetsformedlingen-jobsearch.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter indexes a defined Sweden-only subset
 of Arbetsförmedlingen JobSearch. It collects the complete union of the documented
 `trainee=true` and `larling=true` searches with the publisher's observed Sweden

@@ -1,5 +1,8 @@
 # Cisco US early-career vacancies
 
+> **Current execution:** run [fetch-cisco](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-cisco.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone source reads Cisco's complete advertised global-English sitemap
 index and every advertised child partition. It selects job URLs with explicit
 whole-word internship, graduate, apprenticeship or co-op titles, retrieves every
@@ -110,9 +113,6 @@ for state export and atomic publication. State is retained for 90 days.
 
 Run the sole genuine nonpublishing test from the approved hosted context:
 
-```sh
-python -B adapters/cisco/test_adapter.py
-```
 
 The test emits the complete actual nonempty collection as one JSON document;
 diagnostics stay on stderr. Independent native QA must verify all candidate

@@ -1,5 +1,8 @@
 # Google student and early-career programme information
 
+> **Current execution:** run [fetch-google](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-google.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This source collects 15 substantive Google programme information pages. It does
 not collect the worldwide Google vacancy inventory or claim that a programme's
 individual applications are currently open. Each record links its actual Google

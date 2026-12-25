@@ -1,5 +1,8 @@
 # ETH Zürich Student Summer Research Fellowship
 
+> **Current execution:** run [fetch-ch-eth-zurich-summer-research-fellowship](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-ch-eth-zurich-summer-research-fellowship.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This adapter indexes the annual fellowship cohort published by the ETH Zürich Department of Computer Science. It checks the two application windows for agreement, reads the official research dates, verifies the posted closing timezone and confirms the stipend and travel and visa coverage. Each cohort has one stable identifier based on the fellowship year. The official application page is the public record URL. The adapter does not query, sign in to, or submit an application through SiROP.
 
 The application page gives the academic and English-language requirements. The department FAQ separately describes nationality eligibility and the exclusion of current ETH students. The adapter does not infer either condition from the application page or map citizenship restrictions into country codes. Applicants can check the full conditions on the official programme and FAQ pages.

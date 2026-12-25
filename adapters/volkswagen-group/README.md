@@ -1,5 +1,8 @@
 # Volkswagen AG youth opportunities
 
+> **Current execution:** run [fetch-volkswagen-group](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-volkswagen-group.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone source covers Volkswagen AG's advertised German individual student, internship, doctoral, dual-study, apprenticeship, graduate and legal-trainee vacancies and their English aliases. It does not cover other Volkswagen Group brands or claim worldwide coverage. The HRD apprenticeship portal is excluded: its fresh robots policy disallows the portal, and the adapter never requests its jobfinder body.
 
 Current opportunities are discovered from the literal Volkswagen AG search links advertised by the guarded official German and English career homepages. The adapter follows native pagination while retaining its advertised locale, verifies each page's range and total, rejects duplicate/missing pages and retrieves every individual detail, including excluded experienced/management listings and English aliases. The bounded frontier permits at most 200 German listings and 220 total details. All native company fields must identify Volkswagen AG; locations must explicitly identify Germany. Country-only locations remain country-only, and advertised truncated multi-location rows are resolved completely from the individual detail's native location metadata.
@@ -53,9 +56,6 @@ Every GitHub publication request obtains or renews a repository-scoped installat
 
 On GitHub Actions, run the sole real nonpublishing test from the repository root in an isolated, reviewed QA workflow:
 
-```sh
-python -B adapters/volkswagen-group/test_adapter.py
-```
 
 It retrieves and validates the entire nonempty current collection, emits its complete JSON on stdout and sends diagnostics to stderr. It needs no publication credentials or third-party packages, but the #316
 candidate also requires the separate reviewed continuity and access release.

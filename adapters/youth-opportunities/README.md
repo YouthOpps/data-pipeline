@@ -1,5 +1,8 @@
 # Youth Opportunities
 
+> **Current execution:** run [fetch-youth-opportunities](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-youth-opportunities.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Indexes the complete publisher-maintained [Browse Opportunities inventory](https://www.youthop.com/search/). Every current page and every native call ID is reconciled with the official public compact WordPress API. The homepage's latest posts and the entire historical WordPress archive are different inventories. There is no age filter, record cap, first-known-ID stop, or title-year exclusion.
 
 ## Factual scope and access
@@ -45,7 +48,6 @@ Pre-migration hosted rate headers and strike history could not be recovered. `ra
 ## Run, budget and publication
 
 ```sh
-python -B adapters/youth-opportunities/test_adapter.py
 python -B adapters/youth-opportunities/adapter.py --publish
 ```
 

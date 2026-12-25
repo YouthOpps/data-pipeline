@@ -1,5 +1,8 @@
 # Rausvonzuhaus vacancies
 
+> **Current execution:** run [fetch-de-rausvonzuhaus](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-de-rausvonzuhaus.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This adapter reads the actual public [Last Minute Markt](https://www.rausvonzuhaus.de/lastminute) vacancy cards published by Eurodesk Deutschland / IJAB. The FAQ and other directory pages are not records. Every result links to its original normal `/lastminute/detail/<numeric-id>` page. The numeric publisher ID supplies the stable source identity; title, dates or position in the list do not determine that identity.
 
 ## Access and reuse
@@ -65,7 +68,6 @@ From the data-pipeline repository:
 
 ```sh
 python -B adapters/de-rausvonzuhaus/adapter.py
-python -B adapters/de-rausvonzuhaus/test_adapter.py
 ```
 
 The single live test collects actual nonempty records, validates them, and emits the complete JSON document on stdout. Diagnostics go to stderr. It has no publication credentials and writes no output files. The folder operates independently using Python's standard library; its test imports only its own adapter in addition to standard modules.

@@ -1,5 +1,8 @@
 # Mercedes-Benz public youth vacancies
 
+> **Current execution:** run [fetch-de-mercedes-benz](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-de-mercedes-benz.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone adapter indexes the official public job-search API linked by
 https://jobs.mercedes-benz.com/en. It uses the publisher's youth career-level
 codes 19–27, EN search language and ascending PositionID order. It retrieves all

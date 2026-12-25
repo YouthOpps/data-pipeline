@@ -1,5 +1,8 @@
 # Fulbright Denmark
 
+> **Current execution:** run [fetch-dk-fulbright-center](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-dk-fulbright-center.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter traverses the publisher's current
 [sitemap index](https://fulbrightcenter.dk/sitemap.xml) and every declared page
 sitemap partition. It discovers public Danish and American programme pages,

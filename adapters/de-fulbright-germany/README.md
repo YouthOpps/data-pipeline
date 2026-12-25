@@ -1,5 +1,8 @@
 # de-fulbright-germany
 
+> **Current execution:** run [fetch-de-fulbright-germany](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-de-fulbright-germany.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 The reviewed official Fulbright Germany programme page is [Studienstipendium (Uni und HAW)](https://www.fulbright.de/stipendien/programm/studienstipendium-uni-und-haw). The adapter retrieves the reviewed single programme page using public HTML, robots checks and standard-library HTTPS. Stable identifiers derive from the canonical URL. It preserves the existing source attribution, classification and unknown eligibility; incidental page dates do not establish an application deadline. The inventory is exactly this one standing programme overview; linked awards, unrelated calls and deadline text without validated clock semantics are excluded. `deadline` remains null and the parser accepts only supported timezone-aware timestamp fields.
 
 Access checks use the publisher’s current robots rules before requesting the page, fail on disallow or changed canonical/title, and honor its declared pacing. The output retains only the official title, URL and factual classification; no article body or images are republished. No broader content-reuse licence is claimed.

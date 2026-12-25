@@ -1,5 +1,8 @@
 # Arts Council Malta
 
+> **Current execution:** run [fetch-mt-arts-council](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-mt-arts-council.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone adapter indexes the official [Funding Programmes](https://artscouncilmalta.gov.mt/en/apply-now/) and [Opportunities](https://artscouncilmalta.gov.mt/en/opportunities/) listings. It publishes only `datas/mt-arts-council/{data,metadata}.json`. The source is an independent factual index: original titles, publisher links, explicit listing states, supported basic classifications and short original summaries. It does not copy descriptions, images, application documents or personal contacts.
 
 ## Complete inventory, reduced field depth
@@ -57,7 +60,6 @@ Fresh raw retrieval must be complete, valid and nonempty before expiry filtering
 Python 3.12/POSIX, standard library only. The folder runs independently when copied.
 
 ```sh
-python -B adapters/mt-arts-council/test_adapter.py
 python -B adapters/mt-arts-council/adapter.py
 ```
 

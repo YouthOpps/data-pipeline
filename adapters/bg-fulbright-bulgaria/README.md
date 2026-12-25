@@ -1,5 +1,8 @@
 # Fulbright Bulgaria
 
+> **Current execution:** run [fetch-bg-fulbright-bulgaria](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-bg-fulbright-bulgaria.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter discovers the Bulgarian-American Commission for Educational Exchange’s own awards and structured training programmes. Its primary source is [the research-grants directory](https://www.fulbright.bg/en/research-grants-for-bulgarians/). Current source research on 14 October 2026 covered 43 complete official pages: the home and applicant directories, every supported programme leaf, the two-page conference inventory, current news cards, and both language versions of the privacy policy.
 
 The complete raw collection has 39 reviewed programme/edition tracks: the 37 existing award/applicant tracks and dated training editions, the newly opened [Opportunity Funds competition](https://www.fulbright.bg/en/opportunity-fund-bulgaria/), and the [structured EducationUSA virtual advising programme](https://www.fulbright.bg/en/educationusa-virtual-group-advising-program/). The latter is training with a weekly curriculum and participation requirements, classified as a programme overview rather than a scholarship. Scholarship capacity, course modules, country examples, grantee stories, orientation and enrichment for already selected participants, advisory provider lists and general one-to-one advising do not create opportunities.
@@ -35,9 +38,6 @@ Legal protection is independent of mutable opportunity text and navigation. Exac
 
 Run the single actual nonpublishing live test from this folder:
 
-```sh
-python -B test_adapter.py
-```
 
 It retrieves the complete supported source, validates every nonempty actual record and emits the entire collection as one JSON document on stdout; diagnostics go to stderr. It writes no collected-record file and uses no publication credential. Validate the entire output in memory. Source retrieval, parsing or validation failure produces no partial successful collection.
 

@@ -1,5 +1,8 @@
 # Harno scholarships and academic grants
 
+> **Current execution:** run [fetch-ee-harno](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-ee-harno.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Source `ee-harno` collects public academic funding from the Estonian Education
 and Youth Board. Discovery starts at the [international scholarship entry](https://www.harno.ee/en/scholarships-and-grants/scholarships-studying-and-working-estonia/scholarships-international)
 and follows current English/Estonian scholarship navigation, own programme
@@ -126,7 +129,6 @@ whether that refusal supplied Retry-After. The refused municipal resource is
 outside the academic collection, not a silently dropped scholarship.
 
 ```sh
-python -B adapters/ee-harno/test_adapter.py
 python -B adapters/ee-harno/adapter.py
 ```
 

@@ -1,5 +1,8 @@
 # Qualcomm US early-career opportunities
 
+> **Current execution:** run [fetch-qualcomm](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-qualcomm.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Qualcomm's official Americas programme page links to its careers site. The careers robots file advertises the sitemap index. Its job partition lists individual canonical detail URLs. The adapter indexes factual metadata and links readers to the original listing.
 
 Each run validates the complete job partition, selects all explicit internship, co-op, graduate, apprenticeship, working-student, entry-level and early-career title signals in the published URL inventory, then opens each candidate detail. It checks the exact URL and native numeric ID, hiring organization, structured title, workplace countries and application terms. The adapter reads the complete index and job partition again before replacing any data. New partitions, duplicate IDs, foreign destinations or a changed candidate frontier stop collection. This complete reconciliation covers older edits and removals without assuming a publication-date cursor. It does not claim coverage of unlabelled jobs, or eligibility for every nationality.
