@@ -1,63 +1,42 @@
 # YouthOpps data-pipeline
 
-Six independent source adapters for [YouthOpps](https://youthopps.org). Each adapter is a small standalone project with no shared runtime code or external packages.
+Collect public youth opportunities for [YouthOpps](https://youthopps.org) using free GitHub Actions, one production workflow per source.
+
+## Architecture
+
+Migrated sources use the four-stage flow described in the [AI workspace](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter). Legacy sources retain their existing adapter.py entry point until their individual migration.
+
+- Check public HTTP access.
+- Read robots.txt and honor applicable explicit restrictions.
+- Collect the full relevant inventory at the publisher's permitted pace. Prefer public APIs, RSS/Atom, XML and sitemaps, then public frontend data, then semantic HTML. Follow pagination and retain current opportunities.
+- Format and atomically publish the source's data.json and metadata.json in the existing source folder.
+
+Every publisher request uses the identifying YouthOppsBot user agent. Shared transport, robots, pacing and publication code may live in common/. Publisher-specific discovery, pagination and record mapping belong in the adapter's own folder.
 
 ```text
+common/
 adapters/
-  at-oead-ernst-mach/
-  bg-feba-alumni/
-  de-fulbright-germany/
-  ee-university-of-tartu/
-  opportunitydesk/
-  us-nasa-internships/
-    adapter.py
-    test_adapter.py
+  <source-id>/
+    main.py
+    get_data.py
+    publish.py
+    README.md
 .github/workflows/
   fetch-<source-id>.yml
 ```
 
-Every source folder contains exactly `adapter.py` and `test_adapter.py`. Only these six implemented sources are installed. Add another source when its adapter is developed; do not create placeholder source folders.
+Source test files and separate QA workflows are retired. The normal production Action is the execution evidence. Historical test commands and results in older source notes refer to past revisions only.
 
-## Run one adapter
+## Run and publish
 
-Python 3.12 or later, standard library only. No package installation is needed. Commands work from the repository root; an adapter can also run independently from its own folder.
+Use the source's [GitHub Action](https://github.com/YouthOpps/data-pipeline/actions). Each source has its own daily schedule, scoped main-branch change trigger and manual dispatch. The workflow supplies the existing data-source GitHub App credentials. Do not execute live source collection locally or create separate testing branches or workflows.
 
-```sh
-python -B adapters/opportunitydesk/adapter.py
-```
+Production updates only the source's own data.json and metadata.json together in one Git commit. Preserve the last successful data on error. Migrated adapters also report state as success, failed or blocked, maintaining the compatible status field. A blocked or failed collection is never reported as successful. A complete valid collection can publish an empty list when no opportunities remain.
 
-This retrieves the real source, parses and validates its records, then reports the outcome without publishing. Source URLs, parsing, request limits, record validation and GitHub publication all live in that adapter's own file. Publisher requests, retries and redirects are paced at least six seconds apart, at most ten per rolling minute per target, with stricter robots delays and Retry-After respected.
+## Contribute
 
-For authorized publication, provide `DATA_SOURCE_TOKEN` through the environment and run:
-
-```sh
-python -B adapters/opportunitydesk/adapter.py --publish
-```
-
-The token must have contents write access to `YouthOpps/data-source`. Do not put it in source code or command arguments. Publication updates only `datas/<source-id>/data.json` and `metadata.json` on that repository's `main` branch, together in one Git commit through the GitHub API. Non-force reference updates and source snapshot comparisons prevent overwriting concurrent changes. No local data-source checkout is required.
-
-A successful nonempty collection records `status: "success"` and advances the last-success timestamp. Fetch, parsing, validation or publication failure records `status: "fail"`, a sanitized error, failure stage and UTC attempt time, while preserving last-good data and its success timestamp. If durable error reporting is unavailable, the run fails explicitly. A source with no previous successful data does not create a published folder on failure. No catalog or aggregate source index is produced.
-
-## Test one adapter
-
-Each folder has exactly one live, non-publishing test. It checks whether that source can be retrieved and produces valid nonempty records:
-
-```sh
-python -B adapters/opportunitydesk/test_adapter.py
-```
-
-An unavailable or changed publisher fails the test. Tests do not write local or remote data and are never invoked by Actions. There are no shared tests, fixtures, scripts, schemas, source registries or package manifests.
-
-## GitHub Actions
-
-Each of the six files in `.github/workflows/` runs only its matching adapter with `--publish`. It obtains `DATA_SOURCE_TOKEN` using the existing `WEBSITE_APP_ID` variable and `WEBSITE_APP_PRIVATE_KEY` secret for the data-source GitHub App installation. Runs are limited to this repository's `main` branch and share a publication concurrency group.
-
-The existing six-hour schedules for OeAD, FEBA and Fulbright Germany are preserved. University of Tartu runs automatically after changes to its adapter or workflow are merged into main and can also be started manually. Opportunity Desk and NASA can be started manually. Actions do not install project dependencies or invoke test files.
-
-The workflow folder is the sole code-layout exception to the independent adapter folders: [GitHub discovers workflows in `.github/workflows/`](https://docs.github.com/en/actions/concepts/workflows-and-actions/workflows).
-
-Before publishing a data-layout migration, coordinate consumers to use `datas/<source-id>/{data,metadata}.json`. Website ingestion and the website's data-source pin belong to its own project.
+Use the [AI workspace](https://github.com/YouthOpps/ai-workspace) and its adapter rules. Open an issue-linked pull request in this repository. Independent review precedes the maintainer's release decision; verify the normal production Action and the resulting source data after release. Each source is migrated and checked individually.
 
 ## License
 
-Original adapter implementations, workflow configuration, tests and documentation are licensed under Apache-2.0. Retrieved opportunity data and publisher content are not relicensed. See [LICENSE](LICENSE) and [NOTICE](NOTICE). Apache-2.0 does not grant rights to publisher data or other third-party materials.
+Original adapter implementations, workflow configuration and documentation are licensed under Apache-2.0. Retrieved opportunity data and publisher content are not relicensed. See [LICENSE](LICENSE) and [NOTICE](NOTICE).

@@ -1,5 +1,8 @@
 # Riga Technical University funding opportunities
 
+> **Current execution:** run [fetch-lv-riga-technical-university](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-lv-riga-technical-university.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This source collects RTU's substantive published doctoral awards, mobility
 funding routes, Latvian state scholarship information and postdoctoral call.
 The publisher is Riga Technical University; facts retain its attribution and
@@ -83,7 +86,6 @@ fail the collection rather than publish a partial result.
 ## Run and publication
 
 ```sh
-python -B adapters/lv-riga-technical-university/test_adapter.py
 python -B adapters/lv-riga-technical-university/adapter.py
 ```
 

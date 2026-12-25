@@ -1,5 +1,8 @@
 # UC3M international undergraduate early admission
 
+> **Current execution:** run [fetch-es-uc3m-admissions](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-es-uc3m-admissions.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone source indexes the Universidad Carlos III de Madrid English
 early admission route for candidates from non-Spanish secondary education
 systems. It reads the university's public robots policy and general conditions,

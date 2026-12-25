@@ -1,5 +1,8 @@
 # TalTech Development Fund scholarships
 
+> **Current execution:** run [fetch-ee-taltech](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-ee-taltech.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Source `ee-taltech` collects the complete [official Autumn 2026 scholarship call](https://taltech.ee/arengufond/stipendiumid/2026-sugis) published by the Tallinn University of Technology Development Fund. Python 3.12 or later and the standard library are sufficient. The [English scholarship directory](https://taltech.ee/en/scholarships) is a publisher reference, not an opportunity record or an authoritative current competition calendar.
 
 ## Access and reuse evidence
@@ -32,7 +35,6 @@ From the repository root:
 
 ```sh
 python -B adapters/ee-taltech/adapter.py
-python -B adapters/ee-taltech/test_adapter.py
 ```
 
 The folder also works independently outside the repository. Its sole live test retrieves real nonempty data, validates every record and emits the complete result as one JSON document on stdout, with diagnostics on stderr. It receives no publication credentials and writes no output files. The implementation live test validated all 81 records in memory, including unique IDs/URLs, all 92 award-card coverage, duplicate provenance and special deadlines.

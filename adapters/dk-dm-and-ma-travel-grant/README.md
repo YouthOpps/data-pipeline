@@ -1,5 +1,8 @@
 # DM student funding and member training
 
+> **Current execution:** run [fetch-dk-dm-and-ma-travel-grant](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-dk-dm-and-ma-travel-grant.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Source `dk-dm-and-ma-travel-grant` starts with DM's public
 [English](https://dm.dk/students/) and [Danish](https://dm.dk/studerende/)
 student pages. It follows current membership, benefit and grant links to
@@ -74,7 +77,6 @@ not collection inputs; no account, application form or external service is used.
 ## Run and publication
 
 ```sh
-python -B adapters/dk-dm-and-ma-travel-grant/test_adapter.py
 python -B adapters/dk-dm-and-ma-travel-grant/adapter.py
 ```
 

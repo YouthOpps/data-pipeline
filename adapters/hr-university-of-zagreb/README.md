@@ -1,5 +1,8 @@
 # University of Zagreb public opportunities
 
+> **Current execution:** run [fetch-hr-university-of-zagreb](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-hr-university-of-zagreb.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter discovers current University of Zagreb
 calls and extracts programme tables from official HTML. Publisher text, dates,
 links, table rows and counts may change between runs. There is no frozen content
@@ -115,9 +118,6 @@ application records. See also the University's
 
 Run the sole live nonpublishing test:
 
-```sh
-python -B adapters/hr-university-of-zagreb/test_adapter.py
-```
 
 It validates every record and prints one complete JSON array to stdout, with
 diagnostics on stderr. Counts are dynamic. It requires no publication token and

@@ -1,5 +1,8 @@
 # grants.at / OeAD
 
+> **Current execution:** run [fetch-at-grants-at](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-at-grants-at.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This adapter indexes basic facts about funding programmes in Austria's official
 [grants.at catalogue](https://grants.at/en/), operated by OeAD. It is a programme
 index, not a list of currently open application rounds. Application availability,
@@ -230,9 +233,6 @@ test; neither a partial replay nor a synthetic fixture counts as that native run
 
 The sole complete live nonpublishing test remains:
 
-```sh
-python -B adapters/at-grants-at/test_adapter.py
-```
 
 It performs the complete inventory scan, validates every record and requires a
 nonempty raw result. Keep its complete stdout and source bodies in RAM for

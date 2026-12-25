@@ -1,5 +1,8 @@
 # L’Oréal youth programme overviews
 
+> **Current execution:** run [fetch-fr-loreal-youth-programmes](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-fr-loreal-youth-programmes.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This source indexes exactly two official programme descriptions: [internships and apprenticeships](https://careers.loreal.com/en/internship-apprenticeship) and [SeedZ graduate management training](https://careers.loreal.com/en/loreal-seedz-management-trainee-programme). It does not claim a complete vacancy inventory or currently open applications. Issue #534 tracks this scope; the separate vacancy discovery work remains in #468.
 
 The official careers sitemap advertised both URLs. The complete GitHub Actions research capture [46412749286](https://github.com/YouthOpps/ai-workspace/actions/runs/46412749286) returned both pages and current robots policy successfully. The source retains only titles, canonical URLs and short original factual summaries. Internships are paid, generally 3–12 months, and apprenticeships generally 12–36 months, with local conditions. SeedZ is a permanent graduate programme with at least three rotations, mainly in one market, offered in more than 40 countries. These statements do not establish universal foreign-student eligibility, international relocation, available vacancies or a current application window.
@@ -12,9 +15,6 @@ Complete refreshes use three requests because the publisher supplies no trustwor
 
 Run the sole nonpublishing test only in the reviewed GitHub Actions environment:
 
-```sh
-python -B adapters/fr-loreal-youth-programmes/test_adapter.py
-```
 
 The test emits the complete JSON result and refuses publication credentials. The daily production workflow runs at 15:47 UTC, on scoped main-branch changes, or an authorized manual dispatch. Publication atomically replaces only this source's data/metadata. Successful refreshes remove expired prior records; ambiguous/absent deadlines do not imply expiry. Creation and first-seen timestamps survive matching IDs, unchanged facts preserve updated timestamps, and each successful complete refresh advances last-seen/checked timestamps. Failure preserves last-good data and records failure metadata. No data-source development or manual data push is involved.
 

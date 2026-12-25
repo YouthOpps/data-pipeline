@@ -1,5 +1,8 @@
 # University of Coimbra undergraduate admissions
 
+> **Current execution:** run [fetch-pt-coimbra-brazil-admissions](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-pt-coimbra-brazil-admissions.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This source indexes the public [University of Coimbra admissions calendar for its Brazil audience](https://brasil.uc.pt/). Each record represents an application round for the published academic year. The 2027/28 source lists three ordinary rounds and an extraordinary round. Verify the degree, places, entrance requirements and application instructions on the university page.
 
 | Round | Opens | Application deadline |

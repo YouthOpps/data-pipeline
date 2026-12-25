@@ -1,5 +1,8 @@
 # General Motors featured US early-career vacancies
 
+> **Current execution:** run [fetch-general-motors](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-general-motors.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone source covers the complete **Latest jobs for students and recent graduates** section of the official [GM Early Careers hub](https://search-careers.gm.com/en/early-careers/). It does not claim coverage of every GM vacancy or every US programme. Every featured vacancy is retrieved and checked against its native ID, canonical detail URL, publisher youth team, structured postal country and current application action. All featured links are reconciled again after collection, without a count or title cutoff.
 
 Only verified US vacancies in the publisher's `Students & Recent Graduates` team become records. Other locations and teams are excluded explicitly. Stable IDs use `general-motors-jr-<requisition number>`. Records contain minimal attributed facts and original summaries and direct visitors to the official vacancy. No application endpoint, applicant data, complete description or image is collected for publication. Country eligibility remains unknown unless the publisher explicitly establishes it. Offset-bearing deadlines support expiry; a closing date without an evidenced timezone is described as a date rather than converted to an invented instant.
@@ -30,9 +33,6 @@ The [return check](https://github.com/YouthOpps/data-pipeline/actions/runs/51758
 
 All publisher collection runs on reviewed GitHub Actions. The hosted observer runs the original live test once without publication credentials. The command alone cannot authorize a rerun.
 
-```sh
-python -B adapters/general-motors/test_adapter.py
-```
 
 The source-specific production workflow runs daily at 19:53 UTC, on relevant main-branch changes, or by manual dispatch, under the same publisher-family serialization. It uses a scoped GitHub App token to publish only this source’s data and metadata atomically.
 

@@ -1,5 +1,8 @@
 # Study in Flanders scholarship adapter
 
+> **Current execution:** run [fetch-be-study-in-flanders](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-be-study-in-flanders.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Official assigned source: https://www.studyinflanders.be/scholarships/master-mind-scholarships . Publisher: Study in Flanders, operated by VLUHR. This standalone Python standard-library adapter reads the complete finite own scholarship frontier; it does not crawl other publishers or submit applications.
 
 ## Access and attribution
@@ -40,7 +43,6 @@ Twelve hosts, ONEframework. Ten institution-specific date-only deadlines: Leuven
 ## Run and validate
 
 ```sh
-python -B adapters/be-study-in-flanders/test_adapter.py
 python -B adapters/be-study-in-flanders/adapter.py --publish
 ```
 

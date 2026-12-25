@@ -1,5 +1,8 @@
 # AMD US early-career opportunities
 
+> **Current execution:** run [fetch-amd](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-amd.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Indexes factual US vacancies from AMD's officially advertised Student / Intern / Temp category and New Graduates filter. The original recruitment client advertises `/api/jobs`, page-number pagination and the exact category/`tags1=Yes` coordinates. Full descriptions are inspected for validation but are not republished; records contain titles, basic facts, brief original summaries and canonical AMD links.
 
 ## Evidence and scope

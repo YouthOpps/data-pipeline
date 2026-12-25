@@ -1,5 +1,8 @@
 # Fulbright Hungary
 
+> **Current execution:** run [fetch-hu-fulbright-hungary](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-hu-fulbright-hungary.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Source: `hu-fulbright-hungary`, published by the Hungarian-American Fulbright Commission in Hungary. This standalone adapter uses Python 3.12 or later and the standard library only.
 
 ## Official access and attribution
@@ -57,7 +60,6 @@ From the repository root:
 
 ```sh
 python -B adapters/hu-fulbright-hungary/adapter.py
-python -B adapters/hu-fulbright-hungary/test_adapter.py
 ```
 
 The sole live test performs real non-publishing collection, validates every record and emits the complete JSON result on stdout with diagnostics on stderr. It receives no publication token and writes no output files. The folder can run independently when copied outside the repository.

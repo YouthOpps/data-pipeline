@@ -1,12 +1,12 @@
 # Study in Denmark
 
+> **Current execution:** run [fetch-dk-study-in-denmark](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-dk-study-in-denmark.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 The independently runnable stdlib adapter collects seven genuine named funding
 frameworks substantively described by the official Danish ministry publisher.
 It excludes directory-only data, university/course clones, images and applications.
 
-```sh
-python -B test_adapter.py
-```
 
 The sole live collection test emits complete actual JSON on stdout and diagnostics
 on stderr. It never publishes or requires a publication token. Only the matching

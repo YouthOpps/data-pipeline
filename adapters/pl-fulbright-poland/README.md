@@ -1,5 +1,8 @@
 # Fulbright Poland
 
+> **Current execution:** run [fetch-pl-fulbright-poland](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-pl-fulbright-poland.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Collect the Polish-U.S. Fulbright Commission's current programme inventory from
 [programmes to the USA](https://fulbright.edu.pl/stypendia-do-usa/) and
 [Americans in Poland](https://fulbright.edu.pl/amerykanie-w-polsce/), including
@@ -133,7 +136,6 @@ change identity. Source URLs in classification evidence provide provenance.
 ## Test, schedule and publication
 
 ```sh
-python -B adapters/pl-fulbright-poland/test_adapter.py
 python -B adapters/pl-fulbright-poland/adapter.py --publish
 ```
 

@@ -1,5 +1,8 @@
 # Aristotle University of Thessaloniki MSEn admissions
 
+> **Current execution:** run [fetch-gr-auth-msen-admissions](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-gr-auth-msen-admissions.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone adapter indexes the International Integrated Master's Programme
 in Materials Science and Engineering from its official [admissions page](https://msen.auth.gr/admissions).
 It reads only that public page and [robots.txt](https://msen.auth.gr/robots.txt).

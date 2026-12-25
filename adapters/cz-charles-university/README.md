@@ -1,5 +1,8 @@
 # Charles University funding
 
+> **Current execution:** run [fetch-cz-charles-university](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-cz-charles-university.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This source starts at the official [Mobility Fund](https://cuni.cz/UKEN-927.html)
 and follows its university's bounded
 [scholarship](https://cuni.cz/UKEN-1617.html) and student-mobility funding routes.
@@ -281,9 +284,6 @@ Ukraine-crisis bursary do not imply nationality.
 
 From this folder, run the sole real, non-publishing collection test:
 
-```sh
-python3 -B test_adapter.py
-```
 
 It prints the complete validated JSON collection to stdout. Review every record
 in memory; do not commit live output or fixtures. No mocked-data test or shared

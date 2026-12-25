@@ -1,5 +1,8 @@
 # University of Vienna Non-EU exchange places
 
+> **Current execution:** run [fetch-at-university-of-vienna](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-at-university-of-vienna.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Source: [University of Vienna International Office](https://international.univie.ac.at/en/study-abroad-with-erasmus-and-co/non-eu-student-exchange-program).
 
 The adapter collects real outgoing exchange allocations from the four public Mobility Online inventories linked by the programme page: Africa/Asia; Australia/Canada/USA; Latin America; and remaining places. It selects each inventory's latest published academic year and checks the full HTML table against the publisher's advertised allocation count. DataTables pagination is client-side; every row is present in the response.
@@ -29,9 +32,6 @@ Record links use durable public partner-filter form URLs. Transient encrypted ag
 
 Python 3.12 or later, standard library only, on a POSIX platform supporting `fcntl` locks:
 
-```sh
-python -B adapters/at-university-of-vienna/test_adapter.py
-```
 
 The single live test collects genuine records, validates the complete result and emits one JSON document on stdout. Diagnostics go to stderr. It never publishes or writes opportunity data files. The three-file source folder also runs independently when copied outside the repository.
 

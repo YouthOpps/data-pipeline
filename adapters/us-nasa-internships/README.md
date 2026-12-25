@@ -1,5 +1,8 @@
 # NASA internships adapter
 
+> **Current execution:** run [fetch-us-nasa-internships](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-us-nasa-internships.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Collects the official NASA programme overview from
 https://www.nasa.gov/learning-resources/internship-programs/.
 It checks robots policy before public HTML retrieval and uses the publisher's

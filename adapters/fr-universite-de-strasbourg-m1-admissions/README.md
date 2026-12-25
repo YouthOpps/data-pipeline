@@ -1,5 +1,8 @@
 # Université de Strasbourg first-year master’s admissions
 
+> **Current execution:** run [fetch-fr-universite-de-strasbourg-m1-admissions](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-fr-universite-de-strasbourg-m1-admissions.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This adapter indexes the Faculty of Mathematics and Computer Science’s official first-year master’s admissions for Mathematics and Applications, Actuarial Science and Computer Science. It uses the faculty’s public admissions page, which identifies the three official academic mentions and the Mon Master procedure. The reader follows the official faculty link to check which application route applies. [Official admissions and calendar](https://mathinfo.unistra.fr/en/admissions/admissions/)
 
 The source is restricted to those three master’s mentions in the academic intake shown in the faculty’s calendar. Bachelor’s, second-year master’s, continuing-education and unconfirmed external listings are outside the scope. Record IDs include the native faculty-linked programme identifier and the intake start year. The site’s general application instructions include situation-specific procedures, so the records leave nationality eligibility unspecified.

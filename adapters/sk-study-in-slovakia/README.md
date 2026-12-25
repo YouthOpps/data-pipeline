@@ -1,5 +1,8 @@
 # Study in Slovakia — SAIA scholarship catalogue
 
+> **Current execution:** run [fetch-sk-study-in-slovakia](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-sk-study-in-slovakia.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This source reads the actual English incoming and Slovak outgoing SAIA inventories. The reviewed frontier contains 96 English and 268 Slovak programme leaves. Eleven global programme pairs and the two Lehčí rozběh descriptions are aliases; three Visegrad English menus reconcile to fifteen specific programmes. A generic Italian multi-university directory (835) is physically verified but excluded from programme records. The resulting 348 catalogue identities include standing programme overviews and institutional grants, rather than 348 independently verified open application calls.
 
 Original publisher titles are retained. English summaries have their own `summary_language`; host country, citizenship and institutional residence are separate concepts. Yearless deadlines stay null, and local clocks do not establish timezones. Source conflicts and conditional benefits remain qualified. Programme-specific facts and both complete inventories must match the reviewed profiles before publication; changed or new material stops collection for review instead of publishing a subset.

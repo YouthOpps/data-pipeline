@@ -1,5 +1,8 @@
 # Nestlé internships and university jobs
 
+> **Current execution:** run [fetch-nestle](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-nestle.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter indexes the publisher's counted
 [Internships/University Jobs category](https://jobdetails.nestle.com/go/InternshipsUniversity-Jobs/3034301/).
 It does not claim all Nestlé youth opportunities worldwide: functional-category

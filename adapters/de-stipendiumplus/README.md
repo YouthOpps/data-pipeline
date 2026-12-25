@@ -1,5 +1,8 @@
 # StipendiumPlus
 
+> **Current execution:** run [fetch-de-stipendiumplus](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-de-stipendiumplus.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter collects eight genuine funding or
 training identities from StipendiumPlus's own substantive public pages. The
 publisher is the Arbeitsgemeinschaft der Begabtenförderungswerke der
@@ -142,9 +145,6 @@ published. Changed access or rights evidence requires review.
 
 Run the sole actual live nonpublishing collection test with:
 
-```sh
-python -B adapters/de-stipendiumplus/test_adapter.py
-```
 
 It validates nonempty real records and emits the complete JSON on stdout, with
 diagnostics on stderr. It receives no publication credentials and creates no

@@ -1,5 +1,8 @@
 # ABB US Discovery graduate programmes
 
+> **Current execution:** run [fetch-abb](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-abb.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 The adapter indexes current US calls in ABB's named Discovery programme. It does not claim coverage of every ABB internship or of all countries. ABB's official US Discovery landing page is a standing overview; the advertised US sitemap index and all its partitions provide the complete current Discovery requisition frontier. The locale is not a country filter: every candidate's actual structured workplace country is checked.
 
 Each collection reads the complete index and every advertised `sitemapN.xml` partition, validates all job identities and selects every explicit Discovery title in the URL inventory. Both legacy numeric and current JR-prefixed IDs appear in real ABB sitemaps. Identical repeated URLs across partitions are deduplicated; conflicting URLs for one ID stop reconciliation. Every candidate detail must corroborate its canonical URL, ID, ABB employer, programme title, workplace and application facts. The complete inventory is read again before publication; changed partitions or Discovery candidates stop publication. This full reconciliation captures additions, old edits and removals without assuming date ordering or a safe incremental cursor.

@@ -1,5 +1,8 @@
 # CampusBourses / Campus France
 
+> **Current execution:** run [fetch-fr-campus-france](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-fr-campus-france.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This adapter indexes minimal public financial-support programme facts from
 [CampusBourses](https://campusbourses.campusfrance.org/?lang=en). It publishes
 individual programme overviews, not the homepage or a directory record. A
@@ -321,7 +324,6 @@ claim about the destination's current availability or applicant eligibility.
 ## Run and publication
 
 ```sh
-python -B adapters/fr-campus-france/test_adapter.py
 python -B adapters/fr-campus-france/adapter.py
 ```
 

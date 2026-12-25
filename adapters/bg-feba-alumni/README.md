@@ -1,5 +1,8 @@
 # FEBA Alumni opportunities
 
+> **Current execution:** run [fetch-bg-feba-alumni](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-bg-feba-alumni.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 The standalone standard-library adapter reads the official public
 [FEBA Alumni news API](https://febalumni.org/wp-json/wp/v2/posts) linked to
 [the publisher news site](https://febalumni.org/news/). It checks robots
@@ -26,7 +29,6 @@ Run from this folder:
 
 ```sh
 python -B adapter.py
-python -B test_adapter.py
 python -B adapter.py --publish
 ```
 

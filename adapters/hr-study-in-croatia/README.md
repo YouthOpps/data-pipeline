@@ -1,5 +1,8 @@
 # Study in Croatia adapter
 
+> **Current execution:** run [fetch-hr-study-in-croatia](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-hr-study-in-croatia.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Collects the official Agency for Mobility and EU Programmes portal's bounded published scholarship and training inventory. Original English programme/call titles, short authored factual summaries and official own links are retained. Output belongs only to `datas/hr-study-in-croatia/{data,metadata}.json`.
 
 ## Reviewed inventory
@@ -169,7 +172,6 @@ The material guard excludes only the reviewed random `DidYouKnowCnt` trivia side
 ## Collection and publication
 
 ```sh
-python -B adapters/hr-study-in-croatia/test_adapter.py
 python -B adapters/hr-study-in-croatia/adapter.py --publish
 ```
 

@@ -1,5 +1,8 @@
 # Slovak National Scholarship Programme
 
+> **Current execution:** run [fetch-sk-national-scholarship-programme](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-sk-national-scholarship-programme.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Source `sk-national-scholarship-programme` integrates the National Scholarship
 Programme (NSP), administered by SAIA, n. o., and financed by Slovakia's
 Ministry of Education, Research, Development and Youth. The assigned
@@ -168,7 +171,6 @@ source fails closed for review rather than silently publishing stale amounts,
 partial directions or a newly inferred year.
 
 ```sh
-python -B adapters/sk-national-scholarship-programme/test_adapter.py
 python -B adapters/sk-national-scholarship-programme/adapter.py
 ```
 

@@ -1,5 +1,8 @@
 # Study in Czechia
 
+> **Current execution:** run [fetch-cz-study-in-czechia](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-cz-study-in-czechia.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter discovers the current public
 [Study in Czechia catalogue](https://studyin.gov.cz/scholarships/) on every run.
 It follows the incoming, outgoing and compatriot controls and their advertised
@@ -100,7 +103,6 @@ configuration remain enabled.
 ```sh
 python3 -B adapter.py
 python3 -B adapter.py --publish
-python3 -B test_adapter.py
 ```
 
 The sole live test performs a complete nonpublishing collection, validates every

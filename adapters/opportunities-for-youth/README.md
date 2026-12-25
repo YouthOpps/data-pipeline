@@ -1,5 +1,8 @@
 # Opportunities for Youth adapter
 
+> **Current execution:** run [fetch-opportunities-for-youth](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-opportunities-for-youth.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter reads the complete public post archive
 from the publisher's advertised WordPress API, not only its latest ten RSS items.
 
@@ -75,7 +78,6 @@ to establish opportunity and classification evidence and are not published.
 
 ```sh
 python -B adapters/opportunities-for-youth/adapter.py
-python -B adapters/opportunities-for-youth/test_adapter.py
 ```
 
 The sole live test is unchanged: when source access is permitted, it retrieves

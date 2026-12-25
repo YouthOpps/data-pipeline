@@ -1,5 +1,8 @@
 # Youth for Europe
 
+> **Current execution:** run [fetch-youth-for-europe](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-youth-for-europe.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Standalone factual discovery from [Youth for Europe](https://youthforeurope.eu/), operated by Associazione Joint. The current official [global Explore inventory](https://youthforeurope.eu/explore/?type=general&sort=latest) replaces the assigned `/all-the-opportunities/` URL, which currently serves a page-not-found template despite HTTP 200.
 
 ## Access and reuse evidence
@@ -29,7 +32,6 @@ Run live publisher collection and the original test through the reviewed
 GitHub Actions workflow.
 
 ```sh
-python -B adapters/youth-for-europe/test_adapter.py
 python -B adapters/youth-for-europe/adapter.py
 ```
 

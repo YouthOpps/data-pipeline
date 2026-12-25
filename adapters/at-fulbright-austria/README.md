@@ -1,5 +1,8 @@
 # Fulbright Austria
 
+> **Current execution:** run [fetch-at-fulbright-austria](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-at-fulbright-austria.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter discovers awards from the current
 [publisher sitemap](https://www.fulbright.at/sitemap) and the six Austrian/US
 student, scholar and teaching-assistant directories. It follows their own

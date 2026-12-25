@@ -1,5 +1,8 @@
 # IPDJ public opportunities
 
+> **Current execution:** run [fetch-pt-ipdj](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-pt-ipdj.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone standard-library adapter discovers the live official
 [programme directory](https://ipdj.gov.pt/programas) and
 [news board](https://ipdj.gov.pt/noticias), then parses the linked public HTML.
@@ -112,9 +115,6 @@ Exceeding a discovery ceiling fails rather than returning a partial collection.
 
 ## Test and publication
 
-```sh
-python -B adapters/pt-ipdj/test_adapter.py
-```
 
 The sole live test validates all retrieved records and prints one complete JSON
 array on stdout; diagnostics use stderr. It neither publishes nor receives a

@@ -1,5 +1,8 @@
 # GLODEP Erasmus Mundus consortium research draft
 
+> **Current execution:** run [fetch-erasmus-mundus-glodep](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-erasmus-mundus-glodep.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 The official criteria page separates a worldwide, competitively ranked scholarship
 application round and a later self-paid-only round. The one factual candidate is
 the 2027–2029 intake. The first-round deadline is the calendar date 31 January

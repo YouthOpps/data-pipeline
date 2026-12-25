@@ -1,5 +1,8 @@
 # University of Copenhagen opportunities
 
+> **Current execution:** run [fetch-dk-university-of-copenhagen](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-dk-university-of-copenhagen.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 This standalone adapter collects University of Copenhagen (UCPH) published
 scholarship programmes and its complete official funded doctoral vacancy list.
 The employment portal extension belongs to the same university publisher;
@@ -207,7 +210,6 @@ regular-route qualification wording; applicants are directed to clarify it.
 
 ```sh
 python -B adapters/dk-university-of-copenhagen/adapter.py
-python -B adapters/dk-university-of-copenhagen/test_adapter.py
 ```
 
 Both commands retrieve real records without publishing. The sole live test

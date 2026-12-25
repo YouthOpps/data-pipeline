@@ -1,5 +1,8 @@
 # Procter & Gamble US internships and early-career opportunities
 
+> **Current execution:** run [fetch-procter-gamble](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-procter-gamble.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 The official P&G careers robots document advertises a US sitemap. The observed sitemap held 331 distinct pages, including 206 individual job listings. Each job has a stable P&G requisition ID. The source selects explicit internship, co-op, graduate, apprenticeship, entry-level and student-programme candidates. Editorial pages about internships or intern housing do not represent individual openings. The list is recalculated from the complete current sitemap. [US inventory evidence](https://github.com/YouthOpps/data-pipeline/issues/565#issuecomment-7447427445)
 
 The reviewed research workflow preserved the original November robots observation, fetched current policy and retained the complete response history. Its December careers-root response was a geographic redirect. The US sitemap was identified separately from the publisher’s actual robots document. Site readers are directed to the original P&G job page. Application, authentication, user tracking and job-cart routes are outside the collection scope.

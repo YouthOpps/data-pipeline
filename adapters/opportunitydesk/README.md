@@ -1,5 +1,8 @@
 # Opportunity Desk
 
+> **Current execution:** run [fetch-opportunitydesk](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-opportunitydesk.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+
+
 Collect the complete current [official RSS
 feed](https://opportunitydesk.org/feed/) window, preserving each genuine
 individual announcement's original article URL, title, publication timestamp
@@ -103,7 +106,6 @@ current.
 ## Run and publication
 
 ```sh
-python -B adapters/opportunitydesk/test_adapter.py
 python -B adapters/opportunitydesk/adapter.py --publish
 ```
 
