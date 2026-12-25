@@ -6,7 +6,9 @@ Only verified US vacancies in the publisher's `Students & Recent Graduates` team
 
 ## Posting identity diagnostics
 
-When the structured posting fails its identity check, the adapter writes a single diagnostic to stderr. Boolean fields mark differences in the identifier, URL and `mainEntityOfPage`. The title label is `match`, `invalid-type` (including a missing title), `whitespace` (equal only after whitespace normalization) or `different`. It never prints field values. Even a whitespace-only difference still rejects the entire refresh and preserves the previous data.
+When the structured posting fails its identity check, the adapter writes a single diagnostic to stderr. Boolean fields mark differences in the identifier, URL and `mainEntityOfPage`. The title label is `match`, `invalid-type` (including a missing title), `whitespace` (equal only after whitespace normalization) or `different`. It never prints field values.
+
+[Production on December 25](https://github.com/YouthOpps/data-pipeline/actions/runs/51755682047/job/159998773205) rejected a title differing only in whitespace. The identifier and both URLs matched exactly. The adapter now collapses whitespace in the JSON-LD title just as in the visible heading and compares both against the featured card. It rejects non-string titles and changes in wording, case or punctuation. Every identifier, canonical link, URL, team, date, location and application check remains in force. The hub supplies no verified change cursor for edits or removals, so every run still checks every featured detail and reconciles the complete hub.
 
 ## Distinct careers service and retained refusal
 
@@ -16,25 +18,33 @@ The independently reviewed `gm-distinct-careers-scope-v1` transition is limited 
 
 The original held journal (`2dd7b5ce6d4e47572a9649533f1c7cede25c1840a029ff21dc7d27bd009daf95`), full closed403 receipt and permanent denied-origin event survive unchanged. Only that exact fully received transaction may be explicitly assessed using its real completion time and transaction IDs. All 20 inherited conservative starts, original publisher family, MAX pacing/embargo constraints and unknown-history flags remain shared. Unknown/additional holds, missing provenance, new content refusals and interrupted persistence remain blocking. No fresh allowance is created for the careers origin.
 
+## Ownership transfer for [issue #649](https://github.com/YouthOpps/data-pipeline/issues/649)
+
+The [hosted controls](https://github.com/YouthOpps/data-pipeline/actions/runs/51757480509/job/160004575326) verified 22 terminal production attempts and 207 retained request starts. The [single authorized observer](https://github.com/YouthOpps/data-pipeline/issues/649#issuecomment-8061415873) checked the retired owners, paused producer, complete history and exact latest archive before restoring the journal. It rechecked coordination after the quiet period. The source retained its corporate refusal, robots observations, unknown history and stronger limits.
+
+The [nonpublishing test](https://github.com/YouthOpps/data-pipeline/actions/runs/51757794829/job/160005588086) received HTTP 200 on all nine requests and reconciled six featured details against the closing hub. Only `JR-202619456` differed in title whitespace. Three US internships qualified and the other three postings were outside the US. Independent review covered all 61 persistence snapshots. Replaying the captured details reproduced the same material fields. The [website consumer](https://github.com/YouthOpps/youthopps.github.io/blob/79db8c4b4eaa778d5419fb5580b2b4ba20e19b4b/scripts/data.mjs) accepted raw, expiry-filtered and valid empty output. This review had no publication credentials.
+
+The [return check](https://github.com/YouthOpps/data-pipeline/actions/runs/51758428050/job/160007646078) verified the retired observer’s attempt, job, archive and journal with 216 starts. On the first production return the adapter requires the exact approval on issue #649, a matching program fingerprint, unchanged production history and both authenticated journals. Later runs must restore the latest owned successor and retain the accepted starts, robots observations and strongest limits. Missing state, unexplained requests, a pending transaction or a hold block collection. A failed review cannot qualify a parser change.
+
 ## Execution and publication
 
-All publisher collection runs on reviewed GitHub Actions. The sole original live test is:
+All publisher collection runs on reviewed GitHub Actions. The hosted observer runs the original live test once without publication credentials. The command alone cannot authorize a rerun.
 
 ```sh
 python -B adapters/general-motors/test_adapter.py
 ```
 
-The source-specific production workflow runs daily at 19:53 UTC, on relevant main-branch changes, or by manual dispatch, under the same publisher-family serialization. It publishes only the source's atomic data/metadata pair through a scoped GitHub App token:
+The source-specific production workflow runs daily at 19:53 UTC, on relevant main-branch changes, or by manual dispatch, under the same publisher-family serialization. It uses a scoped GitHub App token to publish only this source’s data and metadata atomically.
 
 ```sh
 python -B adapters/general-motors/adapter.py --publish
 ```
 
-Physical requests retain at least 12.2 seconds after response closure and no more than 5 starts per rolling 60 seconds, plus all stronger inherited limits. Inventory requests retain at least 30 seconds after the preceding inventory completion. Every run restores exact owned workflow/run/job/artifact state before access. Missing, expired, changed or unresolved latest state fails closed. Source-owned pacing artifacts use `GM_PACING_ARTIFACT_PATH` and 90-day retention; raw native evidence is separately encrypted and retained 14 days.
+Physical requests retain at least 12.2 seconds after response closure and no more than 5 starts per rolling 60 seconds, plus all stronger inherited limits. Inventory requests retain at least 30 seconds after the preceding inventory completion. Every run restores exact owned workflow/run/job/artifact state before access. Missing, expired, changed or unresolved latest state fails closed. Source-owned pacing artifacts use `GM_PACING_ARTIFACT_PATH` with a 90-day retention period. The original qualification used 14-day retention for its encrypted evidence. The issue #649 observer requested two days for its separate encrypted evidence.
 
 A successful complete validated collection removes expired records before the next atomic publication, including a validated empty current set. Retrieval or validation failure preserves last-good records and publishes truthful failure metadata when a prior snapshot exists.
 
-**Native qualification:** [run 47581845609](https://github.com/YouthOpps/ai-workspace/actions/runs/47581845609) completed the original test with all nine physical responses HTTP200, all six featured details and an unchanged complete closing hub. Two explicit US vacancies were accepted by the pinned website consumer; four non-US details were excluded. Its retired observer's exact owned33-start state preserves the original22-start journal, 24 conservative inherited observations and permanent corporate refusal event. Production restores only that exact successful handoff until a newer owned production state exists. Production publication and live indexing still require downstream confirmation; they are not claimed by native qualification.
+**Original native qualification.** [run 47581845609](https://github.com/YouthOpps/ai-workspace/actions/runs/47581845609) completed the original test with all nine physical responses HTTP200, all six featured details and an unchanged complete closing hub. Two explicit US vacancies were accepted by the pinned website consumer; four non-US details were excluded. Its retired observer’s 33-start state preserves the original 22-start journal, 24 conservative inherited observations and permanent corporate refusal event. That first-use handoff is retired and cannot replace a newer production state. Publication and indexing require separate downstream verification.
 
 Explicit hidden/template subtrees are excluded from inventory, visible title and current application checks. `aria-hidden` is accessibility semantics; this adapter conservatively excludes that representation too. The actual detail uses an accessibility-hidden team duplicate, so the exact structured `industry` must match the current featured-card team; a visible team, when present, must agree. An unclosed featured section is incomplete inventory and fails validation.
 

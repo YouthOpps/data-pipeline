@@ -55,25 +55,14 @@ MAX_STATE_BYTES = 2 * 1024 * 1024
 MAX_BODY_BYTES = 8 * 1024 * 1024
 WORKFLOW_SHA256 = "ad2c39a97d03e2098d884ce33b734319395fc87d879d41ad029b389f9926f416"
 NATIVE_REPOSITORY = "YouthOpps/ai-workspace"
-NATIVE_BRANCH = "qa/gm-native-254-dec05"
-NATIVE_WORKFLOW = ".github/workflows/qa-gm-native-254-dec05.yml"
-NATIVE_HANDOFF = {
-    'run_id':
-        47581845609,
-    'workflow_id':
-        442475106,
-    'head_sha':
-        '69cf6e98877375d6cbeb298f1b90a72a20a0bba4',
-    'job_id':
-        145867844924,
-    'artifact_id':
-        15958144459,
-    'archive_sha256':
-        'd156010dd836319c1c826a4ae88279a8b2278d7ca404cb557b837dbb87af08af',
-    'state_sha256':
-        'bb44e07ced6a51bb0697603e122c213f802524ce601a63ae45e82f417677a042'
-}
-NATIVE_PREDECESSOR = None
+# The first-use observer is permanently retired. Only a reviewed successor
+# may transfer the established production journal, in either direction.
+PRODUCER_ID = 442481659
+REVIEW_BRANCH = "qa/649-gm-native"
+REVIEW_PATH = ".github/workflows/qa-gm-native-649.yml"
+CONTINUITY_PROGRAM = "77c3ceffe13b6df235a4ea7da45f526877a404e8eedfa3739ce8d7ef6352d69a"
+REVIEW_PARENT = {"artifact":17837285731,"head":"68b4696ea37e5bdcf612e03cee9a9f1503c76f12","history":"47d29a7ee58429c1379df18c0b21ab3064cd52e62f906745f954c72534fd9096","job":159998773205,"owners":"2e9341708fb410ccd41b0c729f2a78c44d24bd3ac6f3cf0400d45f50147180d1","run":51755682047,"state":"d7e657d17693660eacf78e66f83d7f53d32bd21d06184849b7bd2003a5858e90","zip":"0f0b0a29ddf143dee3eff1067135fdb8321c4e0039d5d37c81cdb65b95e5c74a"}
+REVIEW_RETURN = {"artifact":17836964431,"completed":1798188681.0,"evidence":17837698364,"evidence_zip":"c9a4eca0086c5be30ac6d7d3be42cba30da7361e73433728e9289e1c9d0e18da","floor":{"limits":{"completed":1798188675.220289,"generation":1296,"interval":12.2,"inventory_completed":1798188675.220289,"not_before":1796511146.6057434,"page_interval":30,"strikes":0},"policies":{"search-careers.gm.com":["0be174307b5975fa33c27ce651c4c596fccd19ae74bc7d5acac034f3336a21d4"]},"start_count":216,"starts":"91ce4d44361a73c9691bf4788c5fb964c9fac5896225bb2545716d6debeffbfc"},"head":"62736e4ce607e70ee00030c7228bf03fca8a49ca","job":160005588086,"mode":"qualified","parent":"1f18b0f6dfacbc1ea00ea8d1524080e0819348df8f13fd91b8832f4eba79c871","program":"3c9612e3878d5b78d1e879eb395f9034846d14aed7c195302f72839f5da50ea1","result":"success","run":51757794829,"state":"2faf9c71f2b6369871eb8821d4fea6ebf6b8770fc92c6b7a2ff7a110bf056d9f","workflow":467834711,"zip":"d5f8f14a690f623f33d72e03c2c2265a33922cce8a9cb4e9ffa3822e00546a32"}
 BOOTSTRAP_EVIDENCE = 'https://github.com/YouthOpps/ai-workspace/actions/runs/47579135215'
 RESEARCH_JOURNAL_SHA256 = 'f573ca2becbea959bb9636a200718a246b62217d000e624c6030f0e4cf93aa3b'
 RESEARCH_OWNERS = [{
@@ -1133,332 +1122,238 @@ def verify_research_owners():
                 "General Motors predecessor job identity changed", "access")
 
 
-def verify_research_seed():
-    """Decode the exact real latest owned ZIP before accepting the projection."""
-    if not RESEARCH_OWNERS or BOOTSTRAP_STATE is None:
-        raise AdapterError("Actual GM scoped research handoff not yet bound",
-                           "access")
-    owner = RESEARCH_OWNERS[-1]
-    result = github(f"/actions/runs/{owner['run_id']}/artifacts?per_page=2",
-                    NATIVE_REPOSITORY)
-    artifacts = result.get("artifacts")
-    if result.get("total_count") != 1 or not isinstance(
-            artifacts, list) or len(artifacts) != 1:
-        raise AdapterError(
-            "Latest General Motors research state is unavailable", "access")
-    artifact = artifacts[0]
-    if (artifact.get("id") != owner["artifact_id"] or
-            artifact.get("expired") is not False or
-            artifact.get("digest") != "sha256:" + owner["archive_sha256"] or
-            artifact.get("workflow_run", {}).get("id") != owner["run_id"] or
-            artifact.get("workflow_run",
-                         {}).get("head_sha") != owner["head_sha"]):
-        raise AdapterError(
-            "Latest General Motors research artifact ownership differs",
-            "access")
-    status, headers, _ = github_response(
-        f"/actions/artifacts/{artifact['id']}/zip",
-        NATIVE_REPOSITORY,
-        token=os.environ.get("GITHUB_TOKEN"),
-        limit=4096)
-    location = next((v for k, v in headers.items() if k.lower() == "location"),
-                    "")
-    parsed = urllib.parse.urlsplit(location)
-    if (status != 302 or parsed.scheme != "https" or not parsed.hostname or
-            parsed.username or parsed.password or parsed.port or
-            not parsed.hostname.endswith(
-                (".blob.core.windows.net", ".actions.githubusercontent.com"))):
-        raise AdapterError("Unsafe General Motors research artifact redirect",
-                           "access")
-    status, _, raw = infrastructure(location, limit=MAX_STATE_BYTES)
-    if status != 200 or hashlib.sha256(
-            raw).hexdigest() != owner["archive_sha256"]:
-        raise AdapterError("General Motors research archive digest differs",
-                           "access")
-    with zipfile.ZipFile(io.BytesIO(raw)) as archive:
-        entries = archive.infolist()
-        if (len({item.filename for item in entries}) != len(entries) or
-                any(item.file_size > MAX_STATE_BYTES or item.flag_bits &
-                    1 or stat.S_ISLNK(item.external_attr >> 16)
-                    for item in entries)):
-            raise AdapterError("Unsafe General Motors research archive",
-                               "access")
-        state_raw = archive.read("acknowledged-state.json")
-        outcome = json.loads(archive.read("result.json"))
-    if (hashlib.sha256(state_raw).hexdigest() != RESEARCH_JOURNAL_SHA256 or
-            json.loads(state_raw) != BOOTSTRAP_STATE["legacy_research"] or
-            outcome.get("state_sha256") != RESEARCH_JOURNAL_SHA256 or
-            outcome.get("pending") is not False or
-            outcome.get("blocked") is not False or
-            outcome.get("scope", {}).get("run_id") != owner["run_id"] or
-            outcome.get("scope", {}).get("head_sha") != owner["head_sha"]):
-        raise AdapterError("Original General Motors acknowledged state differs",
-                           "access")
+def digest(value):
+    raw = json.dumps(value, sort_keys=True, separators=(",", ":"),
+                     allow_nan=False).encode()
+    return hashlib.sha256(raw).hexdigest()
 
 
-def native_history():
-    """Require a uniquely approved, genuine hosted native collection attempt."""
-    if not RESEARCH_OWNERS or BOOTSTRAP_STATE is None:
-        raise AdapterError("Actual GM scoped research handoff not yet bound",
-                           "access")
-    if (os.environ.get("GITHUB_ACTIONS") != "true" or
-            "DATA_SOURCE_TOKEN" in os.environ or
-            os.environ.get("GITHUB_REPOSITORY") != NATIVE_REPOSITORY or
-            os.environ.get("GITHUB_REF") != "refs/heads/" + NATIVE_BRANCH or
-            os.environ.get("GITHUB_RUN_ATTEMPT") != "1" or
-            os.environ.get("GITHUB_JOB") != "collect" or
-            os.environ.get("GITHUB_EVENT_NAME") != "push"):
-        raise AdapterError("General Motors native execution is not authorized",
-                           "access")
-    run_text, head = os.environ.get("GITHUB_RUN_ID",
-                                    ""), os.environ.get("GITHUB_SHA", "")
-    if not re.fullmatch(r"[1-9][0-9]*", run_text) or not re.fullmatch(
-            r"[0-9a-f]{40}", head):
-        raise AdapterError("General Motors native identity is missing",
-                           "access")
-    if (os.environ.get("GITHUB_WORKFLOW_SHA") != head or
-            os.environ.get("GITHUB_WORKFLOW_REF") != NATIVE_REPOSITORY + "/" +
-            NATIVE_WORKFLOW + "@refs/heads/" + NATIVE_BRANCH or
-            os.environ.get("GITHUB_ACTOR_ID") != "12278069"):
-        raise AdapterError("General Motors native workflow environment differs",
-                           "access")
-    event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
-    if (event.get("created") is not True or event.get("deleted") is not False or
-            event.get("before") != "0" * 40 or event.get("after") != head or
-            event.get("ref") != "refs/heads/" + NATIVE_BRANCH or
-            event.get("repository", {}).get("full_name") != NATIVE_REPOSITORY or
-            event.get("sender", {}).get("id") != 12278069 or
-            event.get("sender", {}).get("type") != "User"):
-        raise AdapterError(
-            "General Motors native requires an exact first branch creation",
-            "access")
-    run_id = int(run_text)
-    run = github(f"/actions/runs/{run_id}", NATIVE_REPOSITORY)
-    expected = {
-        "id": run_id,
-        "run_attempt": 1,
-        "head_sha": head,
-        "head_branch": NATIVE_BRANCH,
-        "status": "in_progress",
-        "event": "push",
-        "path": NATIVE_WORKFLOW
+def require_owner(condition):
+    if not condition:
+        raise AdapterError("Unverified GM review ownership", "access")
+
+
+def reviewed_attempt(run_id, workflow, head, *, active):
+    """Authenticate one source-specific observer, excluding every rerun."""
+    expected = "in_progress" if active else "completed"
+    definition = github(f"/actions/workflows/{workflow}")
+    require_owner(definition.get("path") == REVIEW_PATH and
+                  definition.get("id") == workflow and
+                  definition.get("state") ==
+                  ("active" if active else "disabled_manually"))
+    runs = github(f"/actions/workflows/{workflow}/runs?per_page=2")
+    listed = runs.get("workflow_runs", [])
+    require_owner(runs.get("total_count") == len(listed) == 1)
+    identity = {
+        "id": run_id, "workflow_id": workflow, "run_attempt": 1,
+        "head_sha": head, "head_branch": REVIEW_BRANCH, "event": "push",
+        "path": REVIEW_PATH, "status": expected,
     }
-    if (any(run.get(k) != v for k, v in expected.items()) or
-            run.get("actor", {}).get("id") != 12278069 or
-            run.get("triggering_actor", {}).get("id") != 12278069 or
-            run.get("repository", {}).get("full_name") != NATIVE_REPOSITORY or
-            run.get("head_repository",
-                    {}).get("full_name") != NATIVE_REPOSITORY):
-        raise AdapterError("Untrusted General Motors native run", "access")
-    workflow_id = run.get("workflow_id")
-    if type(workflow_id) is not int:
-        raise AdapterError("Missing General Motors native workflow", "access")
-    definition = github(f"/actions/workflows/{workflow_id}", NATIVE_REPOSITORY)
-    if definition.get("path") != NATIVE_WORKFLOW or definition.get(
-            "state") != "active":
-        raise AdapterError("General Motors native workflow is not active",
-                           "access")
-    jobs = github(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=2",
-                  NATIVE_REPOSITORY)
-    if jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1:
-        raise AdapterError("Unresolved General Motors native jobs", "access")
+    require_owner(all(listed[0].get(k) == v for k, v in identity.items()))
+    run = github(f"/actions/runs/{run_id}/attempts/1")
+    require_owner(all(run.get(k) == v for k, v in identity.items()))
+    require_owner(listed[0]["conclusion"] == run["conclusion"])
+    require_owner(all(run[k]["full_name"] == REPOSITORY for k in
+                      ("repository", "head_repository")))
+    require_owner(run["actor"]["id"] == run["triggering_actor"]["id"]
+                  == 12278069)
+    jobs = github(f"/actions/runs/{run_id}/attempts/1/jobs?per_page=2")
+    require_owner(jobs["total_count"] == len(jobs["jobs"]) == 1)
     job = jobs["jobs"][0]
-    if any(
-            job.get(k) != v for k, v in {
-                "run_id": run_id,
-                "run_attempt": 1,
-                "head_sha": head,
-                "head_branch": NATIVE_BRANCH,
-                "name": "collect",
-                "status": "in_progress"
-            }.items()):
-        raise AdapterError("General Motors native job identity mismatch",
-                           "access")
-    runs = github(f"/actions/workflows/{workflow_id}/runs?per_page=2",
-                  NATIVE_REPOSITORY)
-    if runs.get("total_count") != 1 or [
-            r.get("id") for r in runs.get("workflow_runs", [])
-    ] != [run_id]:
-        raise AdapterError("General Motors native run is not the sole attempt",
-                           "access")
-    wanted = {
-        f"Approved General Motors native run head {head}",
-        "Approved General Motors native adapter SHA256 " +
-        hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-        "Approved General Motors native predecessor state " +
-        RESEARCH_JOURNAL_SHA256
-    }
-    grants = []
-    for page in range(1, 21):
-        comments = github(f"/issues/254/comments?per_page=100&page={page}")
-        if not isinstance(comments, list):
-            raise AdapterError("Unresolved General Motors native grants",
-                               "access")
-        for comment in comments:
-            if (comment.get("user", {}).get("id") == 12278069 and
-                    comment.get("user", {}).get("type") == "User" and
-                    comment.get("created_at") == comment.get("updated_at") and
-                    comment.get("created_at", "z") < run["created_at"] and
-                    wanted.issubset(set(comment.get("body", "").splitlines()))):
-                grants.append(comment["id"])
-        if len(comments) < 100:
-            break
-    else:
-        raise AdapterError("Incomplete General Motors grant inventory",
-                           "access")
-    if len(grants) != 1:
-        raise AdapterError(
-            "Exact independent General Motors native approval missing",
-            "access")
-    expected_research = {o["workflow_id"] for o in RESEARCH_OWNERS}
-    for repository, expected_ids in ((NATIVE_REPOSITORY,
-                                      expected_research | {workflow_id}),
-                                     (REPOSITORY, set())):
-        ids, source_ids, total = set(), set(), None
-        for page in range(1, 101):
-            inventory = github(f"/actions/workflows?per_page=100&page={page}",
-                               repository)
-            count, rows = inventory.get("total_count"), inventory.get(
-                "workflows")
-            if (type(count) is not int or count < 0 or
-                    not isinstance(rows, list) or
-                    total is not None and count != total):
-                raise AdapterError("General Motors owner inventory changed",
-                                   "access")
-            total = count
-            for item in rows:
-                identifier = item.get("id")
-                if type(identifier) is not int or identifier in ids:
-                    raise AdapterError(
-                        "Ambiguous General Motors owner identity", "access")
-                ids.add(identifier)
-                if re.search(
-                        r"(?:^|[^a-z])gm(?:[^a-z]|$)|general[-_ ]?motors",
-                        str(item.get("name", "")) + str(item.get("path", "")),
-                        re.I):
-                    source_ids.add(identifier)
-            if len(rows) < 100:
-                break
-        if len(ids) != total or source_ids != expected_ids:
-            raise AdapterError(
-                "Unreviewed General Motors publisher owner exists", "access")
-    verify_research_owners()
-    native_predecessor_state()
-    return workflow_id, [], (run_id, 1, head)
+    require_owner(all(job.get(k) == v for k, v in {
+        "name": "collect", "run_id": run_id, "run_attempt": 1,
+        "head_sha": head, "head_branch": REVIEW_BRANCH, "status": expected,
+    }.items()))
+    require_owner(job["conclusion"] == run["conclusion"])
+    return run, job
 
 
-def owned_native_state(handoff, branch, workflow, conclusion):
-    """Restore one exact independently reviewed native owner, including failures."""
-    if not isinstance(handoff, dict) or set(handoff) != {
-            "run_id", "workflow_id", "head_sha", "job_id", "artifact_id",
-            "archive_sha256", "state_sha256"
-    }:
-        raise AdapterError(
-            "General Motors native successor is not yet accepted for production",
-            "access")
-    verify_research_owners()
-    run = github(f"/actions/runs/{handoff['run_id']}", NATIVE_REPOSITORY)
-    if any(
-            run.get(key) != value for key, value in {
-                "id": handoff["run_id"],
-                "workflow_id": handoff["workflow_id"],
-                "head_sha": handoff["head_sha"],
-                "head_branch": branch,
-                "path": workflow,
-                "run_attempt": 1,
-                "status": "completed",
-                "conclusion": conclusion
-            }.items()):
-        raise AdapterError("Accepted General Motors native successor changed",
-                           "access")
-    definition = github(f"/actions/workflows/{handoff['workflow_id']}",
-                        NATIVE_REPOSITORY)
-    runs = github(
-        f"/actions/workflows/{handoff['workflow_id']}/runs?per_page=2",
-        NATIVE_REPOSITORY)
-    if (definition.get("state") != "disabled_manually" or
-            definition.get("path") != workflow or
-            runs.get("total_count") != 1 or
-        [item.get("id") for item in runs.get("workflow_runs", [])
-        ] != [handoff["run_id"]]):
-        raise AdapterError(
-            "General Motors native producer is not exclusively retired",
-            "access")
-    jobs = github(
-        f"/actions/runs/{handoff['run_id']}/attempts/1/jobs?per_page=2",
-        NATIVE_REPOSITORY)
-    if jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1:
-        raise AdapterError("Incomplete General Motors native successor job",
-                           "access")
-    if any(
-            jobs["jobs"][0].get(key) != value for key, value in {
-                "id": handoff["job_id"],
-                "run_id": handoff["run_id"],
-                "head_sha": handoff["head_sha"],
-                "head_branch": branch,
-                "run_attempt": 1,
-                "name": "collect",
-                "status": "completed",
-                "conclusion": conclusion
-            }.items()):
-        raise AdapterError(
-            "General Motors native successor job identity changed", "access")
-    result = github(f"/actions/runs/{handoff['run_id']}/artifacts?per_page=100",
-                    NATIVE_REPOSITORY)
-    artifacts = result.get("artifacts")
-    if not isinstance(artifacts,
-                      list) or result.get("total_count") != len(artifacts):
-        raise AdapterError(
-            "Incomplete General Motors native artifact inventory", "access")
-    selected = [
-        item for item in artifacts
-        if item.get("id") == handoff["artifact_id"] and
-        item.get("name") == ARTIFACT_NAME + "-1"
-    ]
-    if len(selected) != 1 or selected[0].get(
-            "digest") != "sha256:" + handoff["archive_sha256"]:
-        raise AdapterError(
-            "Accepted General Motors native state artifact missing", "access")
-    state = download_state(
-        {"identity": (handoff["run_id"], 1, handoff["head_sha"])}, selected[0],
-        handoff["workflow_id"], NATIVE_REPOSITORY)
-    digest = hashlib.sha256(
-        json.dumps(state, sort_keys=True,
-                   separators=(",", ":")).encode()).hexdigest()
-    if digest != handoff["state_sha256"]:
-        raise AdapterError(
-            "General Motors native successor state digest differs", "access")
+def observed_state(row, marker, workflow):
+    """Read only the exact authorized job and source-owned state archive."""
+    run_id, attempt, head = row["identity"]
+    require_owner((run_id, attempt, head, row["job"]) ==
+                  (marker["run"], 1, marker["head"], marker["job"]))
+    result = github(f"/actions/runs/{run_id}/artifacts?per_page=100")
+    require_owner(result["total_count"] == len(result["artifacts"]))
+    selected = [a for a in result["artifacts"]
+                if a["name"] == ARTIFACT_NAME + "-1"]
+    require_owner(len(selected) == 1 and
+                  selected[0]["id"] == marker["artifact"] and
+                  selected[0]["digest"] == "sha256:" + marker["zip"])
+    state = download_state(row, selected[0], workflow)
+    require_owner(digest(state) == marker["state"] and
+                  state["pending"] is None and not state["blocked"])
     return state
 
 
-def native_predecessor_state():
-    verify_research_seed()
-    return copy.deepcopy(BOOTSTRAP_STATE)
+def require_grant(statement, earliest, before):
+    """Bind the owner-approved, immutable issue statement to this transition."""
+    result = github("/issues/649/comments?per_page=100", token="")
+    require_owner(isinstance(result, list) and len(result) < 100)
+    matches = [
+        c for c in result
+        if c["user"]["id"] == 12278069 and c["user"]["type"] == "User"
+        and c["created_at"] == c["updated_at"]
+        and earliest < parse_timestamp(c["created_at"]) < before
+        and statement in c["body"].splitlines()
+    ]
+    require_owner(len(matches) == 1)
 
 
-def native_handoff_state():
-    """A failed native run supplies continuity, never production qualification."""
-    return owned_native_state(NATIVE_HANDOFF, NATIVE_BRANCH, NATIVE_WORKFLOW,
-                              "success")
+def recovery_owners():
+    """Fingerprint actual source workflows, excluding only the new observer."""
+    sources = []
+    for repository in (REPOSITORY, NATIVE_REPOSITORY):
+        seen = set()
+        total = None
+        for page in range(1, 101):
+            result = github(f"/actions/workflows?per_page=100&page={page}",
+                            repository)
+            if total is None:
+                total = result["total_count"]
+            require_owner(total == result["total_count"])
+            for item in result["workflows"]:
+                identity = item["id"]
+                require_owner(type(identity) is int and identity not in seen)
+                seen.add(identity)
+                if repository == REPOSITORY and item["path"] == REVIEW_PATH:
+                    continue
+                if re.search(r"(?:^|[^a-z])gm(?:[^a-z]|$)|general[-_ ]?motors",
+                             item["name"] + " " + item["path"], re.I):
+                    sources.append((repository, identity, item["path"],
+                                    item["state"]))
+            if len(seen) == total:
+                break
+        require_owner(len(seen) == total)
+    return sorted(sources)
+
+
+def retained_floor(state):
+    """Retain a checkable prefix of all starts, policies, and MAX constraints."""
+    return {
+        "start_count": len(state["starts"]),
+        "starts": digest(state["starts"]),
+        "policies": {host: [digest(p) for p in items]
+                     for host, items in state["policies"].items()},
+        "limits": {k: state[k] for k in ("completed", "inventory_completed",
+                                        "interval", "page_interval",
+                                        "not_before", "strikes", "generation")},
+    }
+
+
+def require_floor(state, accepted):
+    length = accepted["start_count"]
+    require_owner(type(length) is int and 0 < length <= len(state["starts"]))
+    require_owner(digest(state["starts"][:length]) == accepted["starts"])
+    require_owner(all(state[k] >= v for k, v in accepted["limits"].items()))
+    for host, expected in accepted["policies"].items():
+        actual = [digest(p) for p in state["policies"].get(host, [])]
+        require_owner(actual[:len(expected)] == expected)
+
+
+def native_history():
+    """Admit one nonpublishing review only while production is paused."""
+    require_owner(REVIEW_PARENT is not None and REVIEW_RETURN is None)
+    env = os.environ
+    ref = "refs/heads/" + REVIEW_BRANCH
+    head = env["GITHUB_SHA"]
+    require_owner("DATA_SOURCE_TOKEN" not in env and
+                  env["GITHUB_ACTIONS"] == "true" and
+                  env["GITHUB_REPOSITORY"] == REPOSITORY and
+                  env["GITHUB_WORKFLOW_REF"] ==
+                  REPOSITORY + "/" + REVIEW_PATH + "@" + ref and
+                  env["GITHUB_WORKFLOW_SHA"] == head and
+                  env["GITHUB_EVENT_NAME"] == "push" and
+                  env["GITHUB_JOB"] == "collect" and
+                  env["GITHUB_ACTOR_ID"] == "12278069" and
+                  env["GITHUB_REF"] == ref and env["GITHUB_RUN_ATTEMPT"] == "1")
+    event = json.loads(Path(env["GITHUB_EVENT_PATH"]).read_bytes())
+    require_owner(event["created"] is True and event["deleted"] is False
+                  and event["before"] == "0" * 40 and event["after"] == head
+                  and event["ref"] == ref and event["sender"]["id"] == 12278069
+                  and event["repository"]["full_name"] == REPOSITORY)
+    run_id = int(env["GITHUB_RUN_ID"])
+    workflow = github(f"/actions/runs/{run_id}")["workflow_id"]
+    run, _ = reviewed_attempt(run_id, workflow, head, active=True)
+    original = github("/actions/workflows/442475106", NATIVE_REPOSITORY)
+    require_owner((original["id"], original["path"], original["state"]) ==
+                  (442475106, ".github/workflows/qa-gm-native-254-dec05.yml",
+                   "disabled_manually"))
+    verify_research_owners()
+    require_owner(digest(recovery_owners()) == REVIEW_PARENT["owners"])
+    _, rows, _ = production_history(paused=True)
+    require_owner(rows and digest(rows) == REVIEW_PARENT["history"])
+    require_grant("Approved GM 649 native " + head + " " + digest(REVIEW_PARENT),
+                  rows[0]["end"], parse_timestamp(run["created_at"]))
+    latest = github(f"/actions/workflows/{PRODUCER_ID}")
+    require_owner((latest["id"], latest["path"], latest["state"]) ==
+                  (PRODUCER_ID, WORKFLOW_PATH, "disabled_manually"))
+    return workflow, rows, (run_id, 1, head)
+
+
+def continuity_program(code):
+    """Fingerprint the entire approved continuity-only implementation."""
+    for name in (b"CONTINUITY_PROGRAM", b"REVIEW_PARENT", b"REVIEW_RETURN"):
+        code, count = re.subn(rb"(?m)^" + name + rb" = [^\n]+$",
+                              name + b" = None", code)
+        require_owner(count == 1)
+    return hashlib.sha256(code).hexdigest()
+
+
+def returned_state(parent, current):
+    """Import one retired QA state or deny access. Never fall back on failure."""
+    marker = REVIEW_RETURN
+    require_owner(marker is not None and current is not None and
+                  marker["parent"] == digest(REVIEW_PARENT))
+    run, job = reviewed_attempt(marker["run"], marker["workflow"],
+                                marker["head"], active=False)
+    require_owner(run["conclusion"] == marker["result"] and
+                  marker["result"] in {"success", "failure"})
+    end = parse_timestamp(job["completed_at"])
+    require_owner(end == marker["completed"])
+    if marker["result"] == "failure":
+        # A reviewed continuity transfer can retain a failed native attempt's
+        # exact assessed state. It cannot authorize changed collection behavior.
+        require_owner(continuity_program(Path(__file__).read_bytes())
+                      == CONTINUITY_PROGRAM)
+        require_owner(marker["mode"] == "continuity-only")
+    else:
+        require_owner(marker["mode"] == "qualified" and
+                      marker["program"] ==
+                      continuity_program(Path(__file__).read_bytes()))
+
+    require_owner(parent["end"] < parse_timestamp(job["started_at"]) <= end)
+    current_run = github(f"/actions/runs/{current[0]}/attempts/{current[1]}")
+    require_owner(run_identity(current_run, {"id": PRODUCER_ID}) == current and
+                  current_run["status"] == "in_progress")
+    require_grant("Approved GM 649 production " + digest(marker),
+                  end, parse_timestamp(current_run["created_at"]))
+    previous = observed_state(parent, REVIEW_PARENT, PRODUCER_ID)
+    row = {"identity": (marker["run"], 1, marker["head"]), "job": job["id"]}
+    successor = observed_state(row, marker, marker["workflow"])
+    require_owner(set(previous["starts"]) < set(successor["starts"]) and
+                  merge_state(previous, successor) == successor and
+                  retained_floor(successor) == marker["floor"])
+    return successor
 
 
 def history():
     if not _PUBLISHING:
         return native_history()
+    require_owner(REVIEW_PARENT is not None and REVIEW_RETURN is not None)
+    return production_history(paused=False)
+
+
+def production_history(*, paused):
     definition = github("/actions/workflows/fetch-general-motors.yml",
                         missing=True)
-    hosted = os.environ.get("GITHUB_ACTIONS") == "true"
-    if definition is None:
-        if hosted or github("/contents/" + WORKFLOW_PATH + "?ref=main",
-                            missing=True) is not None:
-            raise AdapterError(
-                "General Motors workflow definition is unavailable", "access")
-        return None, [], None
-    if (type(definition.get("id")) is not int or definition["id"] <= 0 or
-            definition.get("path") != WORKFLOW_PATH or definition.get("state")
-            != ("active" if hosted else "disabled_manually")):
-        raise AdapterError(
-            "General Motors workflow is not serialized for this mode", "access")
+    require_owner(definition is not None and
+                  definition["id"] == PRODUCER_ID and
+                  definition["path"] == WORKFLOW_PATH and
+                  definition["state"] ==
+                  ("disabled_manually" if paused else "active"))
+    hosted = not paused
+    require_owner(os.environ.get("GITHUB_ACTIONS") == "true")
     current = None
     if hosted:
         try:
@@ -1620,38 +1515,30 @@ def restored_state():
     global _HISTORY, _CURRENT_IDENTITY
     _HISTORY = history()
     workflow_id, rows, _CURRENT_IDENTITY = _HISTORY
+    if not _PUBLISHING:
+        return observed_state(rows[0], REVIEW_PARENT, PRODUCER_ID)
+    parent = (REVIEW_PARENT["run"], 1, REVIEW_PARENT["head"])
     boundary = 0
-    for row in rows:
+    for index, row in enumerate(rows):
+        if row["identity"] == parent:
+            require_owner(digest(rows[index:]) == REVIEW_PARENT["history"])
+            incoming = returned_state(row, _CURRENT_IDENTITY)
+            break
+        require_owner(row["start"] > REVIEW_RETURN["completed"])
         run_id, attempt, _ = row["identity"]
         result = github(f"/actions/runs/{run_id}/artifacts?per_page=100")
-        artifacts = result.get("artifacts")
-        if type(result.get("total_count")) is not int or not isinstance(
-                artifacts, list) or result["total_count"] != len(artifacts):
-            raise AdapterError("Incomplete General Motors artifact inventory",
-                               "access")
-        matches = [
-            a for a in artifacts
-            if a.get("name") == ARTIFACT_NAME + "-" + str(attempt)
-        ]
+        artifacts = result["artifacts"]
+        require_owner(result["total_count"] == len(artifacts))
+        matches = [a for a in artifacts if
+                   a.get("name") == ARTIFACT_NAME + "-" + str(attempt)]
         if len(matches) == 1:
             incoming = download_state(row, matches[0], workflow_id)
+            require_floor(incoming, REVIEW_RETURN["floor"])
             break
-        if artifacts or not no_publisher_attempt(row):
-            raise AdapterError(
-                "Newest General Motors state missing without a no-access proof",
-                "access")
+        require_owner(not artifacts and no_publisher_attempt(row))
         boundary = max(boundary, row["end"])
     else:
-        if github("/contents/datas/general-motors?ref=main",
-                  repository=DATA_REPOSITORY,
-                  missing=True) is not None:
-            raise AdapterError(
-                "Published General Motors source has lost its owned history",
-                "access")
-        if _PUBLISHING:
-            incoming = native_handoff_state()
-        else:
-            incoming = native_predecessor_state()
+        raise AdapterError("Missing authenticated GM successor", "access")
     incoming = copy.deepcopy(incoming)
     if boundary:
         incoming["not_before"] = max(
@@ -1670,7 +1557,7 @@ def export_state():
     identity = _CURRENT_IDENTITY
     envelope = {
         "schema": 1,
-        "repository": REPOSITORY if _PUBLISHING else NATIVE_REPOSITORY,
+        "repository": REPOSITORY,
         "source": SOURCE_ID,
         "family": FAMILY,
         "workflow_id": _HISTORY[0],
@@ -2523,7 +2410,10 @@ def detail_identity(body, url, identifier):
         raise DetailError(
             'Visible identity or source team does not match inventory')
     job = schemas[0]
-    if (job.get('identifier') != identifier or job.get('title') != title or
+    structured_title = job.get('title')
+    if (job.get('identifier') != identifier or
+            not isinstance(structured_title, str) or
+            normalized((structured_title,)) != title or
             job.get('url') != url or job.get('mainEntityOfPage') != url):
         report_identity_mismatch(job, identifier, title, url)
         raise DetailError('Structured posting identity mismatch')
