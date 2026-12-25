@@ -4,6 +4,10 @@ This standalone source covers the complete **Latest jobs for students and recent
 
 Only verified US vacancies in the publisher's `Students & Recent Graduates` team become records. Other locations and teams are excluded explicitly. Stable IDs use `general-motors-jr-<requisition number>`. Records contain minimal attributed facts and original summaries and direct visitors to the official vacancy. No application endpoint, applicant data, complete description or image is collected for publication. Country eligibility remains unknown unless the publisher explicitly establishes it. Offset-bearing deadlines support expiry; a closing date without an evidenced timezone is described as a date rather than converted to an invented instant.
 
+## Posting identity diagnostics
+
+When the structured posting fails its identity check, the adapter writes a single diagnostic to stderr. Boolean fields mark differences in the identifier, URL and `mainEntityOfPage`. The title label is `match`, `invalid-type` (including a missing title), `whitespace` (equal only after whitespace normalization) or `different`. It never prints field values. Even a whitespace-only difference still rejects the entire refresh and preserves the previous data.
+
 ## Distinct careers service and retained refusal
 
 Research [47575804260](https://github.com/YouthOpps/ai-workspace/actions/runs/47575804260) received an explicit HTTP403 Access Denied response for `https://www.gm.com/user-guidelines.html`. The entire `www.gm.com` origin and apex `gm.com`, including HTTP/HTTPS aliases and legal pages, remain permanently denied. No alternate legal copy, mirror, proxy, identity switch or application route is used.
