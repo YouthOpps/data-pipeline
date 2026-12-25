@@ -76,6 +76,7 @@ class Client:
         request = Request(url, headers={"User-Agent": USER_AGENT})
         for attempt in range(2):
             self.limiter.wait(inventory)
+            transport_error = False
             print(f"GET {urlsplit(url).path} (attempt {attempt + 1})", flush=True)
             try:
                 try:
@@ -91,10 +92,11 @@ class Client:
                         data = gzip.decompress(data)
                     return response.status, response.headers, data
             except (OSError, HTTPException) as error:
+                transport_error = True
                 reason = error.reason if isinstance(error, URLError) else error
                 if attempt or isinstance(reason, ssl.SSLError):
                     raise RuntimeError(
                         f"{urlsplit(url).path} failed with {type(reason).__name__}"
                     ) from error
             finally:
-                self.limiter.complete(inventory)
+                self.limiter.complete(inventory, transport_error=transport_error)
