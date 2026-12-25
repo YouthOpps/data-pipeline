@@ -629,6 +629,10 @@ def parse_inventory(pages):
     for key, root in pages.items():
         digest = hashlib.sha256(source_facts(key, root).encode()).hexdigest()
         if digest != CONDITIONS[key]:
+            if key == "news":
+                raise DataReviewDeferred(
+                    "Source facts/inventory changed: news", "news-inventory"
+                )
             if key in {"application", "study-types"}:
                 raise DataReviewDeferred(
                     "Source context requires factual review: " + key,
@@ -3261,19 +3265,41 @@ def production_maintenance_state(incoming, *, legacy_owner=False):
                 "rate_limit_strikes", "rate_limit_until"):
         result[key] = max(incoming[key], floor[key])
     result["starts"] = sorted(set(incoming["starts"] + floor["starts"]))
+    if incoming["observed_at"] >= _DECEMBER_END:
+        # A rolling minute can expire, but the reviewed observations cannot.
+        result["starts"] = sorted(set(result["starts"] + _DECEMBER_STARTS))
     result["blocked"] = incoming["blocked"] or floor["blocked"]
     result["in_flight"] = incoming["in_flight"] or floor["in_flight"]
     return validate_budget(result)
 
 
 
-# Operator-approved first production transition on 2026-12-25 (#655).
-# The missing responses remain unknown. The archive is a restrictive floor
-# with its original owner, never an export of a later failed attempt.
-_DECEMBER_GAP = 51619320057
+# The #655 producer reached the publisher but failed its inventory review.
+# Only this exact unexported interval may use the reviewed #659 transition.
+_DECEMBER_GAP = 51767498211
+_DECEMBER_REVISION = "db5c15b17f8856a80e379a0191ea0849fa0c6399"
+_DECEMBER_PRODUCER = "ac3e426f5b6965f7392aba0fa1183583633af87bffd5a13ea254bd05931c6486"
 _DECEMBER_FLOOR = 46822260377
 _DECEMBER_HEAD = "345d1569b0963a906aaf9a671cecd62c3a4acd04"
 _DECEMBER_ARCHIVE = 15577260521
+_DECEMBER_END = datetime.fromisoformat("2026-12-25T10:11:44Z").timestamp()
+_DECEMBER_STARTS = [
+    1796192116.838773, 1796192130.1850657, 1796192143.4684894, 1796192173.8610356,
+    1798193387.4412706, 1798193400.824737, 1798193414.3798425, 1798193444.9435284,
+]
+# Historical evidence only. This policy owner has no durable completion.
+_DECEMBER_OBSERVATION = {
+    "in_flight": True,
+    "flight_id": "cfb496c10fa381096e3cdd9d899279fe",
+    "flight_started": 1798193088.1065335,
+    "completed": 1798193445.995205,
+    "last_inventory_completed": 1798193445.995205,
+    "observed_at": 1798193445.995205,
+    "not_before": 1798193458.195205,
+    "request_id": "9e9f11be561f9059a7a7d9d71d2197ac",
+    "completed_request_id": "9e9f11be561f9059a7a7d9d71d2197ac",
+    "request_started": 1798193444.9435284,
+}
 _DECEMBER_ZIP = (
     "sha256:8e20f4789cac3fa71a5cddb2078656c500c523559dbdfeed9bcae06780c104de"
 )
@@ -3296,7 +3322,7 @@ def verify_december_history(rows):
             (row["id"], row["run_attempt"], row["head_sha"], row["conclusion"])
         )
     payload = json.dumps(sorted(frozen), separators=(",", ":")).encode()
-    expected = "1481f8385a246cd127523810ecd9d90319c1aafd5186467a52808e1355938ae2"
+    expected = "f3d7f0c4af1728887c62c29702a5b5c46104f451e36422ceb0d200a097e7fa79"
     successor = any(
         row["id"] > _DECEMBER_GAP and row["status"] == "completed"
         for row in rows
@@ -3305,6 +3331,7 @@ def verify_december_history(rows):
         # A newer producer must pass ordinary job and archive verification.
         # Allow old wrappers to age out only then. Never allow old reruns.
         original = {
+            _DECEMBER_GAP,
             51619320057, 51375547435, 51105346132, 50866491065, 50639751549,
             50510290050, 50499922365, 50325175760, 50087338643, 49880444562,
             49714126247, 49472812237, 49183006407, 49046179854, 48915748317,
@@ -3409,11 +3436,12 @@ def december_history_floor():
                 (run, row["run_attempt"], row["head_sha"], row["conclusion"])
             )
     observed = json.dumps(sorted(previous), separators=(",", ":")).encode()
-    expected = "4bf76adbb11ef62b6603c7a6ff286d57bb2219b79d4e05f16fd270de71edfcd5"
+    expected = "bfb5e9987c7ba4cac01df2e8a8f2c5b82a24d982f187937be659976ab84ecf8e"
     if active != [current] or hashlib.sha256(observed).hexdigest() != expected:
         raise AdapterError("December source history changed", "access")
     for run, sha, job_id, end in (
-        (_DECEMBER_GAP, "24ae428a4e85a6b258e00e3b4c0510b5bac6ce52",
+        (_DECEMBER_GAP, _DECEMBER_REVISION, 160036817797, "2026-12-25T10:11:44Z"),
+        (51619320057, "24ae428a4e85a6b258e00e3b4c0510b5bac6ce52",
          159550907871, "2026-12-24T15:56:14Z"),
         (_DECEMBER_FLOOR, _DECEMBER_HEAD, 143258618292, "2026-12-02T06:17:14Z"),
         (current, head, None, None),
@@ -3431,10 +3459,48 @@ def december_history_floor():
             or (end is None and job["name"] != "collect")
         ):
             raise AdapterError("Unexpected December producer job", "access")
-    missing = workflow_api(f"/actions/runs/{_DECEMBER_GAP}/artifacts?per_page=100")
-    if missing["total_count"] != 0 or missing["artifacts"] != []:
-        raise AdapterError("December gap now has an archive", "access")
+        if run == _DECEMBER_GAP and (
+            job["name"] != "collect" or job["conclusion"] != "failure"
+            or [s["name"] for s in job["steps"] if s["conclusion"] == "failure"]
+            != ["Collect and publish this source"]
+            or producer_source_digest(sha) != _DECEMBER_PRODUCER
+        ):
+            raise AdapterError("Unverified December inventory failure", "access")
+    for run in (_DECEMBER_GAP, 51619320057):
+        missing = workflow_api(f"/actions/runs/{run}/artifacts?per_page=100")
+        if missing["total_count"] != 0 or missing["artifacts"] != []:
+            raise AdapterError("December gap now has an archive", "access")
     return _DECEMBER_FLOOR, 1, SOURCE_ID, _DECEMBER_HEAD
+
+
+def december_inventory_floor(archive, floor):
+    """Reproduce the exact log observation, then carry forward only constraints."""
+    if (archive["starts"][-4:] != _DECEMBER_STARTS[:4]
+            or floor["in_flight"] or floor["blocked"] or time.time() < _DECEMBER_END):
+        raise AdapterError("Unexpected December inventory floor", "access")
+    evidence = dict(archive, **_DECEMBER_OBSERVATION)
+    evidence["starts"] = archive["starts"][:-4] + _DECEMBER_STARTS[4:]
+    raw = json.dumps(validate_budget(evidence), sort_keys=True, separators=(",", ":")).encode()
+    if hashlib.sha256(raw).hexdigest() != (
+        "348a2269e93101a227718842bab99884b6925755f3ff277ebbbf31653237d03c"
+    ):
+        raise AdapterError("December policy evidence changed", "access")
+    # Keep the last authenticated policy lifecycle. The final physical request
+    # had a separate complete receipt. No new completed_flight_id is inferred.
+    result = copy.deepcopy(floor)
+    for key in ("request_id", "completed_request_id", "request_started",
+                "request_inventory", "request_outcome"):
+        result[key] = evidence[key]
+    for key in ("interval", "page_interval", "completed", "last_inventory_completed",
+                "rate_limit_until", "rate_limit_strikes"):
+        result[key] = max(result[key], evidence[key])
+    result["starts"] = sorted(set(result["starts"] + evidence["starts"]))
+    result["observed_at"] = max(result["observed_at"], _DECEMBER_END)
+    result["not_before"] = max(
+        result["not_before"], evidence["not_before"], result["rate_limit_until"],
+        _DECEMBER_END + max(60, result["interval"], result["page_interval"]),
+    )
+    return validate_budget(result)
 
 
 def restored_state():
@@ -3499,9 +3565,15 @@ def restored_state():
             or artifact["digest"] != "sha256:864face5ba6a31748b137c15b7e4f4e48ad3a851e8dc48465dbeb2a9011e045e"
             or artifact["size_in_bytes"] != 646):
         raise AdapterError("Exact original Study owner changed", "access")
-    return production_maintenance_state(preserve_no_access_bounds(
-        download_inert_artifact(latest, artifact["id"], artifact["digest"])),
-        legacy_owner=latest[:2] == (39128750508, 1))
+    archive = download_inert_artifact(latest, artifact["id"], artifact["digest"])
+    floor = production_maintenance_state(
+        preserve_no_access_bounds(archive), legacy_owner=latest[:2] == (39128750508, 1))
+    if starting:
+        return december_inventory_floor(archive, floor)
+    if (os.environ.get("GITHUB_ACTIONS") == "true"
+            and not set(_DECEMBER_STARTS).issubset(archive["starts"])):
+        raise AdapterError("Missing December inventory observations", "access")
+    return floor
 
 
 def prepare_collection():
@@ -10438,7 +10510,7 @@ def data_review_transport_assessed(error, kind, outer):
     """A specific catalog deferral cannot heal I/O, policy or lock failures."""
     if (type(error) is not DataReviewDeferred or error.reason not in {
             "current-event-award", "current-event-purpose",
-            "context-application", "context-study-types"}
+            "context-application", "context-study-types", "news-inventory"}
             or not outer or kind != "policy" or _TRANSACTION_DEPTH != 1
             or _PUBLISHER_GATE_FAILED or not _STATE_TRUSTED
             or _REQUEST_FRAMES or _ACTIVE_REQUEST_ID is not None

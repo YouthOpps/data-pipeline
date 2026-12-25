@@ -472,8 +472,27 @@ Existing startup spacing and publisher policy checks still apply. Later
 attempts use their own production history. A new missing archive cannot
 repeat this transition. Collection, expiry and atomic publication are unchanged.
 
-The hosted scanner checks all 81 frozen workflow records by run ID, attempt,
+The hosted scanner checks all 82 frozen workflow records by run ID, attempt,
 revision and conclusion. It reads the boundary jobs and every later attempt
 individually. The full digest is mandatory at cutover. Once a later producer
 exists, its ordinary owned archive is required. Old records may then expire
 without retaining their jobs or ZIPs. A new attempt on an old run still blocks.
+
+### Inventory review on 25 December
+
+[Issue #659](https://github.com/YouthOpps/data-pipeline/issues/659) extends
+the boundary once for [failed run 51767498202](https://github.com/YouthOpps/data-pipeline/actions/runs/51767498202/job/160036817542).
+The producer checks the exact failed job, code, missing archive and both
+December boundaries before restoring the original archive. Later runs must
+restore their own authenticated predecessors.
+
+The `input-00` programme HTML no longer matched its reviewed fingerprint.
+The entire unexported interval remains unknown. Startup keeps the original
+limits and waits beyond the job end and the normal quiet period. Only a
+complete HTTP 200 inventory response with a matching allowed policy receipt,
+request start, persisted physical completion and healthy owner may preserve
+its journal when a content fingerprint changes. The content still fails
+validation. Robots changes and incomplete reads require separate review.
+
+No content change is accepted automatically. Previous published data remains
+available when the source needs editorial review.
