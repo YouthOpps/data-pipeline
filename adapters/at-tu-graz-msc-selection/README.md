@@ -55,3 +55,21 @@ no longer discard an otherwise valid journal.
 has no verified terminal artifact. This maintenance does not infer a response
 or release the prior unresolved publisher request. A new dataset, an older
 successful archive or the passage of time cannot prove the missing outcome.
+
+## Request history from 25 December 2026
+
+[Issue #655](https://github.com/YouthOpps/data-pipeline/issues/655) authorizes
+one dated start after [the last missing export](https://github.com/YouthOpps/data-pipeline/actions/runs/51689016706).
+The first handoff checks all 11 previous runs by identity, attempt, revision
+and result. Their terminal jobs were verified in [hosted QA](https://github.com/YouthOpps/data-pipeline/actions/runs/51765639730).
+This checkpoint avoids downloading every historical job again. The producer
+still checks each newer attempt and rejects reruns of archived jobs.
+[The retained source archive](https://github.com/YouthOpps/data-pipeline/actions/runs/50501300180)
+(17314697895) supplies 13 recorded starts, policy, embargoes,
+rate strikes and the strongest known intervals. History before the cutoff stays
+incomplete. The retained state was settled. Intervening attempts have no assumed outcome.
+
+The producer waits at least 60 seconds before rechecking robots rules. A new
+owner must supply its own authenticated archive with the original history
+marker. A missing later export, new pending request or access refusal stops
+collection. The full inventory, expiry checks and publication are unchanged.

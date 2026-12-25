@@ -211,6 +211,30 @@ def initial_state():
             'rates': [], 'policy': None}
 
 
+# Reviewed exception #655. This is provenance, never an empty rate allowance.
+_HISTORY_START = {
+    'cutoff': '2026-12-25T00:00:00Z',
+    'history_incomplete': True,
+    'last_missing_run': 51685929479,
+    'retained_run': 46206500596,
+    'retained_artifact': 15287399764,
+    'retained_state_sha256':
+        'e0e65c0b19387c4bccab3640657ff958c6aa61b832e89d753368e96215fa76c2',
+    'unassessed_request': {
+        'logical_id': '41a3d095469e40c2b441e91b784858bd',
+        'physical_id': '134d4848df0247fa912a99d2c63c0295',
+        'physical_started': 1795912160.504335,
+        'target': ENTRY,
+        'physical_pending': True,
+    },
+}
+_HISTORY_WORKFLOW = 421918285
+_HISTORY_DIGEST = '297b2bf56ad7f1aa5649df2f20eb358558e1e4f96c64614dcf2678aa11341493'
+_HISTORY_ARCHIVE = 'sha256:8a316aca37d6ba91c6686a8469661153a891cae6fe49d2d3d0160ee85cbf9aef'
+_HISTORY_LAST_HEAD = '24ae428a4e85a6b258e00e3b4c0510b5bac6ce52'
+_HISTORY_RETAINED_HEAD = '44262b9f104c53c3dfb63d0b7849d213fdb6a5d5'
+
+
 def validate(value):
     keys = {'schema', 'family', 'observed_at', 'not_before', 'interval',
             'page_interval', 'completed', 'inventory_completed', 'starts',
@@ -219,6 +243,10 @@ def validate(value):
             'blocked', 'logical_id', 'completed_logical_id', 'physical_id',
             'completed_physical_id', 'physical_started', 'target',
             'in_flight', 'physical_pending', 'outcome', 'rates', 'policy'}
+    if type(value) is dict and 'history_start' in value:
+        if canonical(value['history_start']) != canonical(_HISTORY_START):
+            raise Stop('Invalid historical source provenance')
+        keys.add('history_start')
     if type(value) is not dict or set(value) != keys:
         raise Stop('Unknown research state shape')
     if type(value['schema']) is not int or value['schema'] != 1:
@@ -467,6 +495,7 @@ class Journal:
                      'rate_limit_until')
         if (any(value[k] < before[k] for k in monotonic)
                 or before['blocked'] and not value['blocked']
+                or before.get('history_start') != value.get('history_start')
                 or not retained_starts(before, value)
                 or any(rate not in value['rates']
                        for rate in before['rates'])):
@@ -1545,33 +1574,66 @@ def inventory(workflow_id):
     return rows
 
 
+def archived_attempt(row, current, previous):
+    """Skip only the frozen, single-attempt jobs audited for issue #655."""
+    if row['created_at'] >= _HISTORY_START['cutoff']:
+        return False
+    if row['id'] == current or row['run_attempt'] != 1 or row['status'] != 'completed':
+        raise Stop('An archived producer changed or was rerun')
+    previous.append([row['id'], row['run_attempt'], row['head_sha'], row['conclusion']])
+    return row['id'] != _HISTORY_START['last_missing_run']
+
+
+def verify_checkpoint(previous, latest):
+    """The full baseline is mandatory until a marked successor takes over."""
+    if (len(previous) >= 38 or latest == _HISTORY_START['last_missing_run']
+            or latest is None):
+        if digest(canonical(sorted(previous))) != _HISTORY_DIGEST:
+            raise Stop('The authenticated historical checkpoint changed')
+
+
+def job_epoch(value):
+    dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if dt.tzinfo is None:
+        raise AdapterError('Unaware exact source job timestamp')
+    return dt.timestamp()
+
+
 def exact_predecessor(current):
     rows = inventory(current['workflow_id'])
     matching = [r for r in rows if r['id'] == current['id']]
     if len(matching) != 1 or matching[0]['run_attempt'] != current['run_attempt']:
         raise AdapterError('Actual current workflow attempt missing from chronology')
-    today = datetime.fromisoformat(current['created_at'].replace('Z', '+00:00'))
-    preceding = []
-    for run in rows:
-        verify_run(run, current['workflow_id'], run['id'], run['run_attempt'])
-        stamp = datetime.fromisoformat(run['created_at'].replace('Z', '+00:00'))
-        if run['id'] == current['id']:
+    _, active = attempt_and_job(current, current['run_attempt'], 'in_progress')
+    started_at = job_epoch(active['started_at'])
+    completed = []
+    archived = []
+    for row in rows:
+        verify_run(row, current['workflow_id'], row['id'], row['run_attempt'])
+        if archived_attempt(row, current['id'], archived):
             continue
-        if stamp == today:
-            raise AdapterError('Workflow chronology has ambiguous creation timestamps')
-        if stamp > today:
-            if run['status'] != 'queued' or run['run_attempt'] != 1:
-                raise AdapterError('Unexpected later source execution')
+        if row['id'] == current['id']:
+            last_attempt = row['run_attempt'] - 1
+        elif row['status'] == 'completed':
+            last_attempt = row['run_attempt']
+        elif row['status'] in ('queued', 'waiting', 'pending', 'requested') and row['run_attempt'] == 1:
+            waiting = workflow_api(f"/actions/runs/{row['id']}/attempts/1/jobs?per_page=2")
+            if waiting.get('total_count') != 0 or waiting.get('jobs') != []:
+                raise AdapterError('Unexpected queued producer job')
             continue
-        if run['status'] != 'completed':
-            raise AdapterError('Earlier source execution is not terminal')
-        preceding.append((stamp, run))
-    if current['run_attempt'] > 1:
-        return attempt_and_job(current, current['run_attempt'] - 1, 'completed')[0]
-    if not preceding:
-        return None
-    _, candidate = max(preceding, key=lambda value: value[0])
-    return attempt_and_job(candidate, candidate['run_attempt'], 'completed')[0]
+        else:
+            raise AdapterError('Another source execution may own publisher access')
+        for attempt in range(1, last_attempt + 1):
+            run, job = attempt_and_job(row, attempt, 'completed')
+            began, ended = job_epoch(job['started_at']), job_epoch(job['completed_at'])
+            if not 0 < began <= ended <= started_at:
+                raise AdapterError('Exact producer job has ambiguous chronology')
+            completed.append((ended, run))
+    if len({ended for ended, _ in completed}) != len(completed):
+        raise AdapterError('Producer job completion order is ambiguous')
+    owner = max(completed, key=lambda item: item[0])[1] if completed else None
+    verify_checkpoint(archived, owner['id'] if owner else None)
+    return owner
 
 
 def approved_decision(value):
@@ -1643,10 +1705,88 @@ def transfer_qa_state():
     return validate(maximum)
 
 
+def verify_history_boundary(runs, current):
+    """Match the complete frozen producer history plus one live first attempt."""
+    rows = runs['workflow_runs']
+    if (runs['total_count'] != len(rows) or len(rows) > 100
+            or sum(row['id'] == current for row in rows) != 1):
+        raise Stop('Incomplete or ambiguous dated source history')
+    previous = []
+    for row in rows:
+        run_id, head = row['id'], row['head_sha']
+        verify_run(row, _HISTORY_WORKFLOW, run_id, 1)
+        if run_id == current:
+            if (row['status'] != 'in_progress' or head != os.environ['GITHUB_SHA']
+                    or row['created_at'] < _HISTORY_START['cutoff']):
+                raise Stop('Dated restart requires the current main producer')
+        else:
+            if row['status'] != 'completed':
+                raise Stop('Another publisher attempt might still be active')
+            previous.append([run_id, row['run_attempt'], head, row['conclusion']])
+    if digest(canonical(sorted(previous))) != _HISTORY_DIGEST:
+        raise Stop('Dated source history changed')
+
+
+def start_dated_history():
+    """Import authenticated restrictions at the single approved historical gap."""
+    current = int(os.environ['GITHUB_RUN_ID'])
+    runs = workflow_api(
+        f'/actions/workflows/{_HISTORY_WORKFLOW}/runs?per_page=100&page=1')
+    verify_history_boundary(runs, current)
+    last = _HISTORY_START['last_missing_run']
+    gap = workflow_api(f'/actions/runs/{last}/artifacts?per_page=100')
+    if gap.get('total_count') != 0 or gap.get('artifacts') != []:
+        raise Stop('The historical source gap no longer matches')
+    retained = _HISTORY_START['retained_run']
+    prior = {'id': retained, 'run_attempt': 1, 'head_sha': _HISTORY_RETAINED_HEAD}
+    state = owned_pacing_state(prior, f'{_ARTIFACT}-1', {
+        'artifact_id': _HISTORY_START['retained_artifact'],
+        'artifact_sha256': _HISTORY_ARCHIVE,
+    })
+    return history_floor(state)
+
+
+def history_floor(state):
+    """Keep unknown history, prior starts, policies, limits and all embargoes."""
+    validate(state)
+    if (digest(canonical(state)) != _HISTORY_START['retained_state_sha256']
+            or state['blocked'] or not state['policy']
+            or not state['policy']['new_allowed'] or not state['policy']['legacy_allowed']):
+        raise Stop('Unexpected historical publisher state or restriction')
+    cutoff = datetime.fromisoformat(_HISTORY_START['cutoff']).timestamp()
+    stamp = now()
+    if state['observed_at'] >= cutoff or stamp < cutoff:
+        raise Stop('Dated history boundary not reached')
+    result = copy.deepcopy(state)
+    result['history_start'] = copy.deepcopy(_HISTORY_START)
+    result['observed_at'] = stamp
+    result['not_before'] = max(state['not_before'], state['rate_limit_until'],
+                               cutoff + max(state['interval'], state['page_interval']),
+                               stamp + 70)  # Stagger the initial source publications.
+    # The old reservation stays unresolved in history_start. No completion is
+    # inferred. The new journal has no transaction until the fresh REP check.
+    unresolved = _HISTORY_START['unassessed_request']
+    if (not state['in_flight'] or state['outcome'] != 'reserved'
+            or any(state[key] != value for key, value in unresolved.items())):
+        raise Stop('Unassessed historical reservation changed')
+    result.update(logical_id=None, completed_logical_id=None, physical_id=None,
+                  completed_physical_id=None, target=None, in_flight=False,
+                  physical_pending=False, outcome='initial_reviewed_state')
+    return validate(result)
+
+
 def restore_hosted_state(prior):
     if prior is None:
-        return transfer_qa_state()
-    return owned_pacing_state(prior, f"{_ARTIFACT}-{prior['run_attempt']}")
+        raise AdapterError('Missing established publisher history')
+    if prior['id'] == _HISTORY_START['last_missing_run']:
+        if (prior['head_sha'] != _HISTORY_LAST_HEAD or prior['run_attempt'] != 1
+                or prior['workflow_id'] != _HISTORY_WORKFLOW):
+            raise AdapterError('Unexpected dated predecessor')
+        return start_dated_history()
+    state = owned_pacing_state(prior, f"{_ARTIFACT}-{prior['run_attempt']}")
+    if state.get('history_start') != _HISTORY_START:
+        raise AdapterError('Missing post-cutoff publisher provenance')
+    return state
 
 
 def owned_pacing_state(prior, name, approved_artifact=None):

@@ -11,3 +11,22 @@ University robots permission was verified against the original Academy entry. Th
 The publisher's verified timing, backoff and ownership state carries forward before each hosted collection. The physical completion gap is at least 12.2 seconds with at most five starts in any rolling minute. There is one inventory page and no continuation page. Each received 429 immediately and durably doubles the current physical and inventory gaps and preserves the strongest embargo before body reading. The exact active state and last acknowledged state govern recovery. No verified incremental boundary is available, so collection revalidates the entire supported Foundation inventory.
 
 The permanent workflow runs once daily at 16:46 UTC and after authorized main merge. It writes only this source's atomic data/metadata pair. The sole original nonpublishing test runs through its bounded GitHub Actions QA workflow. [Integration issue](https://github.com/YouthOpps/data-pipeline/issues/418)
+
+## Request history from 25 December 2026
+
+[Issue #655](https://github.com/YouthOpps/data-pipeline/issues/655) authorizes
+one dated start after [the last missing export](https://github.com/YouthOpps/data-pipeline/actions/runs/51670986824).
+The first handoff checks all 37 previous runs by identity, attempt, revision
+and result. Their terminal jobs were verified in [hosted QA](https://github.com/YouthOpps/data-pipeline/actions/runs/51765639730).
+This checkpoint avoids downloading every historical job again. The producer
+still checks each newer attempt and rejects reruns of archived jobs.
+[The retained source archive](https://github.com/YouthOpps/data-pipeline/actions/runs/50923207427)
+(17489414823) supplies 220 recorded starts, policy, embargoes,
+rate strikes and the strongest known intervals. History before the cutoff stays
+incomplete. The pending request 6a6e8382a8064745b5b306de7d1f9485
+stays unassessed in the journal provenance. No response was inferred.
+
+The producer waits at least 60 seconds before rechecking robots rules. A new
+owner must supply its own authenticated archive with the original history
+marker. A missing later export, new pending request or access refusal stops
+collection. The full inventory, expiry checks and publication are unchanged.

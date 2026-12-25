@@ -35,3 +35,21 @@ Their full job-inventory digests and empty artifact inventories are checked
 before selecting the original owned state. Unknown later failures retain the
 normal newest-owner requirement. Successful new production becomes the next
 ordinary owner. This migration does not claim a new native collection test.
+
+## Request history from 25 December 2026
+
+[Issue #655](https://github.com/YouthOpps/data-pipeline/issues/655) authorizes
+one dated start after [the last missing export](https://github.com/YouthOpps/data-pipeline/actions/runs/51685238901).
+The first handoff checks all 38 previous runs by identity, attempt, revision
+and result. Their terminal jobs were verified in [hosted QA](https://github.com/YouthOpps/data-pipeline/actions/runs/51765639730).
+This checkpoint avoids downloading every historical job again. The producer
+still checks each newer attempt and rejects reruns of archived jobs.
+[The retained source archive](https://github.com/YouthOpps/data-pipeline/actions/runs/50402772447)
+(17272992516) supplies 68 recorded starts, policy, embargoes,
+rate strikes and the strongest known intervals. History before the cutoff stays
+incomplete. The retained state was settled. Intervening attempts have no assumed outcome.
+
+The producer waits at least 60 seconds before rechecking robots rules. A new
+owner must supply its own authenticated archive with the original history
+marker. A missing later export, new pending request or access refusal stops
+collection. The full inventory, expiry checks and publication are unchanged.

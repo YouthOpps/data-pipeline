@@ -200,3 +200,24 @@ Upload requires a verified export from the last phase that actually ran.
 A missing, invalidated or replaced file is never announced. A preflight
 failure with no verified export remains a failure and skips the unrelated
 publication and upload steps. No missing artifact releases earlier holds.
+
+## December 25, 2026 request history
+
+[Issue #655](https://github.com/YouthOpps/data-pipeline/issues/655) authorizes
+one new production history after [run 51649702928](https://github.com/YouthOpps/data-pipeline/actions/runs/51649702928).
+The 40 subsequent failed runs since [run 43750065747](https://github.com/YouthOpps/data-pipeline/actions/runs/43750065747)
+have no complete request history. Their responses remain unknown. The first
+main push or manual refresh checks the exact run sequence, jobs and missing
+terminal archive before reading ZIP 14176390487 as a restrictive floor.
+It preserves the original owner, known starts, limits, denials, rate history
+and any active backoff. The old unassessed-response flag remains recorded in that archive. Only the new operational budget omits this historical flag and raises the minimum physical interval from 12.1 to 12.2 seconds.
+
+Existing startup spacing and publisher policy checks still apply. Later
+attempts use their own production history. A new missing archive cannot
+repeat this transition. Collection, expiry and atomic publication are unchanged.
+
+The hosted scanner checks all 79 frozen workflow records by run ID, attempt,
+revision and conclusion. It checks the boundary jobs and the most recent
+completed attempt of each later run. The full digest is mandatory at cutover.
+A later producer must provide its own archive. Old records may then expire
+without retaining their jobs or ZIPs. A new attempt on an old run still blocks.
