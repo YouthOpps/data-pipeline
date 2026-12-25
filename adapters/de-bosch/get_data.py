@@ -85,6 +85,7 @@ class _Page(HTMLParser):
         self.url = url
         self.blocks = []
         self.links = []
+        self.navigation_hrefs = []
         self.parts = []
         self.heading = 0
         self.anchor_ids = {}
@@ -112,6 +113,9 @@ class _Page(HTMLParser):
         values = dict(attrs)
         if tag in ("script", "style", "nav", "footer", "noscript", "svg"):
             self.ignore += 1
+        if (tag == "a" and values.get("href")
+                and (self.ignore or self.finished or not self.main)):
+            self.navigation_hrefs.append(values["href"])
         if tag in ("a", "link") and "next" in (values.get("rel") or "").lower().split():
             self.links.append((values.get("href"), "", True))
         if self.ignore or self.finished:
@@ -211,16 +215,32 @@ def _named(title, market):
                     r"career options|learn more|read more)\b", name, re.I))
 
 
-def _links(page, market):
+def _reviewed_navigation(page, reviewed):
+    """Retain actual anchors to reviewed routes even in page navigation."""
+    links = set()
+    for href in page.navigation_hrefs:
+        if href.startswith("#"):
+            continue
+        try:
+            target = urlsplit(urljoin(page.url, href))._replace(fragment="").geturl()
+        except ValueError:
+            continue
+        if target in reviewed:
+            links.add(target)
+    return links
+
+
+def _links(page, market, reviewed_navigation):
     hubs = HUBS[market]
     origin = urlsplit(hubs[0]).netloc
     prefix = "/careers/start-your-career/" if market == "us" else urlsplit(hubs[0]).path
-    for href, label, following in page.links:
+    links = page.links + [(target, "", False) for target in sorted(reviewed_navigation)]
+    for href, label, following in links:
         if not href or href.startswith("#"):
             if following:
                 raise ValueError("Missing linked Bosch page")
             continue
-        target = urlsplit(urljoin(page.url, href))
+        target = urlsplit(urljoin(page.url, href))._replace(fragment="")
         if target.scheme != "https" or target.netloc != origin:
             if following:
                 raise ValueError(f"Unexpected programme pagination origin at {origin}")
@@ -229,10 +249,10 @@ def _links(page, market):
         page_query = {"page", "p", "paged"}.intersection(parse_qs(target.query))
         if following or page_query or re.search(r"/page/\d+/?$", target.path):
             if following and (not target.path.startswith(prefix)
-                              or target._replace(fragment="").geturl() == page.url):
+                              or target.geturl() == page.url):
                 raise ValueError(f"Invalid Bosch next page at {origin}")
             if target.path.startswith(prefix) or target.path == urlsplit(page.url).path:
-                yield target._replace(fragment="").geturl(), True, True, None
+                yield target.geturl(), True, True, None
             continue
         if not target.path.startswith(prefix) or re.search(
                 r"/(?:jobs?|vacancies|job-search|professionals|job-offers)(?:/|$)", target.path):
@@ -241,7 +261,7 @@ def _links(page, market):
                 r"\.(?:pdf|zip|jpg|png)$", target.path, re.I):
             expected = name if _legacy_keys(name, market) else (
                 label if _named(label, market) else name if _named(name, market) else None)
-            yield target._replace(fragment="").geturl(), not expected, bool(expected), expected
+            yield target.geturl(), not expected, bool(expected), expected
 
 
 def _context(page, index, market, dedicated=False):
@@ -448,8 +468,9 @@ def get_data(client, market):
     pending.extend((url, False) for url in paths)
     records, page_records, named_records = {}, {}, {}
     seen, advertised, resolved, empty = set(), {}, set(), set()
-    directories, expected_titles = {}, {}
-    required = set(hubs) | set(paths)
+    directories, expected_titles, navigation = {}, {}, {}
+    reviewed = set(hubs) | set(paths)
+    required = reviewed.copy()
     while pending:
         url, inventory = pending.popleft()
         if url in seen:
@@ -476,9 +497,12 @@ def get_data(client, market):
         text = " ".join(line for _, line in page.blocks)
         if not text:
             raise ValueError(f"No readable programme information on {urlsplit(url).path}")
-        links = [(target, listing, mandatory, title)
-                 for target, listing, mandatory, title in _links(page, market)
-                 if target != url]
+        reviewed_navigation = _reviewed_navigation(page, reviewed)
+        links = [
+            (target, listing, mandatory, title)
+            for target, listing, mandatory, title in _links(page, market, reviewed_navigation)
+            if target != url
+        ]
         for href, _, following in page.links:
             if following and urljoin(url, href).split("#")[0] in seen:
                 raise ValueError(f"Repeated Bosch next page at {urlsplit(url).path}")
@@ -524,6 +548,7 @@ def get_data(client, market):
         if inventory:
             directories[url] = {target for target in accessible
                                 if urlsplit(target).path.startswith(urlsplit(url).path)}
+            navigation[url] = reviewed_navigation
 
     empty_keys = {paths[url] for url in empty if url in paths}
     missing = [key for key, name in advertised.items()
@@ -548,6 +573,16 @@ def get_data(client, market):
     while unresolved:
         verified = {url for url in unresolved if directories[url].intersection(resolved)}
         if not verified:
+            for url in sorted(unresolved.intersection(reviewed))[:6]:
+                # Only reviewed, fixed public paths appear in the diagnostic.
+                targets = sorted(directories[url].intersection(reviewed))
+                nav = sorted(navigation[url] - {url})
+                print(f"Unresolved reviewed hub {urlsplit(url).path}; "
+                      f"{len(directories[url])} descendant links, "
+                      f"{len(directories[url].intersection(resolved))} verified; "
+                      f"reviewed descendants: {[urlsplit(item).path for item in targets[:8]]}; "
+                      f"reviewed navigation: {[urlsplit(item).path for item in nav[:8]]}",
+                      flush=True)
             path = urlsplit(min(unresolved)).path
             raise ValueError(f"No verified programme inventory at {path}")
         resolved.update(verified)

@@ -46,6 +46,10 @@ navigation, legal text or presentation do not by themselves reject a run.
    The main content or document must reach its end. Each directory must have
    readable programme evidence, lead to such evidence within its own scope or
    explicitly list no programmes. A link alone cannot satisfy that requirement.
+   Actual anchors in page navigation to the exact reviewed directory and detail
+   routes also count as discovery links, with fragments removed; arbitrary
+   navigation destinations do not. If a reviewed directory remains unresolved,
+   the production log identifies its reviewed links and descendant counts.
    Headings and section boundaries keep facts with their programmes. Every
    named programme link must provide evidence of that programme (or a clear
    empty result); another readable programme cannot substitute for it.
