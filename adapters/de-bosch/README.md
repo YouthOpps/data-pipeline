@@ -49,7 +49,10 @@ navigation, legal text or presentation do not by themselves reject a run.
    Headings and section boundaries keep facts with their programmes. Every
    named programme link must provide evidence of that programme (or a clear
    empty result); another readable programme cannot substitute for it.
-   Unreadable advertised sections stop publication. Whole-name aliases retain
+   Unreadable advertised sections stop publication. If a reviewed detail
+   route lacks programme evidence, Actions logs the bounded public heading
+   hierarchy, exact-name matches and scoped evidence flags for diagnosis,
+   not the response body. Whole-name aliases retain
    legacy identities, while a distinct named internship or trainee track is
    not folded into the generic programme. US internships and co-ops remain
    separate identities; explicitly shared requirements apply to both. New
