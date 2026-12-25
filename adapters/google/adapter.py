@@ -410,6 +410,12 @@ def validate_budget(state):
     return copy.deepcopy(state)
 
 
+_TIMING_LIMITS = (
+    "observed_at", "not_before", "interval", "completed", "page_interval",
+    "last_inventory_completed", "rate_limit_strikes", "rate_limit_until",
+)
+
+
 def merge_budgets(local, incoming, now):
     """MAX restrictions and union observations without settling any owner."""
     local, incoming = validate_budget(local), validate_budget(incoming)
@@ -422,16 +428,7 @@ def merge_budgets(local, incoming, now):
     combined = copy.deepcopy(
         local if local["observed_at"] >= incoming["observed_at"] else incoming
     )
-    for key in (
-        "observed_at",
-        "not_before",
-        "interval",
-        "completed",
-        "page_interval",
-        "last_inventory_completed",
-        "rate_limit_strikes",
-        "rate_limit_until",
-    ):
+    for key in _TIMING_LIMITS:
         combined[key] = max(local[key], incoming[key])
     combined["observed_at"] = max(combined["observed_at"], now)
     combined["blocked"] = local["blocked"] or incoming["blocked"]
@@ -664,8 +661,19 @@ def pace(*, inventory=False):
             request_inventory=inventory,
             observed_at=max(state["observed_at"], now),
         )
-        retained = _GOOGLE407_HOSTED_STATE["starts"] if os.environ.get("GITHUB_ACTIONS") == "true" else []
-        state["starts"] = sorted(set(retained + [v for v in starts if v > now - 60] + [now]))
+        # Keep the signed baseline immutable. Preserve the reviewed physical
+        # start and its first fresh REP observation beyond the rolling window.
+        retained = []
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            retained = list(_GOOGLE407_HOSTED_STATE["starts"])
+            if _REVIEW_START in state["starts"]:
+                retained.append(_REVIEW_START)
+                following = [v for v in state["starts"] if v > _REVIEW_START]
+                if following:
+                    retained.append(min(following))
+        state["starts"] = sorted(set(
+            retained + [v for v in starts if v > now - 60] + [now]
+        ))
         state["interval"] = _PUBLISHER_INTERVAL
         state["not_before"] = max(
             state["not_before"], now + _PUBLISHER_INTERVAL
@@ -1264,6 +1272,11 @@ def request_bytes(
                 raise AdapterError(
                     "Invalid Google publisher purpose", "access"
                 )
+            if _PENDING_RECHECK is not None and (
+                not robots or current != _REVIEW_ROBOTS or hop
+                or _ACTIVE_FLIGHT_ID != _REVIEW_FLIGHT or _REQUEST_STARTS
+            ):
+                raise AdapterError("Only one direct Google REP check is allowed", "access")
             if not robots:
                 check_robots(current)
             if inventory:
@@ -1741,10 +1754,7 @@ def scan_family_history():
                     "Incomplete current family inventory", "access"
                 )
             if hosted and not verify_december_history(wrappers):
-                candidates.extend(
-                    completed_identity(row) for row in wrappers
-                    if row["id"] in (_DECEMBER_GAP, _DECEMBER_FLOOR)
-                )
+                raise AdapterError("Google producer history unavailable", "access")
             # Recheck the whole projection to detect concurrent reruns.
             fresh = []
             for number in range(1, page + 1):
@@ -1772,8 +1782,8 @@ def scan_family_history():
     raise AdapterError("Workflow inventory exceeds reviewed bound", "access")
 
 
-def download_inert_artifact(identity, artifact_id, digest=None):
-    """Decode the exact legacy ZIP or a bound modern owned envelope."""
+def download_state_member(artifact_id, digest, member):
+    """Read one bounded, digest-checked inert member without sharing auth."""
     token = os.environ.get("GITHUB_TOKEN", "")
     request = urllib.request.Request(
         _WORKFLOW_GITHUB + f"/actions/artifacts/{artifact_id}/zip",
@@ -1820,7 +1830,7 @@ def download_inert_artifact(identity, artifact_id, digest=None):
             raise AdapterError("Artifact bytes/digest differ", "access")
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
             entries = archive.infolist()
-            if len(entries) != 1 or entries[0].filename != "pacing-state.json":
+            if len(entries) != 1 or entries[0].filename != member:
                 raise AdapterError("Unexpected artifact members", "access")
             entry = entries[0]
             if (
@@ -1829,7 +1839,17 @@ def download_inert_artifact(identity, artifact_id, digest=None):
                 or entry.external_attr >> 16 & 0o170000 == 0o120000
             ):
                 raise AdapterError("Unsafe artifact entry", "access")
-            envelope = json.loads(archive.read(entry))
+            return archive.read(entry)
+    except (ValueError, TypeError, KeyError, zipfile.BadZipFile) as error:
+        raise AdapterError("Invalid Google state ZIP", "access") from error
+
+
+def download_inert_artifact(identity, artifact_id, digest=None):
+    """Decode the exact legacy ZIP or a bound modern owned envelope."""
+    try:
+        envelope = json.loads(download_state_member(
+            artifact_id, digest, "pacing-state.json"
+        ))
         run_id, attempt, source, head = identity
         common = {
             "schema",
@@ -1881,16 +1901,8 @@ def download_inert_artifact(identity, artifact_id, digest=None):
         raise AdapterError("Invalid Google owned ZIP", "access") from error
 
 
-# Operator-approved first production transition on 2026-12-25 (#655).
-# The missing responses remain unknown. The archive is a restrictive floor
-# with its original owner, never an export of a later failed attempt.
+# The original #655 cutover was consumed by the producer reviewed in #658.
 _DECEMBER_GAP = 51668147346
-_DECEMBER_FLOOR = 44633700508
-_DECEMBER_HEAD = "11fa75c3e745c5e0d8c12ee8a5c9f8371417d764"
-_DECEMBER_ARCHIVE = 14581849060
-_DECEMBER_ZIP = (
-    "sha256:b8f8e4b04b9f33147fc96dc205578b733dbbcc89ae6173d41b0fbd72921822ba"
-)
 
 
 def verify_december_history(rows):
@@ -1945,102 +1957,118 @@ def verify_december_history(rows):
     return successor
 
 
-def december_history_floor():
-    """Authenticate the one named gap before initializing a new history."""
-    repo = "YouthOpps/data-pipeline"
-    path = f".github/workflows/fetch-{SOURCE_ID}.yml"
-    env = os.environ
-    head = env.get("GITHUB_SHA", "")
+# Issue #658 covers this single assessed transport, never an arbitrary
+# pending journal. No robots decision was reached by this producer.
+_REVIEW_OWNER = (
+    51767498349, 1, SOURCE_ID, "db5c15b17f8856a80e379a0191ea0849fa0c6399"
+)
+_REVIEW_ARCHIVE = 17840812911
+_REVIEW_ZIP = (
+    "sha256:f45f553e72443d9a4276f3ebf7ddbb2dba18cce8bd39c8459f1ed33224bfcc69"
+)
+_REVIEW_START = 1798193128.9075148
+_REVIEW_RECEIPT = "09dd1602263a782ecac1a00e239df90c"
+_REVIEW_FLIGHT = "aaad45a400e29b7bd87b445d43eecc6f"
+_REVIEW_ROBOTS = "https://www.google.com/robots.txt"
+_REVIEW_BODY = "7c4296648e493c8d559002f03311bf44c2426ca6d5f056c53c629093e3f404f5"
+_PENDING_RECHECK = None
+_REP_RECEIPT = None
+
+
+def verify_review_owner(artifacts):
+    """Pin the failed job, exact code, sole ZIP and current hosted owner."""
+    run_id, _, _, head = _REVIEW_OWNER
+    current, attempt, revision = hosted_owner()
     if (
-        env.get("GITHUB_ACTIONS") != "true"
-        or env.get("GITHUB_REPOSITORY") != repo
-        or env.get("GITHUB_REF") != "refs/heads/main"
-        or env.get("GITHUB_JOB") != "collect"
-        or env.get("GITHUB_WORKFLOW_REF") != f"{repo}/{path}@refs/heads/main"
-        or env.get("GITHUB_WORKFLOW_SHA") != head
-        or not re.fullmatch(r"[a-f0-9]{40}", head)
-        or env.get("GITHUB_RUN_ATTEMPT") != "1"
-        or env.get("GITHUB_EVENT_NAME") not in ("push", "workflow_dispatch")
-        or not re.fullmatch(r"[1-9][0-9]*", env.get("GITHUB_RUN_ID", ""))
-        or time.time() < 1798156800  # 2026-12-25 00:00 UTC
+        current <= run_id or attempt != 1
+        or _HOSTED_IDENTITY != (current, attempt, SOURCE_ID, revision)
+        or os.environ.get("GITHUB_EVENT_NAME") not in ("push", "workflow_dispatch")
+        or len(artifacts) != 1
     ):
-        raise AdapterError("Unapproved December history start", "access")
-    current = int(env["GITHUB_RUN_ID"])
-    # The full source scan has already established terminal job ordering.
-    # Recheck the approved suffix, including reruns, against a fresh listing.
-    result = workflow_api(
-        f"/actions/workflows/fetch-{SOURCE_ID}.yml/runs?per_page=100&page=1"
+        raise AdapterError("Unexpected Google policy recheck context", "access")
+    item = artifacts[0]
+    owner = item.get("workflow_run", {})
+    if (
+        item.get("name") != "google-pending-review-1"
+        or item.get("id") != _REVIEW_ARCHIVE
+        or item.get("digest") != _REVIEW_ZIP
+        or item.get("expired") is not False
+        or item.get("size_in_bytes") != 2055
+        or owner.get("id") != run_id or owner.get("head_sha") != head
+        or owner.get("head_branch") != "main"
+        or owner.get("repository_id") != 1163601208
+        or owner.get("head_repository_id") != 1163601208
+    ):
+        raise AdapterError("Reviewed Google ZIP owner changed", "access")
+    path = f"/actions/runs/{run_id}/attempts/1"
+    run = workflow_api(path)
+    validate_family_identity(run, _REVIEW_OWNER)
+    jobs = workflow_api(path + "/jobs?per_page=100")
+    if (
+        run.get("status") != "completed" or run.get("conclusion") != "failure"
+        or run.get("event") != "push"
+        or jobs.get("total_count") != 1 or len(jobs["jobs"]) != 1
+    ):
+        raise AdapterError("Reviewed Google run changed", "access")
+    job = jobs["jobs"][0]
+    if (
+        job["id"] != 160036817490 or job["run_id"] != run_id
+        or job["run_attempt"] != 1 or job["head_branch"] != "main"
+        or job["head_sha"] != head or job["name"] != "collect"
+        or job["status"] != "completed" or job["conclusion"] != "failure"
+        or job["completed_at"] != "2026-12-25T10:05:37Z"
+        or hashlib.sha256(verified_source(head)).hexdigest()
+        != "e6f36aaa588094a674719eab49cd6059dae917d27ccc4e361dfc759a57a47b2a"
+    ):
+        raise AdapterError("Reviewed Google producer changed", "access")
+
+
+def reviewed_pending_state(artifacts):
+    """Import the existing physical receipt without completing its policy."""
+    verify_review_owner(artifacts)
+    raw = download_state_member(
+        _REVIEW_ARCHIVE, _REVIEW_ZIP, "google-pending-review.json"
     )
-    runs = result["workflow_runs"]
-    if current <= _DECEMBER_GAP or len(runs) != min(result["total_count"], 100):
-        raise AdapterError("Incomplete December source history", "access")
-    previous, active = [], []
-    for row in runs:
-        run = row["id"]
-        if run < _DECEMBER_FLOOR:
-            continue
-        if (
-            row["repository"]["full_name"] != repo
-            or row["head_repository"]["full_name"] != repo
-            or row["head_branch"] != "main"
-            or row["workflow_id"] != 380770427
-            or row["path"] != path
-        ):
-            raise AdapterError("Untrusted December source owner", "access")
-        if run == current:
-            if (
-                row["status"] != "in_progress" or row["run_attempt"] != 1
-                or row["head_sha"] != head
-                or row["event"] != env["GITHUB_EVENT_NAME"]
-            ):
-                raise AdapterError("Unexpected active producer", "access")
-            active.append(run)
-        else:
-            if row["status"] != "completed":
-                raise AdapterError("Concurrent source workflow", "access")
-            previous.append(
-                (run, row["run_attempt"], row["head_sha"], row["conclusion"])
-            )
-    observed = json.dumps(sorted(previous), separators=(",", ":")).encode()
-    expected = "437ff8c9ccad87b7840319f79c6b6ef7de153510bfb83de4d2fe454c13000c76"
-    if active != [current] or hashlib.sha256(observed).hexdigest() != expected:
-        raise AdapterError("December source history changed", "access")
-    for run, sha, job_id, end in (
-        (_DECEMBER_GAP, "24ae428a4e85a6b258e00e3b4c0510b5bac6ce52",
-         159713597338, "2026-12-24T21:15:18Z"),
-        (_DECEMBER_FLOOR, _DECEMBER_HEAD, 135946724280, "2026-11-19T23:08:17Z"),
-        (current, head, None, None),
+    if hashlib.sha256(raw).hexdigest() != (
+        "b170c96aeb9f72bd7e01e7598bc6597e5234355eeb6c5e3f2b4c29997d1ff00f"
     ):
-        result = workflow_api(f"/actions/runs/{run}/attempts/1/jobs?per_page=100")
-        if result["total_count"] != 1 or len(result["jobs"]) != 1:
-            raise AdapterError("Ambiguous December producer job", "access")
-        job = result["jobs"][0]
-        if (
-            job["run_id"] != run or job["run_attempt"] != 1
-            or job["head_branch"] != "main" or job["head_sha"] != sha
-            or job["completed_at"] != end
-            or job["status"] != ("completed" if end else "in_progress")
-            or (job_id is not None and job["id"] != job_id)
-            or (end is None and job["name"] != "collect")
-        ):
-            raise AdapterError("Unexpected December producer job", "access")
-    missing = workflow_api(f"/actions/runs/{_DECEMBER_GAP}/artifacts?per_page=100")
-    if missing["total_count"] != 0 or missing["artifacts"] != []:
-        raise AdapterError("December gap now has an archive", "access")
-    return _DECEMBER_FLOOR, 1, SOURCE_ID, _DECEMBER_HEAD
+        raise AdapterError("Reviewed Google member changed", "access")
+    envelope = json.loads(raw)
+    state = validate_budget(envelope.pop("pending_journal"))
+    if envelope != {
+        "purpose": "manual-review-only", "repository": "YouthOpps/data-pipeline",
+        "source": SOURCE_ID, "head_sha": _REVIEW_OWNER[3],
+        "run_id": _REVIEW_OWNER[0], "run_attempt": 1,
+    } or hashlib.sha256(canonical_state(state)).hexdigest() != (
+        "578911b4776c25640dd99309f1b6f3cbe0620dcc815c9cf67e14349d52ac2bd1"
+    ):
+        raise AdapterError("Reviewed Google policy receipt changed", "access")
+    floor = approved_hosted_floor()
+    if (
+        state["starts"] != floor["starts"] + [_REVIEW_START]
+        or not state["in_flight"] or state["blocked"]
+        or state["flight_id"] != _REVIEW_FLIGHT
+        or state["completed_flight_id"] == _REVIEW_FLIGHT
+        or state["request_outcome"] != "response_assessed"
+        or state["request_id"] != _REVIEW_RECEIPT
+        or state["completed_request_id"] != _REVIEW_RECEIPT
+        or state["request_inventory"] or state["request_started"] != _REVIEW_START
+        or state["completed"] != 1798193130.265079
+        or any(state[k] < floor[k] for k in _TIMING_LIMITS)
+    ):
+        raise AdapterError("Unassessed Google review owner", "access")
+    return state
 
 
 def restore_family_artifact():
-    global _JOURNAL_BOOTSTRAP_ALLOWED
-    global _RESTORED, _STATE_TRUSTED
+    global _PENDING_RECHECK
     if _RESTORED:
         return
     latest = latest_family_run()
     if latest is None:
         raise AdapterError("Mature Google family history is missing", "access")
-    starting = latest[0] == _DECEMBER_GAP
-    if starting:
-        latest = december_history_floor()
+    if os.environ.get("GITHUB_ACTIONS") == "true" and latest[0] < _REVIEW_OWNER[0]:
+        raise AdapterError("Google history predates reviewed producer", "access")
     run_id, attempt, source, head = latest
     result = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
     artifacts = result.get("artifacts")
@@ -2052,6 +2080,11 @@ def restore_family_artifact():
         or any(not isinstance(a, dict) for a in artifacts)
     ):
         raise AdapterError("Incomplete family artifact inventory", "access")
+    if latest == _REVIEW_OWNER:
+        incoming = reviewed_pending_state(artifacts)
+        install_owned_state(incoming, pending=True)
+        _PENDING_RECHECK = incoming
+        return
     matches = [
         a
         for a in artifacts
@@ -2062,11 +2095,6 @@ def restore_family_artifact():
             "Newest family artifact missing or expired", "access"
         )
     artifact = matches[0]
-    if starting and (
-        artifact.get("id") != _DECEMBER_ARCHIVE
-        or artifact.get("digest") != _DECEMBER_ZIP
-    ):
-        raise AdapterError("December reference archive changed", "access")
     if (
         type(artifact.get("id")) is not int
         or artifact["id"] <= 0
@@ -2083,7 +2111,12 @@ def restore_family_artifact():
     )
     if incoming["in_flight"]:
         raise AdapterError("Newest Google owner is unresolved", "access")
-    incoming = hosted_floor(incoming, latest)
+    install_owned_state(hosted_floor(incoming, latest))
+
+
+def install_owned_state(incoming, *, pending=False):
+    """A pending receipt is admissible only on a fresh isolated runner."""
+    global _JOURNAL_BOOTSTRAP_ALLOWED, _RESTORED, _STATE_TRUSTED
     _JOURNAL_BOOTSTRAP_ALLOWED = (
         _STATE_INITIALIZING
         and not _JOURNAL_SAVE_ATTEMPTED
@@ -2095,6 +2128,8 @@ def restore_family_artifact():
             # A current-time empty runner sentinel must not outrank the
             # authenticated prior source's completed logical or physical owner.
             combined = copy.deepcopy(incoming)
+        elif pending:
+            raise AdapterError("Google recheck requires a fresh journal", "access")
         else:
             combined = merge_budgets(original, incoming, time.time())
         combined["not_before"] = max(combined["not_before"], time.time() + 60)
@@ -2109,7 +2144,7 @@ def mark_pacing_artifact_ready(runner_parent, runner_root):
 
 
 def retain_policy_review_state():
-    """Capture an unresolved journal for human review, never for admission."""
+    """Keep the unresolved journal and assessed REP receipt for review."""
     run_id, attempt = current_run_identity()
     head = os.environ["GITHUB_SHA"]
     if _HOSTED_IDENTITY != (run_id, attempt, SOURCE_ID, head):
@@ -2130,6 +2165,13 @@ def retain_policy_review_state():
             "run_id": run_id,
             "run_attempt": attempt,
             "pending_journal": state,
+            "robots_receipt": (
+                _REP_RECEIPT if _REP_RECEIPT
+                and _REP_RECEIPT["request_id"] == state["completed_request_id"]
+                and state["request_id"] == state["completed_request_id"]
+                and state["request_outcome"] == "response_assessed"
+                else None
+            ),
         }, file)
         file.flush()
         os.fsync(file.fileno())
@@ -2223,7 +2265,7 @@ def prepare_collection():
         preserve_legacy_pacing()
         with locked_budget():
             state = load_budget()
-            if state["in_flight"] or state["blocked"]:
+            if state["blocked"] or state["in_flight"] != (_PENDING_RECHECK is not None):
                 raise AdapterError(
                     "Restored Google state requires review", "access"
                 )
@@ -2876,6 +2918,31 @@ def normalize_octets(value):
     return "".join(out)
 
 
+def robots_agent(value, line_number):
+    """Keep distinct named products separate, including numeric versions."""
+    if value == "*" or len(value) <= 96 and re.fullmatch("[A-Za-z_-]+", value):
+        return value.lower()
+    category = "malformed"
+    if len(value) > 96:
+        category = "oversized"
+    elif not value.isascii():
+        category = "non-ascii"
+    elif "*" in value:
+        category = "wildcard"
+    elif re.fullmatch(
+        r"[A-Za-z0-9][A-Za-z0-9_-]*(?:/[0-9]+(?:\.[0-9]+){0,3})?", value
+    ):
+        product = value.lower().partition("/")[0]
+        stem = re.sub("[^a-z]", "", product)
+        ours = _USER_AGENT.lower().partition("/")[0]
+        if stem and stem not in ours and "youthopps" not in stem:
+            return value.lower()
+        category = "ambiguous-product"
+    raise AdapterError(
+        f"Invalid robots user-agent ({category}) at line {line_number}", "access"
+    )
+
+
 def groups(body):
     if not (isinstance(body, bytes) and len(body) <= 65536):
         raise AdapterError("Robots policy exceeds byte bound or has invalid type", "access")
@@ -2905,11 +2972,7 @@ def groups(body):
                 agents = []
                 rules = []
                 directives = False
-            if not (value == "*" or re.fullmatch("[A-Za-z_-]+", value)):
-                raise AdapterError(
-                    f"Invalid robots user-agent token at line {line_number}", "access"
-                )
-            agents.append(value.lower())
+            agents.append(robots_agent(value, line_number))
             if not len(agents) <= 32:
                 raise AdapterError(
                     f"Robots group exceeds user-agent bound at line {line_number}", "access"
@@ -2991,6 +3054,7 @@ def rep_allowed(body, url, agent=None):
 
 def check_robots(url):
     """Preserve Google's query/wildcard matcher with actual REP provenance."""
+    global _REP_RECEIPT
     parsed = urllib.parse.urlsplit(public_url(url))
     origin = parsed.scheme + "://" + parsed.netloc
     if parsed.path == "/robots.txt":
@@ -3002,6 +3066,16 @@ def check_robots(url):
             byte_limit=65536,
             robots=True,
         )
+        _REP_RECEIPT = {
+            "url": _LAST_RESPONSE_URL, "target": url, "status": status,
+            "request_id": _LAST_RESPONSE_RECEIPT,
+            "body_sha256": hashlib.sha256(body).hexdigest(),
+        }
+        if _PENDING_RECHECK is not None and (
+            status != 200 or _LAST_RESPONSE_URL != _REVIEW_ROBOTS
+            or _REP_RECEIPT["body_sha256"] != _REVIEW_BODY
+        ):
+            raise AdapterError("Reviewed Google REP response differs", "access")
         if 400 <= status < 500 and status != 429:
             _ROBOTS[origin] = None
             body_digest = None
@@ -3365,6 +3439,9 @@ def read_guarded_input(url, info):
 
 def read_pages():
     """Exhaust all twenty-three guarded inputs plus three fresh robots origins."""
+    if _PENDING_RECHECK is not None:
+        with policy_operation(recheck=True):
+            check_robots(WEBSITE_URL)
     return {url: read_input(url) for url in INPUTS}
 
 
@@ -4666,6 +4743,8 @@ def journal_before_wire():
             if os.environ.get("GITHUB_ACTIONS") == "true":
                 owner = _HOSTED_IDENTITY
                 current_job_context()
+                if _PENDING_RECHECK is not None and latest_family_run() != _REVIEW_OWNER:
+                    raise AdapterError("Google recheck predecessor changed", "access")
                 if owner is None or _HOSTED_IDENTITY != owner:
                     raise AdapterError("Original Google producer changed during startup quiet", "access")
                 workflow_mode_guard()
@@ -5654,22 +5733,59 @@ def begin_transaction():
     if refusal:
         raise AdapterError(refusal, "access")
 
+def begin_reviewed_policy():
+    """Resume one old logical owner without reviving the closed request."""
+    global _ACTIVE_FLIGHT_ID
+    check_deadline()
+    if (
+        not _PENDING_RECHECK or not _STATE_TRUSTED or _PUBLISHER_GATE_FAILED
+        or _JOURNAL_FATAL or _REQUEST_STARTS or _TRANSACTION_DEPTH
+        or _ACTIVE_FLIGHT_ID or _ACTIVE_REQUEST_ID or _REQUEST_FRAMES
+        or _ROBOTS or _REP_TARGETS or _REP_PROVENANCE
+    ):
+        raise AdapterError("Untrusted Google policy recheck", "access")
+    with locked_budget():
+        state = load_budget()
+        prior = _PENDING_RECHECK
+        if (
+            any(state[k] < prior[k] for k in _TIMING_LIMITS)
+            or not set(prior["starts"]).issubset(state["starts"])
+            or any(state[k] != prior[k] for k in prior
+                   if k not in _TIMING_LIMITS and k != "starts")
+            or state["blocked"] or state["rate_limit_until"] > time.time()
+            or state["rate_limit_strikes"] >= 100
+        ):
+            raise AdapterError("Reviewed Google receipt changed", "access")
+    _ACTIVE_FLIGHT_ID = _REVIEW_FLIGHT
+
+
 @contextlib.contextmanager
-def policy_operation():
-    global _TRANSACTION_DEPTH, _ACTIVE_FLIGHT_ID
+def policy_operation(*, recheck=False):
+    global _TRANSACTION_DEPTH, _ACTIVE_FLIGHT_ID, _PENDING_RECHECK
     outer = _TRANSACTION_DEPTH == 0
-    if outer:
+    if recheck:
+        begin_reviewed_policy()
+    elif outer:
         begin_transaction()
     _TRANSACTION_DEPTH += 1
     assessed = False
     try:
         yield
+        if recheck and (
+            _REQUEST_STARTS != 1 or _LAST_RESPONSE_RECEIPT == _REVIEW_RECEIPT
+            or not _LAST_RESPONSE_RECEIPT
+            or _REP_TARGETS.get(WEBSITE_URL) != {
+                "status": 200, "body_sha256": _REVIEW_BODY,
+                "request_id": _LAST_RESPONSE_RECEIPT, "url": _REVIEW_ROBOTS,
+            }
+        ):
+            raise AdapterError("Missing complete Google policy assessment", "access")
         assessed = True
     except PublisherStop:
-        assessed = not _PUBLISHER_GATE_FAILED and not _JOURNAL_FATAL
+        assessed = not recheck and not _PUBLISHER_GATE_FAILED and not _JOURNAL_FATAL
         raise
     except DataReviewDeferred as error:
-        assessed = data_review_transport_assessed(error, outer)
+        assessed = not recheck and data_review_transport_assessed(error, outer)
         raise
     finally:
         _TRANSACTION_DEPTH -= 1
@@ -5689,6 +5805,14 @@ def policy_operation():
                             or state["request_started"]
                             < state["flight_started"]
                             or state["completed"] < state["request_started"]
+                            or recheck and (
+                                state["flight_id"] != _REVIEW_FLIGHT
+                                or state["request_id"] != _LAST_RESPONSE_RECEIPT
+                                or state["request_started"] <= _REVIEW_START
+                                or state["request_started"] not in state["starts"]
+                                or _REVIEW_START not in state["starts"]
+                                or state["request_inventory"] or state["blocked"]
+                            )
                             or _ACTIVE_REQUEST_ID is not None
                             or _REQUEST_FRAMES
                         ):
@@ -5709,6 +5833,8 @@ def policy_operation():
                         )
                         save_budget(state)
                     _ACTIVE_FLIGHT_ID = None
+                    if recheck:
+                        _PENDING_RECHECK = None
                 except BaseException:
                     fail_policy()
                     raise
@@ -6010,9 +6136,8 @@ def verify_first_hosted_native_owner():
         raise AdapterError("Accepted Google407 native archive owner differs", "access")
 
 
-def hosted_floor(incoming, latest):
-    if os.environ.get("GITHUB_ACTIONS") != "true":
-        return incoming
+def approved_hosted_floor():
+    """Verify the original immutable native MAX before applying any handoff."""
     if (type(_GOOGLE407_HOSTED_STATE) is not dict or not isinstance(_GOOGLE407_HOSTED_EVIDENCE, str)
             or not re.fullmatch(r"https://github\.com/YouthOpps/data-pipeline/issues/407#issuecomment-[1-9][0-9]*",
                                _GOOGLE407_HOSTED_EVIDENCE)):
@@ -6024,6 +6149,18 @@ def hosted_floor(incoming, latest):
             or approved["request_id"] != approved["completed_request_id"]
             or approved["flight_id"] != approved["completed_flight_id"]):
         raise AdapterError("The exact successful Google407 native MAX differs", "access")
+    return approved
+
+
+def hosted_floor(incoming, latest):
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        return incoming
+    approved = approved_hosted_floor()
+    if latest[0] > _REVIEW_OWNER[0] and (
+        _REVIEW_START not in incoming["starts"]
+        or not any(t > _REVIEW_START for t in incoming["starts"])
+    ):
+        raise AdapterError("Google review reservations missing", "access")
     if latest == _LEGACY_OWNER:
         verify_first_hosted_native_owner()
         if merge_budgets(approved, incoming, approved["observed_at"]) != approved:
