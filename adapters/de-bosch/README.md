@@ -61,6 +61,12 @@ navigation, legal text or presentation do not by themselves reject a run.
    and mentoring evidence beneath its exact programme heading. Its observed
    feature-group H2 is part of that record, not another programme. Subsequent
    trainee perspectives, alumni stories and FAQs are outside that group.
+   A canonical programme detail H1 can also own an explicit introductory
+   H2 and supporting application or eligibility sections across separate HTML
+   sections, as observed on the India JMP page. Video, testimonial, alumni,
+   related-programme and generic apply-now headings stop that context. A
+   related-programme group is not an independent programme; its named cards
+   and actual advertised links remain subject to normal evidence checks.
    Whole-name aliases retain
    legacy identities, while a distinct named internship or trainee track is
    not folded into the generic programme. US internships and co-ops remain
