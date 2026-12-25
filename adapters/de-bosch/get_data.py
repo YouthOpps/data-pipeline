@@ -270,6 +270,38 @@ def _has_evidence(facts):
         facts, re.I))
 
 
+def _global_jmp_features(page, index):
+    """Read the explicitly scoped feature group on the global JMP detail page."""
+    features = {
+        "international assignment", "cross-divisional rotation",
+        "cross-functional rotation", "personal mentor",
+    }
+    within_group = False
+    evidence = False
+    lines = []
+    for position in range(index + 1, len(page.blocks)):
+        rank, line = page.blocks[position]
+        if rank == 1:
+            break
+        if rank == 2:
+            if within_group or _title(line) != "trainee program":
+                # Only the observed first feature group is in scope. Trainee
+                # perspectives, alumni stories and FAQs do not establish facts
+                # about the general programme or its entry requirements.
+                break
+            within_group = True
+            continue
+        if not within_group or rank != 3 or _title(line) not in features:
+            continue
+        facts = _context(page, position, "global", dedicated=True)
+        if not facts:
+            raise ValueError(f"Unreadable global JMP feature: {_title(line)}")
+        evidence |= _has_evidence(facts)
+        lines.extend((line, facts))
+    # A feature label alone cannot establish substantive programme evidence.
+    return " ".join(lines) if evidence else ""
+
+
 def _sections(page, market):
     """Collect exact legacy aliases and distinct named tracks with their own evidence."""
     sections = {}
@@ -298,6 +330,8 @@ def _sections(page, market):
             detail = any(slug and path.endswith("/" + slug)
                          for key, (slug, _) in PROGRAMMES[market].items() if key in aliases)
             facts = _context(page, index, market, dedicated=detail)
+            if detail and level == 1 and "global-jmp" in aliases:
+                facts = " ".join((facts, _global_jmp_features(page, index)))
         aliases = _legacy_keys(title, market)
         if aliases:
             identities = [(key, None) for key in aliases]
