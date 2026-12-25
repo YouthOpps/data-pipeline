@@ -56,7 +56,10 @@ navigation, legal text or presentation do not by themselves reject a run.
    Unreadable advertised sections stop publication. If a reviewed detail
    route lacks programme evidence, Actions logs the bounded public heading
    hierarchy, exact-name matches and scoped evidence flags for diagnosis,
-   not the response body. On the global JMP detail page, the reviewed
+   not the response body. An unreadable advertised South African learnership
+   logs the exact heading or inline label and nearby section boundaries,
+   text lengths and evidence indicators, not adjacent prose. On the global
+   JMP detail page, the reviewed
    trainee-program feature group supplies international assignments, rotations
    and mentoring evidence beneath its exact programme heading. Its observed
    feature-group H2 is part of that record, not another programme. Subsequent
