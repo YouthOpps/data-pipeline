@@ -666,9 +666,32 @@ Existing startup spacing and publisher policy checks still apply. Later
 attempts use their own production history. A new missing archive cannot
 repeat this transition. Collection, expiry and atomic publication are unchanged.
 
-The hosted scanner checks all 99 frozen workflow records by run ID, attempt,
+The hosted scanner checks all 100 frozen workflow records by run ID, attempt,
 revision and conclusion. It reads the boundary jobs and every later attempt
 individually. The full digest is mandatory at cutover. Once a later producer
 exists, its ordinary owned archive is required. Old records may then expire
 without retaining their jobs or ZIPs. A new attempt on an old run still blocks.
 The original 30 administrative job pins and timing bounds remain active.
+
+### Inventory review on 25 December
+
+[Issue #659](https://github.com/YouthOpps/data-pipeline/issues/659) extends
+the boundary once for [failed run 51767498211](https://github.com/YouthOpps/data-pipeline/actions/runs/51767498211/job/160036817797).
+The producer checks the exact failed job, code, missing archive and both
+December boundaries before restoring the original archive. Later runs must
+restore their own authenticated predecessors.
+
+The news inventory changed. The failure log records a completed physical
+request and the outstanding policy owner `cfb496c10fa381096e3cdd9d899279fe`.
+The original [2 December ZIP](https://github.com/YouthOpps/data-pipeline/actions/runs/46822260377)
+and the log contain 171 observations each with 167 in common. Startup verifies
+the logged state digest and keeps all 175 distinct starts, the final physical
+receipt and the strongest known limits. The unacknowledged policy owner stays
+in historical evidence. The latest authenticated policy lifecycle is unchanged.
+
+A news mismatch still fails the refresh. It can retain a journal only after
+the full policy and request checks succeed, the physical receipt belongs to
+the current flight and both original locks remain healthy.
+
+No content change is accepted automatically. Previous published data remains
+available when the source needs editorial review.

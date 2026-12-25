@@ -852,6 +852,20 @@ def restore_family_artifact():
         artifact["digest"],
         context,
     )
+    if context["hosted"] and latest["id"] == _DECEMBER_FLOOR:
+        # #659 has no physical log. Preserve the unknown interval explicitly
+        # and use the exact failed job's end as a conservative waiting bound.
+        incoming.update(
+            legacy_policy_history_unknown=True,
+            legacy_rate_history_unknown=True,
+            legacy_completion_history_unknown=True,
+        )
+        incoming["not_before"] = max(
+            incoming["not_before"], incoming["rate_limit_until"],
+            max(context["completion_bounds"]) + max(
+                60, incoming["interval"], incoming["page_interval"]
+            ),
+        )
     legacy = incoming["schema"] == 1
     marker = None
     if legacy:
@@ -3789,10 +3803,36 @@ def _transport_bytes(
     raise AdapterError("Unresolved redirect", "access")
 
 
+def inventory_response_assessed(url, before):
+    """Keep editorial rejection separate only after the actual inventory read."""
+    if (
+        _PROTOCOL_DEPTH != 1 or _PROTOCOL_INVENTORY_DEPTH != 1
+        or _GUARD_FATAL or _PUBLISHER_GATE_FAILED or not _STATE_TRUSTED
+        or not _PROTOCOL_PHYSICAL_INVENTORY or _REQUEST_STARTS <= before
+        or _PUBLISHER_COMPLETED_MONOTONIC is None
+    ):
+        return False
+    origin, target = protocol_target(url)
+    with locked_budget():
+        state = load_budget()
+        protocol_current_owner(state)
+        receipt = state["last_policy_receipt"]
+        return (
+            not state["blocked"] and state["policy_pending"] is None
+            and receipt is not None and receipt == _PROTOCOL_EXPECTED_RECEIPT
+            and receipt["owner"] == _PROTOCOL_OWNER and receipt["allowed"]
+            and receipt["origin"] == origin and receipt["target_sha256"] == target
+            and bool(state["starts"])
+            and state["starts"][-1] <= state["completed_at"]
+            and state["completed_at"] == state["inventory_completed_at"]
+        )
+
+
 def _read_input_base(key):
     import urllib.robotparser
 
     info = INPUTS[key]
+    before = _REQUEST_STARTS
     status, headers, body = fetch_public(info["url"])
     content_type = (
         headers.get("Content-Type", "").split(";", 1)[0].lower().strip()
@@ -3806,9 +3846,11 @@ def _read_input_base(key):
             raise AdapterError("Unexpected programme response format", "parse")
         digest = html_fingerprint(body)
     if digest != info["sha256"]:
-        raise AdapterError(
-            "Reviewed Bosch material or frontier changed: " + key, "parse"
-        )
+        message = "Reviewed Bosch material or frontier changed: " + key
+        if (key in _PROTOCOL_INVENTORY_KEYS and info["format"] == "html"
+                and status == 200 and inventory_response_assessed(info["url"], before)):
+            raise AssessedStop(message, "parse")
+        raise AdapterError(message, "parse")
     if info["format"] == "robots":
         parsed = urllib.parse.urlsplit(info["url"])
         origin = parsed.scheme + "://" + parsed.netloc
@@ -4702,10 +4744,11 @@ def protocol_jobs(identity, attempt, head, current=False):
     }
 
 
-# Operator-approved first production transition on 2026-12-25 (#655).
-# The missing responses remain unknown. The archive is a restrictive floor
-# with its original owner, never an export of a later failed attempt.
-_DECEMBER_GAP = 51635538909
+# The #655 producer reached the publisher but failed its inventory review.
+# Only this exact unexported interval may use the reviewed #659 transition.
+_DECEMBER_GAP = 51767498202
+_DECEMBER_REVISION = "db5c15b17f8856a80e379a0191ea0849fa0c6399"
+_DECEMBER_PRODUCER = "24bd6047549ddd46f63ac75da8318303b8af08bb5c3e0c238495bdbf78b9c44a"
 _DECEMBER_FLOOR = 39449673588
 _DECEMBER_HEAD = "46fe9e001ccd2f684b6d4941dbb69bcbc63f598b"
 _DECEMBER_ARCHIVE = 12278408106
@@ -4731,7 +4774,7 @@ def verify_december_history(rows):
             (row["id"], row["run_attempt"], row["head_sha"], row["conclusion"])
         )
     payload = json.dumps(sorted(frozen), separators=(",", ":")).encode()
-    expected = "e39dcc01813a04f1ab433d2c2387ba497c2ab3046c716c5c6835be94081e1e96"
+    expected = "ad44e16110ecbbed57ba60c8345af9cfa31f8cf715e97f63a58bb399808b9524"
     successor = any(
         row["id"] > _DECEMBER_GAP and row["status"] == "completed"
         for row in rows
@@ -4740,6 +4783,7 @@ def verify_december_history(rows):
         # A newer producer must pass ordinary job and archive verification.
         # Allow old wrappers to age out only then. Never allow old reruns.
         original = {
+            _DECEMBER_GAP,
             51635538909, 51398129411, 51128352061, 50887607573, 50647052294,
             50510313177, 50506455711, 50340135637, 50109552235, 49893668902,
             49722375729, 49496474341, 49197871370, 49057187240, 48928123717,
@@ -4823,11 +4867,12 @@ def december_history_floor():
                 (run, row["run_attempt"], row["head_sha"], row["conclusion"])
             )
     observed = json.dumps(sorted(previous), separators=(",", ":")).encode()
-    expected = "e2b293c1be744f80888caa625c55953d4a3731740bf117666ff912744c8dc2a1"
+    expected = "4fbc2f5138bd9baa9b0220744f89cd22f1ac20ef967d8444aa31b604424f67ab"
     if active != [current] or hashlib.sha256(observed).hexdigest() != expected:
         raise AdapterError("December source history changed", "access")
     for run, sha, job_id, end in (
-        (_DECEMBER_GAP, "24ae428a4e85a6b258e00e3b4c0510b5bac6ce52",
+        (_DECEMBER_GAP, _DECEMBER_REVISION, 160036817542, "2026-12-25T10:10:48Z"),
+        (51635538909, "24ae428a4e85a6b258e00e3b4c0510b5bac6ce52",
          159605186670, "2026-12-24T17:36:07Z"),
         (_DECEMBER_FLOOR, _DECEMBER_HEAD, 118720826460, "2026-10-20T15:48:17Z"),
         (current, head, None, None),
@@ -4845,9 +4890,17 @@ def december_history_floor():
             or (end is None and job["name"] != "collect")
         ):
             raise AdapterError("Unexpected December producer job", "access")
-    missing = workflow_api(f"/actions/runs/{_DECEMBER_GAP}/artifacts?per_page=100")
-    if missing["total_count"] != 0 or missing["artifacts"] != []:
-        raise AdapterError("December gap now has an archive", "access")
+        if run == _DECEMBER_GAP and (
+            job["name"] != "collect" or job["conclusion"] != "failure"
+            or [s["name"] for s in job["steps"] if s["conclusion"] == "failure"]
+            != ["Collect and publish reviewed source"]
+            or protocol_source_hash(sha) != _DECEMBER_PRODUCER
+        ):
+            raise AdapterError("Unverified December inventory failure", "access")
+    for run in (_DECEMBER_GAP, 51635538909):
+        missing = workflow_api(f"/actions/runs/{run}/artifacts?per_page=100")
+        if missing["total_count"] != 0 or missing["artifacts"] != []:
+            raise AdapterError("December gap now has an archive", "access")
     return _DECEMBER_FLOOR, 1, SOURCE_ID, _DECEMBER_HEAD
 
 
