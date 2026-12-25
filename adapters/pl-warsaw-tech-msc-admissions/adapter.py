@@ -1954,9 +1954,75 @@ def main():
         export_state()
 
 
+def failure_diagnostic(error, trace):
+    """Report only fixed labels from this adapter, never exception text."""
+    phases = {
+        "publish": "publication",
+        "collect": "collection",
+        "hosted_authority": "startup",
+        "_request": "publisher",
+        "hosted_authority.<locals>.verify": "before-first-request",
+        "export_state": "state-export",
+    }
+    guards = {
+        "workflow_binding": "workflow-binding",
+        "workflow_history": "workflow-history",
+        "hosted_authority.<locals>.verify": "ownership",
+        "hosted_floor": "retained-limits",
+        "owned_state": "owned-artifact",
+        "initialize_hosted": "journal-initialization",
+        "Journal.verify_capture": "collection-claim",
+        "Journal.verify": "journal-identity",
+        "Journal.read": "journal-read",
+        "Journal.save": "journal-write",
+        "wait_for_request": "pacing",
+        "robot_policy": "robots-policy",
+        "challenge": "challenge-assessment",
+        "extract_facts": "calendar",
+        "validate_records": "validation",
+        "read_snapshot": "snapshot-read",
+        "bound_snapshot": "snapshot-identity",
+        "publish_checked": "snapshot-write",
+    }
+    phase, guard = "startup", "unclassified"
+    while trace is not None:
+        if trace.tb_frame.f_globals is globals():
+            operation = trace.tb_frame.f_code.co_qualname
+            phase = phases.get(operation, phase)
+            guard = guards.get(operation, guard)
+        trace = trace.tb_next
+    reasons = {
+        "GitHub connection failed": "github-connection",
+        "GitHub API returned HTTP 401": "github-unauthorized",
+        "GitHub API returned HTTP 403": "github-forbidden",
+        "GitHub API returned HTTP 429": "github-throttled",
+        "GitHub API returned HTTP 500": "github-internal-error",
+        "GitHub API returned HTTP 502": "github-bad-gateway",
+        "GitHub API returned HTTP 503": "github-unavailable",
+        "GitHub API returned HTTP 504": "github-timeout",
+        "Source workflow changed during restore": "inventory-changed",
+        "Workflow ownership changed before first physical request": "owner-changed",
+        "The complete list does not contain the current source attempt": "current-attempt-missing",
+        "Current attempt/head differs": "current-attempt-mismatch",
+        "Ambiguous source ownership chronology": "ambiguous-job-order",
+        "A parallel source attempt is not terminal": "parallel-attempt",
+        "Invalid prior job chronology": "job-chronology",
+        "Invalid prior source job provenance": "job-identity",
+        "Untrusted exact source workflow attempt": "attempt-identity",
+    }
+    reason = "unknown"
+    if type(error) is Stop and len(error.args) == 1 and type(error.args[0]) is str:
+        reason = reasons.get(error.args[0], "guard-refused")
+    elif type(error) is RateLimited:
+        reason = "publisher-throttled"
+    elif type(error) is Deadline or type(error) is TimeoutError:
+        reason = "timeout"
+    return f"Source failure phase={phase} guard={guard} reason={reason}"
+
+
 if __name__ == "__main__":
     try:
         main()
     except Exception as problem:
-        print(type(problem).__name__ + ": source collection or publication failed", file=sys.stderr)
+        print(failure_diagnostic(problem, sys.exc_info()[2]), file=sys.stderr)
         sys.exit(1)
