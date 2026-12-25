@@ -707,6 +707,29 @@ def header_rate_limit_failure_guard(function):
     return invoke
 
 
+def report_refused_redirect(status, old, new):
+    """Describe a refused publisher hop without disclosing its Location."""
+    same_origin = (
+        old.scheme == new.scheme == "https"
+        and new.hostname == old.hostname
+        and new.netloc.lower() in {old.netloc, old.netloc + ":443"}
+    )
+    labels = {
+        "/": "home",
+        "/content-disclaimer": "disclaimer",
+        "/content-disclaimer/": "disclaimer-slash",
+        "/about-us/content-disclaimer": "about-disclaimer",
+        "/about-us/content-disclaimer/": "about-disclaimer-slash",
+    }
+    summary = {
+        "status": status,
+        "same_https_origin": same_origin,
+        "route": labels.get(new.path, "other") if same_origin else "other",
+    }
+    with contextlib.suppress(AttributeError, OSError, ValueError):
+        sys.stderr.write("Croatia rejected redirect " + json.dumps(summary) + "\n")
+
+
 @header_rate_limit_failure_guard
 def request_bytes(
     url,
@@ -844,7 +867,11 @@ def request_bytes(
                 destination
             )
             if publisher:
-                public_url(destination)
+                try:
+                    public_url(destination)
+                except AdapterError:
+                    report_refused_redirect(status, old, new)
+                    raise
                 if (
                     old.scheme == "https"
                     and new.scheme != "https"

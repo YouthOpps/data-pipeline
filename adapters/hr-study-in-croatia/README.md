@@ -4,6 +4,14 @@ Collects the official Agency for Mobility and EU Programmes portal's bounded pub
 
 ## Reviewed inventory
 
+The [disclaimer incident](https://github.com/YouthOpps/data-pipeline/issues/651)
+exposed a gap in redirect diagnostics. If the route guard rejects a publisher
+redirect, stderr reports its status, whether it targets the same HTTPS portal
+authority and a fixed label for known portal paths. Credential-bearing or
+foreign destinations receive the generic label. The log omits URL values,
+queries, fragments and response text. The adapter still stops before following
+the rejected hop and preserves the previous successful records.
+
 [Run 50511332375](https://github.com/YouthOpps/data-pipeline/actions/runs/50511332375)
 verified all three policies and the homepage entry points. Accept the agency
 and ministry homepages and the same two social profiles under equivalent
