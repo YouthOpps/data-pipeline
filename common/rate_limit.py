@@ -36,6 +36,8 @@ class RateLimit:
         self.starts = deque(maxlen=5)
         self.last = self.last_page = -math.inf
         self.robots_delay = 0.0
+        self.inventory_pause = None
+        self.explicit_delay = False
         self.quota_interval = None
         self.quota_until = 0
         self.collect_until = time.monotonic() + 160 * 60
@@ -47,12 +49,13 @@ class RateLimit:
         now = time.monotonic()
         if time.time() >= self.quota_until:
             self.quota_interval = None
-        gap = max(self.robots_delay, self.quota_interval or 12.2)
+        default = not self.explicit_delay and not self.quota_interval
+        gap = max(self.robots_delay, self.quota_interval or (12.2 if default else 0))
         delay = max(self.retry_at - time.time(), self.last + gap - now)
-        if not self.quota_interval and len(self.starts) == 5:
+        if default and len(self.starts) == 5:
             delay = max(delay, self.starts[0] + 60 - now)
-        if inventory:
-            delay = max(delay, self.last_page + (self.quota_interval or 30) - now)
+        if inventory and default:
+            delay = max(delay, self.last_page + 30 - now)
         if now + delay + 90 > self.collect_until:
             resume = time.time() + delay
             self.retry_at = max(self.retry_at, resume)
@@ -61,11 +64,16 @@ class RateLimit:
         if delay > 0:
             time.sleep(delay)
         self.starts.append(time.monotonic())
+        self.explicit_delay = False
 
-    def complete(self, inventory):
+    def complete(self, inventory, transport_error=False):
         self.last = time.monotonic()
         if inventory:
             self.last_page = self.last
+            has_timing = self.explicit_delay or self.quota_until > time.time()
+            if self.inventory_pause is not None and (transport_error or not has_timing):
+                pause = self.inventory_pause(self.last - self.starts[-1])
+                self.retry_at = max(self.retry_at, time.time() + pause)
 
     def observe(self, status, headers):
         """Use explicit windows when provided. A bare quota has no time unit."""
@@ -77,6 +85,7 @@ class RateLimit:
             self.strikes += 1
         if retry is not None:
             self.retry_at = max(self.retry_at, now + retry)
+            self.explicit_delay = True
 
         windows = []
         policy = headers.get("RateLimit-Policy") or headers.get("RateLimit-Limit", "")
@@ -95,6 +104,7 @@ class RateLimit:
                 continue
             if not remaining:
                 self.retry_at = max(self.retry_at, now + seconds)
+                self.explicit_delay = True
             else:
                 limit = _integer(headers.get(prefix + "Limit"))
                 gap = seconds / remaining

@@ -117,11 +117,18 @@ def _categories(client):
         page += 1
 
 
+def _browse_pause(elapsed):
+    pause = min(180, max(60, 3 * elapsed))
+    print(f"Browse request took {elapsed:.1f}s; waiting at least {pause:.1f}s", flush=True)
+    return pause
+
+
 def get_data(client):
     """Traverse all announced pages, independent of any previous IDs or deadlines."""
     cards = {}
     page = last = 1
     page_size = None
+    client.limiter.inventory_pause = _browse_pause
     while page <= last:
         url = BROWSE if page == 1 else BROWSE + f"?sf_paged={page}"
         print(f"Browse page {page}", flush=True)
@@ -150,6 +157,7 @@ def get_data(client):
             raise ValueError(f"Overlapping Browse results on page {page}")
         cards.update(listing.cards)
         page += 1
+    client.limiter.inventory_pause = None
     print(f"Scanned {last} Browse pages and found {len(cards)} announcements")
 
     names = _categories(client)

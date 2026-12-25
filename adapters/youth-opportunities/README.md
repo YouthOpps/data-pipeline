@@ -32,9 +32,15 @@ root on PYTHONPATH. No paid services, publisher login or browser are needed.
    endpoint alone has not been shown to expose the entire Browse inventory.
    The [request timer](../../common/rate_limit.py) observes publisher quota
    windows, Retry-After and robots delays. Defaults are 12.2 seconds after
-   completion, at most five requests per minute and 30 seconds between inventory
-   pages. A timeout is retried once. Full traversal includes older calls and
-   reopened opportunities.
+   completion, at most five requests per minute and 30 seconds between API
+   inventory requests. After [Browse slowed down and timed out on page 7](https://github.com/YouthOpps/data-pipeline/actions/runs/51781866903),
+   this source now waits three times the duration of each Browse attempt
+   when no publisher timing is available, with a minimum of 60 seconds and
+   a maximum of 180 seconds. Active quota windows and valid Retry-After values
+   take precedence on successful responses. A 90-second Browse timeout permits
+   one retry after at least 180 seconds, or later if required by the publisher.
+   HTTP denials and 429 stop collection.
+   Full traversal includes older calls and reopened opportunities.
 4. [Publication](publish.py) keeps `youth-opportunities-<post-id>` and the
    original first-seen timestamps. Only active deadline flags enable a Unix
    closing time. A time-zoned Browse closing instant can supply a missing or
