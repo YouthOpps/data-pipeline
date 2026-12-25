@@ -1,0 +1,130 @@
+name: Adapter QA
+
+on:
+  workflow_dispatch:
+    inputs:
+      source:
+        description: Adapter folder name
+        type: string
+        required: true
+      sha:
+        description: Reviewed data-pipeline commit (40 hex characters)
+        type: string
+        required: true
+  pull_request:
+    paths:
+      - .github/workflows/qa.yml
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    if: github.repository == 'YouthOpps/data-pipeline'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      group: ${{ steps.route.outputs.group }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the source, revision and publisher queue
+        id: route
+        env:
+          SOURCE: ${{ inputs.source }}
+          REVISION: ${{ inputs.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          resolve_group() {
+            local source=$1 revision=$2 path file entry group
+            [[ "$source" =~ ^[a-z0-9]+(-[a-z0-9]+)*$ ]] || return 1
+            for file in adapter.py test_adapter.py; do
+              path="adapters/$source/$file"
+              entry=$(git ls-tree "$revision" -- "$path")
+              [[ "$entry" == "100644 blob "* || "$entry" == "100755 blob "* ]] || return 1
+            done
+
+            # Use the deployed queue even when a candidate changes its workflow.
+            path=".github/workflows/fetch-$source.yml"
+            if git cat-file -e "$GITHUB_SHA:$path" 2>/dev/null; then
+              revision=$GITHUB_SHA
+            fi
+            group=$(git show "$revision:$path" | sed -n 's/^  group: //p')
+            [[ "$group" =~ ^[a-z0-9-]+$ ]] || return 1
+            printf '%s\n' "$group"
+          }
+
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            # Changes to this workflow check routing only. Never run PR code here.
+            for path in adapters/*/; do
+              resolve_group "$(basename "$path")" "$GITHUB_SHA" >/dev/null
+            done
+            echo "Checked all adapter routes without publisher access."
+            exit 0
+          fi
+
+          [[ "$GITHUB_REF" == refs/heads/main && "$REVISION" =~ ^[0-9a-f]{40}$ ]]
+          [[ $(git cat-file -t "$REVISION") == commit ]]
+          branch=$(git for-each-ref --contains="$REVISION" --count=1 refs/remotes/origin/)
+          [[ -n "$branch" ]]
+          group=$(resolve_group "$SOURCE" "$REVISION")
+          echo "group=$group" >> "$GITHUB_OUTPUT"
+          echo "Testing $SOURCE at $REVISION in $group"
+
+  test:
+    if: github.event_name == 'workflow_dispatch'
+    needs: resolve
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    permissions:
+      contents: read
+      actions: read
+    concurrency:
+      group: ${{ needs.resolve.outputs.group }}
+      cancel-in-progress: false
+      queue: max
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run the original nonpublishing test
+        env:
+          SOURCE: ${{ inputs.source }}
+          REVISION: ${{ inputs.sha }}
+          GITHUB_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$(git rev-parse HEAD)" == "$REVISION" ]]
+          python -I -B - <<'PYTHON'
+          import json
+          import os
+          import re
+          import subprocess
+          import sys
+
+          path = f"adapters/{os.environ['SOURCE']}/test_adapter.py"
+          test = subprocess.run([sys.executable, "-B", path], capture_output=True)
+          if test.returncode:
+              # Report the failure location without logging records or response bodies.
+              frames = re.findall(rb'File "[^"]*/(adapter|test_adapter)\.py", line (\d+)', test.stderr)
+              for module, line in frames[-5:]:
+                  print(f"{module.decode()}.py line {line.decode()}")
+              sys.exit(f"Nonpublishing test failed with exit code {test.returncode}")
+          try:
+              result = json.loads(test.stdout)
+          except (ValueError, UnicodeError):
+              sys.exit("Expected one JSON document from the test")
+          records = result.get("records") if isinstance(result, dict) else result
+          if not isinstance(records, list) or not records:
+              sys.exit("Expected a nonempty collection")
+          print(f"Validated {len(records)} records")
+          PYTHON
