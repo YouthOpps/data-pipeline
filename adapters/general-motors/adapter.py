@@ -2471,6 +2471,27 @@ def gm_timestamp(value):
     return value
 
 
+def report_identity_mismatch(job, identifier, title, url):
+    """Emit only fixed field labels after refusing a structured posting."""
+    value = job.get('title')
+    if not isinstance(value, str):
+        title_status = 'invalid-type'
+    elif value == title:
+        title_status = 'match'
+    elif normalized((value,)) == title:
+        title_status = 'whitespace'
+    else:
+        title_status = 'different'
+    flags = {
+        'identifier_mismatch': job.get('identifier') != identifier,
+        'title': title_status,
+        'url_mismatch': job.get('url') != url,
+        'mainEntityOfPage_mismatch': job.get('mainEntityOfPage') != url,
+    }
+    with contextlib.suppress(AttributeError, OSError, ValueError):
+        sys.stderr.write('GM posting identity ' + json.dumps(flags) + '\n')
+
+
 def detail_identity(body, url, identifier):
     """Return verified facts only. Missing eligibility and deadlines stay unknown."""
     ref = urlsplit(url)
@@ -2504,6 +2525,7 @@ def detail_identity(body, url, identifier):
     job = schemas[0]
     if (job.get('identifier') != identifier or job.get('title') != title or
             job.get('url') != url or job.get('mainEntityOfPage') != url):
+        report_identity_mismatch(job, identifier, title, url)
         raise DetailError('Structured posting identity mismatch')
     meta = [normalized(item) for item in page.meta]
     if meta.count('Job Requisition ' + identifier) != 1:
