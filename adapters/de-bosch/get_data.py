@@ -322,6 +322,43 @@ def _sections(page, market):
     return {key: (name, facts) for key, (_, name, facts) in sections.items()}, advertised
 
 
+def _log_missing_programme(page, market, key):
+    """Distinguish a missing name from an unreadable named section in Actions."""
+    alias = PROGRAMMES[market][key][1]
+    headings = [(index, rank, line) for index, (rank, line) in enumerate(page.blocks)
+                if rank]
+    inline_mentions = sum(rank == 0 and bool(re.search(alias, line, re.I))
+                          for rank, line in page.blocks)
+    print(f"Required programme evidence missing: {key} at {urlsplit(page.url).path}; "
+          f"{len(headings)} headings, {inline_mentions} inline name mentions", flush=True)
+
+    def safe_heading(line):
+        # This is public heading text, not the response body. Never log
+        # email addresses, URLs, credential assignments or opaque identifiers.
+        if re.search(r"\b(?:password|secret|token|credential|authorization)\s*[:=]",
+                     line, re.I):
+            return "[redacted heading]"
+        line = re.sub(r"https?://\S+|\S+@\S+|[A-Za-z0-9_=-]{24,}",
+                      "[redacted]", line)
+        return line[:120]
+
+    # Include any likely programme-label variants and the leading hierarchy;
+    # rank, exact alias and scoped evidence distinguish the parser's gates.
+    selected = headings[:12]
+    for item in headings[12:]:
+        if re.search(alias, item[2], re.I):
+            selected.append(item)
+        if len(selected) == 20:
+            break
+    for index, rank, title in selected:
+        exact = key in _legacy_keys(title, market)
+        facts = _context(page, index, market, dedicated=exact)
+        print(f"  h{rank} {safe_heading(title)!r}; exact_alias={exact}, "
+              f"support_heading={_support_heading(title)}, "
+              f"context_chars={len(facts)}, scoped_evidence={_has_evidence(facts)}",
+              flush=True)
+
+
 def _window(text):
     """Only a closing statement scoped to the programme can date an overview."""
     closed = bool(re.search(
@@ -417,6 +454,7 @@ def get_data(client, market):
         found, headings = _sections(page, market)
         advertised.update(headings)
         if url in paths and paths[url] not in found and not EMPTY.search(text):
+            _log_missing_programme(page, market, paths[url])
             raise ValueError(f"No programme-specific evidence for {paths[url]}")
         page_records[url] = found
         for key, (name, context) in found.items():
