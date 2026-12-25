@@ -376,6 +376,24 @@ def checked_close(handles, primary=None):
             raise errors[0]
 
 
+# Reviewed exception #655. This is provenance, never an empty rate allowance.
+_HISTORY_START = {
+    'cutoff': '2026-12-25T00:00:00Z',
+    'history_incomplete': True,
+    'last_missing_run': 51685238901,
+    'retained_run': 50402772447,
+    'retained_artifact': 17272992516,
+    'retained_state_sha256':
+        '85521887b510c26dc18caf0f41b7441913d4569a000f422025445ddfd5ae4ead',
+    'unassessed_request': None,
+}
+_HISTORY_WORKFLOW = 423763040
+_HISTORY_DIGEST = '6f9958dbe528bdf77d0a4f1a7493eecd31c7edc80c20b370e3dc11ddbec265eb'
+_HISTORY_ARCHIVE = 'sha256:14c96c45d3b639b5722f565667fa0bcbb4cc2775315666ec4d7461907e691b01'
+_HISTORY_LAST_HEAD = '24ae428a4e85a6b258e00e3b4c0510b5bac6ce52'
+_HISTORY_RETAINED_HEAD = '4fd2f17b0a35a73cf87bb1013b5a636e1cf00857'
+
+
 def validate(value):
     keys = {'schema', 'family', 'observed_at', 'not_before', 'interval',
             'page_interval', 'completed', 'inventory_completed', 'starts',
@@ -384,6 +402,10 @@ def validate(value):
             'blocked', 'logical_id', 'completed_logical_id', 'physical_id',
             'completed_physical_id', 'physical_started', 'target',
             'in_flight', 'physical_pending', 'outcome', 'rates', 'policy'}
+    if type(value) is dict and 'history_start' in value:
+        if canonical(value['history_start']) != canonical(_HISTORY_START):
+            raise Stop('Invalid historical source provenance')
+        keys.add('history_start')
     if type(value) is not dict or set(value) != keys:
         raise Stop('Unknown research state shape')
     if type(value['schema']) is not int or value['schema'] != 1:
@@ -632,6 +654,7 @@ class Journal:
                      'rate_limit_until')
         if (any(value[k] < before[k] for k in monotonic)
                 or before['blocked'] and not value['blocked']
+                or before.get('history_start') != value.get('history_start')
                 or not set(before['starts']) <= set(value['starts'])
                 or any(rate not in value['rates']
                        for rate in before['rates'])):
@@ -1645,11 +1668,30 @@ def settle_reviewed_no_response(state, owner, record):
     return validate(result)
 
 
+def archived_attempt(row, current, previous):
+    """Skip only the frozen, single-attempt jobs audited for issue #655."""
+    if row['created_at'] >= _HISTORY_START['cutoff']:
+        return False
+    if row['id'] == current or row['run_attempt'] != 1 or row['status'] != 'completed':
+        raise Stop('An archived producer changed or was rerun')
+    previous.append([row['id'], row['run_attempt'], row['head_sha'], row['conclusion']])
+    return row['id'] != _HISTORY_START['last_missing_run']
+
+
+def verify_checkpoint(previous, latest):
+    """The full baseline is mandatory until a marked successor takes over."""
+    if (len(previous) >= 38 or latest == _HISTORY_START['last_missing_run']
+            or latest is None):
+        if digest(canonical(sorted(previous))) != _HISTORY_DIGEST:
+            raise Stop('The authenticated historical checkpoint changed')
+
+
 def workflow_history(binding):
     """Order terminal producer attempts by original exact-attempt job completion."""
     workflow_id, current_id, current_attempt, current_head = binding
     paths = f"/actions/workflows/{workflow_id}/runs?per_page=100&page="
     complete = []
+    archived = []
     scanned = set()
     count = None
     for page in range(1, 101):
@@ -1668,16 +1710,18 @@ def workflow_history(binding):
                 raise Stop("Duplicate source workflow run")
             scanned.add(run_id)
             check_run(row, workflow_id, run_id, attempt, head)
+            if archived_attempt(row, current_id, archived):
+                continue
             if run_id == current_id:
                 if (attempt, head) != (current_attempt, current_head):
                     raise Stop("Current attempt/head differs")
                 attempt -= 1
             elif row["status"] != "completed":
                 raise Stop("A parallel source attempt is not terminal")
-            if attempt:
-                endpoint = f"/actions/runs/{run_id}/attempts/{attempt}"
+            for revision in range(1, attempt + 1):
+                endpoint = f"/actions/runs/{run_id}/attempts/{revision}"
                 exact = workflow_api(endpoint)
-                check_run(exact, workflow_id, run_id, attempt, head)
+                check_run(exact, workflow_id, run_id, revision, head)
                 if exact["status"] != "completed":
                     raise Stop("Prior exact source attempt is not terminal")
                 jobs = workflow_api(endpoint + "/jobs?per_page=100")
@@ -1687,7 +1731,7 @@ def workflow_history(binding):
                 seen_jobs = set()
                 for job in jobs["jobs"]:
                     if (type(job["id"]) is not int or job["id"] in seen_jobs
-                            or job["run_id"] != run_id or job["run_attempt"] != attempt
+                            or job["run_id"] != run_id or job["run_attempt"] != revision
                             or job["head_sha"] != head or job["head_branch"] != "main"
                             or job["status"] != "completed"):
                         raise Stop("Invalid prior source job provenance")
@@ -1700,13 +1744,14 @@ def workflow_history(binding):
                 if run_id in REVIEWED_PREACCESS_FAILURES:
                     verify_preaccess_failure(exact, jobs)
                 else:
-                    complete.append((max(ends), run_id, attempt, head))
+                    complete.append((max(ends), run_id, revision, head))
         if len(scanned) >= count:
             if len(scanned) != count or current_id not in scanned:
                 raise Stop("The complete list does not contain the current source attempt")
             complete.sort()
             if len(complete) > 1 and complete[-1][0] == complete[-2][0]:
                 raise Stop("Ambiguous source ownership chronology")
+            verify_checkpoint(archived, complete[-1][1] if complete else None)
             return complete[-1] if complete else None
         if len(rows) != 100:
             raise Stop("Truncated source workflow history")
@@ -1750,7 +1795,7 @@ def artifact_bytes(artifact_id, expected):
     return body
 
 
-def owned_state(owner):
+def owned_state(owner, *, approved_archive=None):
     receipt_owner = owner
     _, run_id, attempt, head = owner
     inventory = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
@@ -1761,6 +1806,9 @@ def owned_state(owner):
     if len(matches) != 1:
         raise Stop("Newest exact attempt has no unique owned state")
     record = matches[0]
+    if (approved_archive is not None
+            and (record['id'], record.get('digest')) != approved_archive):
+        raise Stop('Unexpected historical publisher archive')
     owner = record["workflow_run"]
     size = record["size_in_bytes"]
     if (
@@ -1977,27 +2025,81 @@ def native_authority():
     return binding, expected, verify
 
 
+def verify_history_boundary(runs, current):
+    """Match the complete frozen producer history plus one live first attempt."""
+    rows = runs['workflow_runs']
+    if (runs['total_count'] != len(rows) or len(rows) > 100
+            or sum(row['id'] == current for row in rows) != 1):
+        raise Stop('Incomplete or ambiguous dated source history')
+    previous = []
+    for row in rows:
+        run_id, head = row['id'], row['head_sha']
+        check_run(row, _HISTORY_WORKFLOW, run_id, 1, head)
+        if run_id == current:
+            if (row['status'] != 'in_progress' or head != os.environ['GITHUB_SHA']
+                    or row['created_at'] < _HISTORY_START['cutoff']):
+                raise Stop('Dated restart requires the current main producer')
+        else:
+            if row['status'] != 'completed':
+                raise Stop('Another publisher attempt might still be active')
+            previous.append([run_id, row['run_attempt'], head, row['conclusion']])
+    if digest(canonical(sorted(previous))) != _HISTORY_DIGEST:
+        raise Stop('Dated source history changed')
+
+
+def start_dated_history():
+    """Import authenticated restrictions at the single approved historical gap."""
+    current = int(os.environ['GITHUB_RUN_ID'])
+    runs = workflow_api(
+        f'/actions/workflows/{_HISTORY_WORKFLOW}/runs?per_page=100&page=1')
+    verify_history_boundary(runs, current)
+    last = _HISTORY_START['last_missing_run']
+    gap = workflow_api(f'/actions/runs/{last}/artifacts?per_page=100')
+    if gap.get('total_count') != 0 or gap.get('artifacts') != []:
+        raise Stop('The historical source gap no longer matches')
+    retained = _HISTORY_START['retained_run']
+    prior = (datetime.fromisoformat('2026-12-18T22:37:59Z').timestamp(),
+             retained, 1, _HISTORY_RETAINED_HEAD)
+    state = owned_state(prior, approved_archive=(
+        _HISTORY_START['retained_artifact'], _HISTORY_ARCHIVE))
+    return history_floor(state)
+
+
+def history_floor(state):
+    """Keep unknown history, prior starts, policies, limits and all embargoes."""
+    validate(state)
+    if (digest(canonical(state)) != _HISTORY_START['retained_state_sha256']
+            or state['blocked'] or not state['policy']
+            or not state['policy']['new_allowed'] or not state['policy']['legacy_allowed']):
+        raise Stop('Unexpected historical publisher state or restriction')
+    cutoff = datetime.fromisoformat(_HISTORY_START['cutoff']).timestamp()
+    stamp = now()
+    if state['observed_at'] >= cutoff or stamp < cutoff:
+        raise Stop('Dated history boundary not reached')
+    result = copy.deepcopy(state)
+    result['history_start'] = copy.deepcopy(_HISTORY_START)
+    result['observed_at'] = stamp
+    result['not_before'] = max(state['not_before'], state['rate_limit_until'],
+                               cutoff + max(state['interval'], state['page_interval']),
+                               stamp + 85)  # Stagger the initial source publications.
+    if state['in_flight'] or state['physical_pending']:
+        raise Stop('Unexpected unresolved publisher reservation')
+    return validate(result)
+
+
 def hosted_floor(binding, owner):
-    if owner is not None:
-        return owned_state(owner)
-    if type(FIRST_HOSTED) is not dict or binding[2] != 1:
-        raise Stop('No separately reviewed first production state')
-    floor = validate(FIRST_HOSTED['state'])
-    floor_digest = digest(canonical(floor))
-    if floor_digest != FIRST_HOSTED['state_sha256']:
-        raise Stop('First production floor differs from the reviewed native state')
-    native = FIRST_HOSTED['native']
-    review_packet = FIRST_HOSTED['review_packet_sha256']
-    if not re.fullmatch(r'[0-9a-f]{64}', review_packet):
-        raise Stop('The first production review packet has no verified digest')
-    run = workflow_api(f'/actions/runs/{binding[1]}/attempts/1')
-    decision = maintainer_grant((f'Approved ENS Paris selection production packet {review_packet}',
-                                 f'ENS Paris selection production floor {floor_digest}',
-                                 f'ENS Paris selection native run {native["run_id"]}/1'), run['created_at'])
-    if decision != FIRST_HOSTED['decision']:
-        raise Stop('First production native handoff authorization changed')
-    exact_owned_attempt(workflow_api, native, REPOSITORY)
-    return floor
+    """Use the December exception once. Later attempts need their own state."""
+    if owner is None:
+        raise Stop('Missing established publisher history')
+    if owner[1] == _HISTORY_START['last_missing_run']:
+        if (owner[2:] != (1, _HISTORY_LAST_HEAD) or binding[0] != _HISTORY_WORKFLOW
+                or owner[0] != datetime.fromisoformat('2026-12-24T23:20:27Z').timestamp()):
+            raise Stop('Unexpected dated predecessor')
+        return start_dated_history()
+    state = owned_state(owner)
+    if state.get('history_start') != _HISTORY_START:
+        raise Stop('Missing post-cutoff publisher provenance')
+    return state
 
 
 def retained_native_state(*, include_unsettled=False):

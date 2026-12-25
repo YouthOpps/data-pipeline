@@ -6220,8 +6220,157 @@ def protocol_jobs(identity, attempt, head, current=False):
         "job_sha256": protocol_digest(job),
     }
 
+# Operator-approved first production transition on 2026-12-25 (#655).
+# The missing responses remain unknown. The archive is a restrictive floor
+# with its original owner, never an export of a later failed attempt.
+_DECEMBER_GAP = 51734201214
+_DECEMBER_FLOOR = 46685516064
+_DECEMBER_HEAD = "345d1569b0963a906aaf9a671cecd62c3a4acd04"
+_DECEMBER_ARCHIVE = 15512374621
+_DECEMBER_ZIP = (
+    "sha256:01332860066648f99e3e2d63a6b6216052908cf000bf5b69d2b1ba742e0c0043"
+)
+
+
+def verify_december_history(rows):
+    """Match the frozen history before omitting redundant per-job reads."""
+    frozen = []
+    for row in rows:
+        if row["id"] > _DECEMBER_GAP:
+            continue
+        if (
+            row["status"] != "completed"
+            or row["workflow_id"] != 380821053
+            or row["head_branch"] != "main"
+            or row["path"] != f".github/workflows/fetch-{SOURCE_ID}.yml"
+        ):
+            raise AdapterError("Historical producer changed", "access")
+        frozen.append(
+            (row["id"], row["run_attempt"], row["head_sha"], row["conclusion"])
+        )
+    payload = json.dumps(sorted(frozen), separators=(",", ":")).encode()
+    expected = "4ebc535011b49cfcd76d81a76306570f4aeb01bcd9579fc6037af2dcb1e44ad3"
+    successor = any(
+        row["id"] > _DECEMBER_GAP and row["status"] == "completed"
+        for row in rows
+    )
+    if hashlib.sha256(payload).hexdigest() != expected:
+        # A newer producer must pass ordinary job and archive verification.
+        # Allow old wrappers to age out only then. Never allow old reruns.
+        original = {
+            51734201214, 51521615126, 51259819804, 50991341901, 50734207811,
+            50582400939, 50510323338, 50445960884, 50229403435, 49985389286,
+            49788143131, 49627119992, 49301982206, 49113857713, 48986744449,
+            48807497473, 48565956089, 48287588825, 48043415862, 47775203289,
+            47622068886, 47494262106, 47343646147, 46974800999, 46685516064,
+            46378860856, 46237278263, 46122213538, 45964658485, 45780648083,
+            45575799987, 45368531387, 45131289070, 44994705087, 44878048703,
+            44692491495, 44478424243, 44251919447, 44041318465, 43815365358,
+            43684651683, 43564830003, 43378986725, 43172190831, 42969265491,
+            42773092895, 42571231856, 42452442885, 42344353759, 42174617255,
+            41981192927, 41783111352, 41591002685, 41396586913, 41278595639,
+            41172641089, 41009379924, 40824498660, 40638223744, 40452236461,
+            40269894338, 40162174507, 40062401399, 39901367347, 39722980678,
+            39544759707, 39370799783, 39199838939, 39096744484, 38883691457,
+            38850140544, 38763419672, 38720083940, 38684235856, 38645547571,
+            38550896071, 38534815313, 38086809074, 38086808673, 38086234904,
+            38086234289,
+        }
+        if not successor or len(frozen) >= len(original) or any(
+            run not in original or attempt != 1
+            for run, attempt, _, _ in frozen
+        ):
+            raise AdapterError("Historical job inventory changed", "access")
+    return successor
+
+
+def december_history_floor():
+    """Authenticate the one named gap before initializing a new history."""
+    repo = "YouthOpps/data-pipeline"
+    path = f".github/workflows/fetch-{SOURCE_ID}.yml"
+    env = os.environ
+    head = env.get("GITHUB_SHA", "")
+    if (
+        env.get("GITHUB_ACTIONS") != "true"
+        or env.get("GITHUB_REPOSITORY") != repo
+        or env.get("GITHUB_REF") != "refs/heads/main"
+        or env.get("GITHUB_JOB") != "collect"
+        or env.get("GITHUB_WORKFLOW_REF") != f"{repo}/{path}@refs/heads/main"
+        or env.get("GITHUB_WORKFLOW_SHA") != head
+        or not re.fullmatch(r"[a-f0-9]{40}", head)
+        or env.get("GITHUB_RUN_ATTEMPT") != "1"
+        or env.get("GITHUB_EVENT_NAME") not in ("push", "workflow_dispatch")
+        or not re.fullmatch(r"[1-9][0-9]*", env.get("GITHUB_RUN_ID", ""))
+        or time.time() < 1798156800  # 2026-12-25 00:00 UTC
+    ):
+        raise AdapterError("Unapproved December history start", "access")
+    current = int(env["GITHUB_RUN_ID"])
+    # The full source scan has already established terminal job ordering.
+    # Recheck the approved suffix, including reruns, against a fresh listing.
+    result = workflow_api(
+        f"/actions/workflows/fetch-{SOURCE_ID}.yml/runs?per_page=100&page=1"
+    )
+    runs = result["workflow_runs"]
+    if current <= _DECEMBER_GAP or len(runs) != min(result["total_count"], 100):
+        raise AdapterError("Incomplete December source history", "access")
+    previous, active = [], []
+    for row in runs:
+        run = row["id"]
+        if run < _DECEMBER_FLOOR:
+            continue
+        if (
+            row["repository"]["full_name"] != repo
+            or row["head_repository"]["full_name"] != repo
+            or row["head_branch"] != "main"
+            or row["workflow_id"] != 380821053
+            or row["path"] != path
+        ):
+            raise AdapterError("Untrusted December source owner", "access")
+        if run == current:
+            if (
+                row["status"] != "in_progress" or row["run_attempt"] != 1
+                or row["head_sha"] != head
+                or row["event"] != env["GITHUB_EVENT_NAME"]
+            ):
+                raise AdapterError("Unexpected active producer", "access")
+            active.append(run)
+        else:
+            if row["status"] != "completed":
+                raise AdapterError("Concurrent source workflow", "access")
+            previous.append(
+                (run, row["run_attempt"], row["head_sha"], row["conclusion"])
+            )
+    observed = json.dumps(sorted(previous), separators=(",", ":")).encode()
+    expected = "ea04357b9394976d4eaa45621e815e4091128a2c084b012c064031953ffb51c3"
+    if active != [current] or hashlib.sha256(observed).hexdigest() != expected:
+        raise AdapterError("December source history changed", "access")
+    for run, sha, job_id, end in (
+        (_DECEMBER_GAP, "24ae428a4e85a6b258e00e3b4c0510b5bac6ce52",
+         159929938104, "2026-12-25T05:46:34Z"),
+        (_DECEMBER_FLOOR, _DECEMBER_HEAD, 142778284266, "2026-12-01T16:45:31Z"),
+        (current, head, None, None),
+    ):
+        result = workflow_api(f"/actions/runs/{run}/attempts/1/jobs?per_page=100")
+        if result["total_count"] != 1 or len(result["jobs"]) != 1:
+            raise AdapterError("Ambiguous December producer job", "access")
+        job = result["jobs"][0]
+        if (
+            job["run_id"] != run or job["run_attempt"] != 1
+            or job["head_branch"] != "main" or job["head_sha"] != sha
+            or job["completed_at"] != end
+            or job["status"] != ("completed" if end else "in_progress")
+            or (job_id is not None and job["id"] != job_id)
+            or (end is None and job["name"] != "collect")
+        ):
+            raise AdapterError("Unexpected December producer job", "access")
+    missing = workflow_api(f"/actions/runs/{_DECEMBER_GAP}/artifacts?per_page=100")
+    if missing["total_count"] != 0 or missing["artifacts"] != []:
+        raise AdapterError("December gap now has an archive", "access")
+    return _DECEMBER_FLOOR, 1, SOURCE_ID, _DECEMBER_HEAD
+
+
 def protocol_history():
-    """Authenticate current run and every full terminal attempt chronology."""
+    """Verify the frozen prefix, boundary jobs and every newer attempt."""
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
     current = hosted_owner() if hosted else None
     definition = protocol_workflow_definition()
@@ -6249,6 +6398,7 @@ def protocol_history():
             raise AdapterError("Incomplete family history", "access")
     if len(rows) != total or len({r.get("id") for r in rows}) != total:
         raise AdapterError("Ambiguous family history", "access")
+    successor = hosted and verify_december_history(rows)
     completed, projection = [], []
     found_current = False
     for row in rows:
@@ -6274,6 +6424,10 @@ def protocol_history():
             raise AdapterError(
                 "Another active or queued family attempt", "access"
             )
+        if hosted and identity <= _DECEMBER_GAP and (
+            successor or identity not in (_DECEMBER_GAP, _DECEMBER_FLOOR)
+        ):
+            continue
         for attempt in range(1, latest_attempt + 1):
             if own and attempt == latest_attempt:
                 continue
@@ -6316,6 +6470,14 @@ def protocol_history():
     ):
         raise AdapterError("Ambiguous newest job chronology", "access")
     latest = ordered[-1]
+    starting = latest["id"] == _DECEMBER_GAP
+    if starting:
+        reference = december_history_floor()
+        if len(ordered) != 2 or latest["artifacts"]:
+            raise AdapterError("Unexpected December successor", "access")
+        latest = ordered[0]
+        if (latest["id"], latest["attempt"], SOURCE_ID, latest["head"]) != reference:
+            raise AdapterError("Unverified December reference", "access")
     candidates = [
         a
         for a in latest["artifacts"]
@@ -6324,6 +6486,11 @@ def protocol_history():
     if len(candidates) != 1:
         raise AdapterError("Newest attempt lacks its owned artifact", "access")
     artifact = candidates[0]
+    if starting and (
+        artifact.get("id") != _DECEMBER_ARCHIVE
+        or artifact.get("digest") != _DECEMBER_ZIP
+    ):
+        raise AdapterError("December reference archive changed", "access")
     owner = artifact.get("workflow_run", {})
     if (
         type(artifact.get("id")) is not int

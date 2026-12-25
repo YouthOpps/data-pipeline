@@ -361,3 +361,24 @@ A failed publishing preparation with zero recorded starts emits a bounded
 review receipt in the job log. It identifies the source, run, attempt, head,
 adapter digest and source frames without raw exception text. The receipt is
 never accepted as pacing state or permission to skip an earlier attempt.
+
+## December 25, 2026 request history
+
+[Issue #655](https://github.com/YouthOpps/data-pipeline/issues/655) authorizes
+one new production history after [run 51668147346](https://github.com/YouthOpps/data-pipeline/actions/runs/51668147346).
+The 36 subsequent failed runs since [run 44633700508](https://github.com/YouthOpps/data-pipeline/actions/runs/44633700508)
+have no complete request history. Their responses remain unknown. The first
+main push or manual refresh checks the exact run sequence, jobs and missing
+terminal archive before reading ZIP 14581849060 as a restrictive floor.
+It preserves the original owner, known starts, limits, denials, rate history
+and any active backoff.
+
+Existing startup spacing and publisher policy checks still apply. Later
+attempts use their own production history. A new missing archive cannot
+repeat this transition. Collection, expiry and atomic publication are unchanged.
+
+The hosted scanner checks all 81 frozen workflow records by run ID, attempt,
+revision and conclusion. It checks the boundary jobs and the most recent
+completed attempt of each later run. The full digest is mandatory at cutover.
+A later producer must provide its own archive. Old records may then expire
+without retaining their jobs or ZIPs. A new attempt on an old run still blocks.

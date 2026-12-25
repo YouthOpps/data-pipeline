@@ -1673,6 +1673,7 @@ def scan_family_history():
     hosted = os.environ.get("GITHUB_ACTIONS") == "true"
     current = current_run_identity() if hosted else None
     candidates, seen_ids, projection = [], set(), []
+    wrappers = []
     total, scanned, current_seen = None, 0, False
     for page in range(1, 101):
         result = workflow_api(
@@ -1691,6 +1692,7 @@ def scan_family_history():
                 "Workflow inventory changed during restore", "access"
             )
         scanned += len(runs)
+        wrappers.extend(runs)
         for run in runs:
             if not isinstance(run, dict):
                 raise AdapterError("Invalid workflow run entry", "access")
@@ -1700,6 +1702,8 @@ def scan_family_history():
             if identity in seen_ids:
                 raise AdapterError("Duplicate family workflow run", "access")
             seen_ids.add(identity)
+            if hosted and identity <= _DECEMBER_GAP:
+                continue
             if current and identity == current[0]:
                 if (
                     (identity, attempt) != current
@@ -1735,6 +1739,11 @@ def scan_family_history():
             if scanned != total or hosted and not current_seen:
                 raise AdapterError(
                     "Incomplete current family inventory", "access"
+                )
+            if hosted and not verify_december_history(wrappers):
+                candidates.extend(
+                    completed_identity(row) for row in wrappers
+                    if row["id"] in (_DECEMBER_GAP, _DECEMBER_FLOOR)
                 )
             # Recheck the whole projection to detect concurrent reruns.
             fresh = []
@@ -1872,6 +1881,155 @@ def download_inert_artifact(identity, artifact_id, digest=None):
         raise AdapterError("Invalid Google owned ZIP", "access") from error
 
 
+# Operator-approved first production transition on 2026-12-25 (#655).
+# The missing responses remain unknown. The archive is a restrictive floor
+# with its original owner, never an export of a later failed attempt.
+_DECEMBER_GAP = 51668147346
+_DECEMBER_FLOOR = 44633700508
+_DECEMBER_HEAD = "11fa75c3e745c5e0d8c12ee8a5c9f8371417d764"
+_DECEMBER_ARCHIVE = 14581849060
+_DECEMBER_ZIP = (
+    "sha256:b8f8e4b04b9f33147fc96dc205578b733dbbcc89ae6173d41b0fbd72921822ba"
+)
+
+
+def verify_december_history(rows):
+    """Match the frozen history before omitting redundant per-job reads."""
+    frozen = []
+    for row in rows:
+        if row["id"] > _DECEMBER_GAP:
+            continue
+        if (
+            row["status"] != "completed"
+            or row["workflow_id"] != 380770427
+            or row["head_branch"] != "main"
+            or row["path"] != f".github/workflows/fetch-{SOURCE_ID}.yml"
+        ):
+            raise AdapterError("Historical producer changed", "access")
+        frozen.append(
+            (row["id"], row["run_attempt"], row["head_sha"], row["conclusion"])
+        )
+    payload = json.dumps(sorted(frozen), separators=(",", ":")).encode()
+    expected = "b40e61a7ec9880437d319dc7c2a823a6b79628ad0888738980623bfe7d9c6097"
+    successor = any(
+        row["id"] > _DECEMBER_GAP and row["status"] == "completed"
+        for row in rows
+    )
+    if hashlib.sha256(payload).hexdigest() != expected:
+        # A newer producer must pass ordinary job and archive verification.
+        # Allow old wrappers to age out only then. Never allow old reruns.
+        original = {
+            51668147346, 51439540140, 51173458253, 50919639386, 50672550483,
+            50531426708, 50510337509, 50497797242, 50381766003, 50150457591,
+            49926701399, 49745839849, 49541161348, 49226138837, 49076227964,
+            48950702464, 48740976509, 48485555721, 48207678508, 47990370499,
+            47711900221, 47578191319, 47444187741, 47169012282, 46895362133,
+            46592515630, 46318896920, 46196748227, 46085438098, 45917067653,
+            45726914239, 45519049134, 45315378878, 45073511162, 44952376023,
+            44830490246, 44633700508, 44416043161, 44197927188, 43985597132,
+            43761135260, 43638687926, 43515103634, 43317837214, 43113569760,
+            42908288854, 42726563417, 42520036731, 42409874317, 42296860614,
+            42117305222, 41919741567, 41724257998, 41545688963, 41346952517,
+            41236458794, 41125323345, 40954426800, 40768168264, 40579950461,
+            40400508504, 40223780476, 40122162469, 40015310153, 39845255915,
+            39667374007, 39488059851, 39324093678, 39154891748, 39058091295,
+            38955597341, 38777077711, 38763419480, 38720083823, 38684235970,
+            38581326245, 38534734875, 38084000597, 38083968021, 38080371920,
+            38080358156,
+        }
+        if not successor or len(frozen) >= len(original) or any(
+            run not in original or attempt != 1
+            for run, attempt, _, _ in frozen
+        ):
+            raise AdapterError("Historical job inventory changed", "access")
+    return successor
+
+
+def december_history_floor():
+    """Authenticate the one named gap before initializing a new history."""
+    repo = "YouthOpps/data-pipeline"
+    path = f".github/workflows/fetch-{SOURCE_ID}.yml"
+    env = os.environ
+    head = env.get("GITHUB_SHA", "")
+    if (
+        env.get("GITHUB_ACTIONS") != "true"
+        or env.get("GITHUB_REPOSITORY") != repo
+        or env.get("GITHUB_REF") != "refs/heads/main"
+        or env.get("GITHUB_JOB") != "collect"
+        or env.get("GITHUB_WORKFLOW_REF") != f"{repo}/{path}@refs/heads/main"
+        or env.get("GITHUB_WORKFLOW_SHA") != head
+        or not re.fullmatch(r"[a-f0-9]{40}", head)
+        or env.get("GITHUB_RUN_ATTEMPT") != "1"
+        or env.get("GITHUB_EVENT_NAME") not in ("push", "workflow_dispatch")
+        or not re.fullmatch(r"[1-9][0-9]*", env.get("GITHUB_RUN_ID", ""))
+        or time.time() < 1798156800  # 2026-12-25 00:00 UTC
+    ):
+        raise AdapterError("Unapproved December history start", "access")
+    current = int(env["GITHUB_RUN_ID"])
+    # The full source scan has already established terminal job ordering.
+    # Recheck the approved suffix, including reruns, against a fresh listing.
+    result = workflow_api(
+        f"/actions/workflows/fetch-{SOURCE_ID}.yml/runs?per_page=100&page=1"
+    )
+    runs = result["workflow_runs"]
+    if current <= _DECEMBER_GAP or len(runs) != min(result["total_count"], 100):
+        raise AdapterError("Incomplete December source history", "access")
+    previous, active = [], []
+    for row in runs:
+        run = row["id"]
+        if run < _DECEMBER_FLOOR:
+            continue
+        if (
+            row["repository"]["full_name"] != repo
+            or row["head_repository"]["full_name"] != repo
+            or row["head_branch"] != "main"
+            or row["workflow_id"] != 380770427
+            or row["path"] != path
+        ):
+            raise AdapterError("Untrusted December source owner", "access")
+        if run == current:
+            if (
+                row["status"] != "in_progress" or row["run_attempt"] != 1
+                or row["head_sha"] != head
+                or row["event"] != env["GITHUB_EVENT_NAME"]
+            ):
+                raise AdapterError("Unexpected active producer", "access")
+            active.append(run)
+        else:
+            if row["status"] != "completed":
+                raise AdapterError("Concurrent source workflow", "access")
+            previous.append(
+                (run, row["run_attempt"], row["head_sha"], row["conclusion"])
+            )
+    observed = json.dumps(sorted(previous), separators=(",", ":")).encode()
+    expected = "437ff8c9ccad87b7840319f79c6b6ef7de153510bfb83de4d2fe454c13000c76"
+    if active != [current] or hashlib.sha256(observed).hexdigest() != expected:
+        raise AdapterError("December source history changed", "access")
+    for run, sha, job_id, end in (
+        (_DECEMBER_GAP, "24ae428a4e85a6b258e00e3b4c0510b5bac6ce52",
+         159713597338, "2026-12-24T21:15:18Z"),
+        (_DECEMBER_FLOOR, _DECEMBER_HEAD, 135946724280, "2026-11-19T23:08:17Z"),
+        (current, head, None, None),
+    ):
+        result = workflow_api(f"/actions/runs/{run}/attempts/1/jobs?per_page=100")
+        if result["total_count"] != 1 or len(result["jobs"]) != 1:
+            raise AdapterError("Ambiguous December producer job", "access")
+        job = result["jobs"][0]
+        if (
+            job["run_id"] != run or job["run_attempt"] != 1
+            or job["head_branch"] != "main" or job["head_sha"] != sha
+            or job["completed_at"] != end
+            or job["status"] != ("completed" if end else "in_progress")
+            or (job_id is not None and job["id"] != job_id)
+            or (end is None and job["name"] != "collect")
+        ):
+            raise AdapterError("Unexpected December producer job", "access")
+    missing = workflow_api(f"/actions/runs/{_DECEMBER_GAP}/artifacts?per_page=100")
+    if missing["total_count"] != 0 or missing["artifacts"] != []:
+        raise AdapterError("December gap now has an archive", "access")
+    return _DECEMBER_FLOOR, 1, SOURCE_ID, _DECEMBER_HEAD
+
+
 def restore_family_artifact():
     global _JOURNAL_BOOTSTRAP_ALLOWED
     global _RESTORED, _STATE_TRUSTED
@@ -1880,6 +2038,9 @@ def restore_family_artifact():
     latest = latest_family_run()
     if latest is None:
         raise AdapterError("Mature Google family history is missing", "access")
+    starting = latest[0] == _DECEMBER_GAP
+    if starting:
+        latest = december_history_floor()
     run_id, attempt, source, head = latest
     result = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
     artifacts = result.get("artifacts")
@@ -1901,6 +2062,11 @@ def restore_family_artifact():
             "Newest family artifact missing or expired", "access"
         )
     artifact = matches[0]
+    if starting and (
+        artifact.get("id") != _DECEMBER_ARCHIVE
+        or artifact.get("digest") != _DECEMBER_ZIP
+    ):
+        raise AdapterError("December reference archive changed", "access")
     if (
         type(artifact.get("id")) is not int
         or artifact["id"] <= 0

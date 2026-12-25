@@ -3267,6 +3267,176 @@ def production_maintenance_state(incoming, *, legacy_owner=False):
 
 
 
+# Operator-approved first production transition on 2026-12-25 (#655).
+# The missing responses remain unknown. The archive is a restrictive floor
+# with its original owner, never an export of a later failed attempt.
+_DECEMBER_GAP = 51619320057
+_DECEMBER_FLOOR = 46822260377
+_DECEMBER_HEAD = "345d1569b0963a906aaf9a671cecd62c3a4acd04"
+_DECEMBER_ARCHIVE = 15577260521
+_DECEMBER_ZIP = (
+    "sha256:8e20f4789cac3fa71a5cddb2078656c500c523559dbdfeed9bcae06780c104de"
+)
+
+
+def verify_december_history(rows):
+    """Match the frozen history before omitting redundant per-job reads."""
+    frozen = []
+    for row in rows:
+        if row["id"] > _DECEMBER_GAP:
+            continue
+        if (
+            row["status"] != "completed"
+            or row["workflow_id"] != 378390319
+            or row["head_branch"] != "main"
+            or row["path"] != f".github/workflows/fetch-{SOURCE_ID}.yml"
+        ):
+            raise AdapterError("Historical producer changed", "access")
+        frozen.append(
+            (row["id"], row["run_attempt"], row["head_sha"], row["conclusion"])
+        )
+    payload = json.dumps(sorted(frozen), separators=(",", ":")).encode()
+    expected = "1481f8385a246cd127523810ecd9d90319c1aafd5186467a52808e1355938ae2"
+    successor = any(
+        row["id"] > _DECEMBER_GAP and row["status"] == "completed"
+        for row in rows
+    )
+    if hashlib.sha256(payload).hexdigest() != expected:
+        # A newer producer must pass ordinary job and archive verification.
+        # Allow old wrappers to age out only then. Never allow old reruns.
+        original = {
+            51619320057, 51375547435, 51105346132, 50866491065, 50639751549,
+            50510290050, 50499922365, 50325175760, 50087338643, 49880444562,
+            49714126247, 49472812237, 49183006407, 49046179854, 48915748317,
+            48694575812, 48432907649, 48158522153, 47930592946, 47679243122,
+            47566680630, 47548150857, 47386805543, 47088179869, 46822260377,
+            46519252108, 46288038352, 46169141400, 46049592441, 45877568003,
+            45679129296, 45472936478, 45260483065, 45044887554, 44924282078,
+            44781602644, 44579308698, 44359853511, 44141095653, 44128201202,
+            43933754727, 43732281316, 43609640344, 43465565618, 43265428330,
+            43059953519, 42856236978, 42680326910, 42495578041, 42384887369,
+            42250957203, 42068558891, 41868635608, 41675235687, 41504262131,
+            41321277434, 41211534135, 41079720415, 40902644200, 40716032117,
+            40525705971, 40349577157, 40197206960, 40095932947, 39964297642,
+            39792781900, 39614018165, 39433950972, 39281149968, 39128750508,
+            39032392952, 38895655492, 38763419182, 38721259225, 38720083768,
+            38700185196, 38684236005, 38653596696, 38618230338, 38576100625,
+            38536227269, 38531456515, 38486461563, 38461804180, 38377862160,
+            38315250750, 38230925109, 38185777201, 38166598552, 38127431628,
+            38095986137, 38077142285, 38071840306, 38039171690, 38008057163,
+            37981496349, 37911421377, 37873965035, 37873949490,
+        }
+        if not successor or len(frozen) >= len(original) or any(
+            run not in original or attempt != 1
+            for run, attempt, _, _ in frozen
+        ):
+            raise AdapterError("Historical job inventory changed", "access")
+    # Bind the original job IDs, timestamps, code and log proofs. Keep
+    # their full MAX bounds without re-reading 30 expired job logs.
+    pins = json.dumps(
+        [_NO_ACCESS_ATTEMPTS, _NO_ACCESS_WORKFLOW_BLOB],
+        sort_keys=True, separators=(",", ":"),
+    ).encode()
+    known = "aa6040a427c7976bf70e5f01e952ca3dc80faa515fe7178ef3da9fce7a0b2cd7"
+    if hashlib.sha256(pins).hexdigest() != known:
+        raise AdapterError("Administrative job proof changed", "access")
+    for run, pin in _NO_ACCESS_ATTEMPTS.items():
+        if (not successor or any(row[0] == run for row in frozen)) and (
+            run, 1, pin["head"], "failure"
+        ) not in frozen:
+            raise AdapterError("Missing administrative job", "access")
+        _NO_ACCESS_BOUNDS[(run, 1)] = tuple(
+            datetime.fromisoformat(pin[name].replace("Z", "+00:00")).timestamp()
+            for name in ("completed_at", "started_at")
+        )
+    return successor
+
+
+def december_history_floor():
+    """Authenticate the one named gap before initializing a new history."""
+    repo = "YouthOpps/data-pipeline"
+    path = f".github/workflows/fetch-{SOURCE_ID}.yml"
+    env = os.environ
+    head = env.get("GITHUB_SHA", "")
+    if (
+        env.get("GITHUB_ACTIONS") != "true"
+        or env.get("GITHUB_REPOSITORY") != repo
+        or env.get("GITHUB_REF") != "refs/heads/main"
+        or env.get("GITHUB_JOB") != "collect"
+        or env.get("GITHUB_WORKFLOW_REF") != f"{repo}/{path}@refs/heads/main"
+        or env.get("GITHUB_WORKFLOW_SHA") != head
+        or not re.fullmatch(r"[a-f0-9]{40}", head)
+        or env.get("GITHUB_RUN_ATTEMPT") != "1"
+        or env.get("GITHUB_EVENT_NAME") not in ("push", "workflow_dispatch")
+        or not re.fullmatch(r"[1-9][0-9]*", env.get("GITHUB_RUN_ID", ""))
+        or time.time() < 1798156800  # 2026-12-25 00:00 UTC
+    ):
+        raise AdapterError("Unapproved December history start", "access")
+    current = int(env["GITHUB_RUN_ID"])
+    # The full source scan has already established terminal job ordering.
+    # Recheck the approved suffix, including reruns, against a fresh listing.
+    result = workflow_api(
+        f"/actions/workflows/fetch-{SOURCE_ID}.yml/runs?per_page=100&page=1"
+    )
+    runs = result["workflow_runs"]
+    if current <= _DECEMBER_GAP or len(runs) != min(result["total_count"], 100):
+        raise AdapterError("Incomplete December source history", "access")
+    previous, active = [], []
+    for row in runs:
+        run = row["id"]
+        if run < _DECEMBER_FLOOR:
+            continue
+        if (
+            row["repository"]["full_name"] != repo
+            or row["head_repository"]["full_name"] != repo
+            or row["head_branch"] != "main"
+            or row["workflow_id"] != 378390319
+            or row["path"] != path
+        ):
+            raise AdapterError("Untrusted December source owner", "access")
+        if run == current:
+            if (
+                row["status"] != "in_progress" or row["run_attempt"] != 1
+                or row["head_sha"] != head
+                or row["event"] != env["GITHUB_EVENT_NAME"]
+            ):
+                raise AdapterError("Unexpected active producer", "access")
+            active.append(run)
+        else:
+            if row["status"] != "completed":
+                raise AdapterError("Concurrent source workflow", "access")
+            previous.append(
+                (run, row["run_attempt"], row["head_sha"], row["conclusion"])
+            )
+    observed = json.dumps(sorted(previous), separators=(",", ":")).encode()
+    expected = "4bf76adbb11ef62b6603c7a6ff286d57bb2219b79d4e05f16fd270de71edfcd5"
+    if active != [current] or hashlib.sha256(observed).hexdigest() != expected:
+        raise AdapterError("December source history changed", "access")
+    for run, sha, job_id, end in (
+        (_DECEMBER_GAP, "24ae428a4e85a6b258e00e3b4c0510b5bac6ce52",
+         159550907871, "2026-12-24T15:56:14Z"),
+        (_DECEMBER_FLOOR, _DECEMBER_HEAD, 143258618292, "2026-12-02T06:17:14Z"),
+        (current, head, None, None),
+    ):
+        result = workflow_api(f"/actions/runs/{run}/attempts/1/jobs?per_page=100")
+        if result["total_count"] != 1 or len(result["jobs"]) != 1:
+            raise AdapterError("Ambiguous December producer job", "access")
+        job = result["jobs"][0]
+        if (
+            job["run_id"] != run or job["run_attempt"] != 1
+            or job["head_branch"] != "main" or job["head_sha"] != sha
+            or job["completed_at"] != end
+            or job["status"] != ("completed" if end else "in_progress")
+            or (job_id is not None and job["id"] != job_id)
+            or (end is None and job["name"] != "collect")
+        ):
+            raise AdapterError("Unexpected December producer job", "access")
+    missing = workflow_api(f"/actions/runs/{_DECEMBER_GAP}/artifacts?per_page=100")
+    if missing["total_count"] != 0 or missing["artifacts"] != []:
+        raise AdapterError("December gap now has an archive", "access")
+    return _DECEMBER_FLOOR, 1, SOURCE_ID, _DECEMBER_HEAD
+
+
 def restored_state():
     """Newest exact artifact is mandatory after the one reviewed legacy set."""
     latest = latest_family_run()
@@ -3280,6 +3450,9 @@ def restored_state():
             value[0] for key, value in _NO_ACCESS_BOUNDS.items()
             if key in expected):
         raise AdapterError("Post-gap actual owner missing", "access")
+    starting = latest[0] == _DECEMBER_GAP
+    if starting:
+        latest = december_history_floor()
     run_id, attempt, source, head = latest
     result = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
     artifacts = result.get("artifacts")
@@ -3303,6 +3476,11 @@ def restored_state():
             "Newest Study in Denmark artifact unavailable", "access"
         )
     artifact = matches[0]
+    if starting and (
+        artifact.get("id") != _DECEMBER_ARCHIVE
+        or artifact.get("digest") != _DECEMBER_ZIP
+    ):
+        raise AdapterError("December reference archive changed", "access")
     if (
         type(artifact.get("id")) is not int
         or artifact["id"] <= 0
@@ -4908,7 +5086,7 @@ def completed_identity(run, expected=None):
             ).encode()
         ).hexdigest(),
     }
-    if proven_no_access_attempt(exact, jobs):
+    if run_id <= _DECEMBER_GAP and proven_no_access_attempt(exact, jobs):
         _NO_ACCESS_BOUNDS[(run_id, attempt)] = (max(finished), min(began))
         return None
     return max(finished), min(began), *identity
@@ -4978,7 +5156,7 @@ def family_wrapper_signature(rows):
 
 
 def scan_family_history():
-    """Authenticate every prior attempt and fence the full wrapper set."""
+    """Verify the frozen prefix, boundary jobs and every newer attempt."""
     global _HISTORY_COMPLETED, _HISTORY_JOBLESS, _HISTORY_SIGNATURE
     global _HISTORY_ATTEMPT_PROOFS
     _HISTORY_COMPLETED, _HISTORY_JOBLESS = [], []
@@ -4990,9 +5168,14 @@ def scan_family_history():
     )
     _NO_ACCESS_BOUNDS.clear()
     initial = family_wrappers()
+    successor = current and verify_december_history(initial)
     candidates = []
     for run in initial:
         run_id, attempt, source, head = validate_family_identity(run)
+        if current and run_id <= _DECEMBER_GAP and (
+            successor or run_id not in (_DECEMBER_GAP, _DECEMBER_FLOOR)
+        ):
+            continue
         is_current = current is not None and run_id == current[0]
         last_completed = attempt - 1 if is_current else attempt
         for number in range(1, last_completed + 1):
@@ -5010,6 +5193,8 @@ def scan_family_history():
         raise InventoryRace(
             "Family wrappers changed during exact jobs", "access"
         )
+    if successor and not candidates:
+        raise AdapterError("Missing later family owner", "access")
     _HISTORY_COMPLETED = sorted(candidates)
     if len(candidates) > 1 and (
         _HISTORY_COMPLETED[-1][0] == _HISTORY_COMPLETED[-2][0]

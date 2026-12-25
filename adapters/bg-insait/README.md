@@ -445,3 +445,24 @@ The log cannot replace an owned journal or clear earlier access restrictions.
 If an upload fails, Actions retries only the very same attempt's file and
 artifact name once. It never overwrites an existing artifact. A failed
 collection still fails the job. No old snapshot is used as a new allowance.
+
+## December 25, 2026 request history
+
+[Issue #655](https://github.com/YouthOpps/data-pipeline/issues/655) authorizes
+one new production history after [run 51578680535](https://github.com/YouthOpps/data-pipeline/actions/runs/51578680535).
+The 58 subsequent failed runs since [run 40674362013](https://github.com/YouthOpps/data-pipeline/actions/runs/40674362013)
+have no complete request history. Their responses remain unknown. The first
+main push or manual refresh checks the exact run sequence, jobs and missing
+terminal archive before reading ZIP 12809909040 as a restrictive floor.
+It preserves the original owner, known starts, limits, denials, rate history
+and any active backoff.
+
+Existing startup spacing and publisher policy checks still apply. Later
+attempts use their own production history. A new missing archive cannot
+repeat this transition. Collection, expiry and atomic publication are unchanged.
+
+The hosted scanner checks all 80 frozen workflow records by run ID, attempt,
+revision and conclusion. It reads the boundary jobs and every later attempt
+individually. The full digest is mandatory at cutover. Once a later producer
+exists, its ordinary owned archive is required. Old records may then expire
+without retaining their jobs or ZIPs. A new attempt on an old run still blocks.
