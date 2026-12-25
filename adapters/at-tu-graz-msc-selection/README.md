@@ -21,7 +21,23 @@ reservation can use the job end as a conservative completion bound. The original
 archive stays unchanged. All nine timing observations, restrictions, historical
 policy and unknown-history flags remain. Startup still waits at least 60 seconds
 and obtains new robots rules before requesting the application page.
-Any other pending owner or blocked state still prevents collection.
+That one-time recovery was consumed before December's history start.
+
+[Issue #657](https://github.com/YouthOpps/data-pipeline/issues/657) covers the
+[25 December robots disconnect](https://github.com/YouthOpps/data-pipeline/actions/runs/51767498256/job/160036817286).
+The authenticated job ended at 10:05:40 UTC. Its Python 3.12 opener reported
+`RemoteDisconnected` without a final status. Only that exact owner, failed
+step, code revision, ZIP 17841945183 and reserved journal can use the job end
+as a conservative bound. All 14 starts, the December marker and earlier
+policy remain. The old policy alone cannot authorize an admissions request.
+
+For subsequent robots requests the standard HTTPS client records whether EOF
+occurred on the very first origin status line and both the response file and
+connection closed. A verified disconnect stays a failed refresh. The journal
+counts the request and records `disconnected_before_status`. The next producer
+must wait and read robots rules again. An interim status, timeout, incomplete
+close, admissions-page disconnect or uncertain outcome leaves the reservation
+pending. No same-run retry is made. Blocked owners remain blocked.
 
 The calendar parser accepts a real third-level heading or its styled equivalent,
 a short or full second academic year, and conventional range separators. The

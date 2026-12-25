@@ -15,6 +15,7 @@ from email.utils import parsedate_to_datetime
 import fcntl
 import hashlib
 from html.parser import HTMLParser
+import http.client
 import json
 import math
 import os
@@ -1093,7 +1094,80 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-OPENER = urllib.request.build_opener(NoRedirect())
+class RobotsResponse(http.client.HTTPResponse):
+    """Distinguish EOF on the first status line from EOF after an interim reply."""
+
+    def __init__(self, *args, trace, **kwargs):
+        self.trace = trace
+        super().__init__(*args, **kwargs)
+
+    def _read_status(self):
+        self.trace['reads'] += 1
+        try:
+            return super()._read_status()
+        except http.client.RemoteDisconnected as error:
+            self.trace['eof'] = error
+            raise
+
+    def close(self):
+        super().close()
+        self.trace['file_closed'] = self.isclosed()
+
+
+class RobotsConnection(http.client.HTTPSConnection):
+    """Observe only the origin response, excluding a proxy CONNECT exchange."""
+
+    def __init__(self, host, *, trace, **kwargs):
+        super().__init__(host, **kwargs)
+        self.trace = trace
+        self.origin = False
+
+    def response_class(self, *args, **kwargs):
+        if not self.origin:
+            return http.client.HTTPResponse(*args, **kwargs)
+        return RobotsResponse(*args, trace=self.trace, **kwargs)
+
+    def getresponse(self):
+        self.origin = True
+        self.trace['origins'] += 1
+        return super().getresponse()
+
+    def close(self):
+        super().close()
+        if self.origin:
+            self.trace['connection_closed'] = self.sock is None
+
+
+class RobotsHandler(urllib.request.HTTPSHandler):
+    def https_open(self, request):
+        trace = getattr(request, '_robots_trace', None)
+        if trace is None or request.full_url != ROBOTS:
+            return super().https_open(request)
+
+        def connection(host, **kwargs):
+            trace['opens'] += 1
+            return RobotsConnection(host, trace=trace, **kwargs)
+
+        return self.do_open(connection, request, context=self._context)
+
+
+OPENER = urllib.request.build_opener(NoRedirect(), RobotsHandler())
+
+
+def disconnected_state(state, end):
+    """Keep the original start and all limits. No robots decision was received."""
+    if (state.get('history_start') != _HISTORY_START or state['target'] != ROBOTS
+            or state['blocked'] or not state['physical_pending'] or not state['in_flight']
+            or state['outcome'] != 'reserved' or state['physical_started'] not in state['starts']
+            or end < state['observed_at']):
+        raise Stop('Unexpected robots reservation')
+    result = copy.deepcopy(state)
+    result.update(completed_physical_id=state['physical_id'],
+                  completed_logical_id=state['logical_id'],
+                  outcome='disconnected_before_status', completed=end, observed_at=end,
+                  not_before=max(state['not_before'], end + state['interval']),
+                  physical_pending=False, in_flight=False)
+    return validate(result)
 
 
 def wait_for_request(journal, inventory):
@@ -1157,6 +1231,9 @@ def _request(journal, url):
     journal.save(state)
     headers = {'User-Agent': USER_AGENT, 'Accept-Encoding': 'identity'}
     req = urllib.request.Request(url, headers=headers, method='GET')
+    if robots:
+        trace = {'opens': 0, 'origins': 0, 'reads': 0}
+        req._robots_trace = trace
     journal.verify()
     journal.verify_capture()
     if dict((k.casefold(), v) for k, v in req.header_items()).get(
@@ -1267,6 +1344,20 @@ def _request(journal, url):
             raise Stop('Explicit current REP refusal retained')
         return body
     except BaseException as error:
+        # A proven transport EOF still fails this collection. Only the next
+        # producer can try again, after its quiet interval and a fresh REP read.
+        if (robots and type(error) is http.client.RemoteDisconnected
+                and error is primary and error.__context__ is None and not GATE_FAILED
+                and trace == {'opens': 1, 'origins': 1, 'reads': 1, 'eof': error,
+                              'file_closed': True, 'connection_closed': True}
+                and response is None and 'status' not in receipt
+                and not receipt['headers'] and not receipt['segments']
+                and 0 <= receipt['completion'] - receipt['start'] < BODY_SECONDS
+                and state['physical_started'] <= receipt['wall_start'] <= receipt['wall_completion']
+                and state == journal.read()):
+            journal.verify_capture()
+            journal.save(disconnected_state(state, receipt['wall_completion']))
+            receipt['outcome'] = 'disconnected_before_status'
         if not isinstance(error, RateLimited):
             GATE_FAILED = True
         receipt['error'] = type(error).__name__
@@ -1602,49 +1693,37 @@ def owned_state(owner, *, approved_archive=None):
     return state
 
 
-GRAZ_DISCONNECT = (44188894402, 1, "db30ec233c7c1d879e973c2e693deec8602e6d0e")
+GRAZ_DISCONNECT = (51767498256, 1, "db5c15b17f8856a80e379a0191ea0849fa0c6399")
 
 
-def reviewed_disconnect(owner, state):
+def reviewed_disconnect(owner):
     """Settle only the reviewed robots EOF, retaining the actual physical start."""
     end, run, attempt, head = owner
-    expected_end = datetime.fromisoformat("2026-11-17T22:20:46+00:00").timestamp()
-    if (owner[1:] != GRAZ_DISCONNECT or end != expected_end
-            or digest(canonical(state)) !=
-            "12dbe402c9ba30a519e21c06f0764ecc443fc08de8b63c991f53487df0102de4"
-            or state["target"] != ROBOTS or state["blocked"]
-            or not state["physical_pending"] or not state["in_flight"]
-            or state["outcome"] != "reserved" or state["physical_started"] > end):
+    completed = "2026-12-25T10:05:40Z"
+    if owner[1:] != GRAZ_DISCONNECT or end != datetime.fromisoformat(completed).timestamp():
         raise Stop("Reviewed TU Graz disconnect does not match the stored reservation")
     endpoint = f"/actions/runs/{run}/attempts/{attempt}"
     prior = workflow_api(endpoint)
-    if (prior.get("workflow_id") != 421938207 or prior.get("head_sha") != head
-            or prior.get("conclusion") != "failure" or prior.get("run_attempt") != 1):
+    check_run(prior, _HISTORY_WORKFLOW, run, attempt, head)
+    if prior.get("status") != "completed" or prior.get("conclusion") != "failure":
         raise Stop("Unexpected TU Graz producer")
     jobs = workflow_api(endpoint + "/jobs?per_page=100")
     if jobs.get("total_count") != 1 or len(jobs.get("jobs", [])) != 1:
         raise Stop("Unexpected TU Graz job inventory")
     job = jobs["jobs"][0]
-    if (job["id"] != 134412688788 or job["run_id"] != run or job["head_sha"] != head
+    if (job["id"] != 160036817286 or job["run_id"] != run or job["head_sha"] != head
             or job["conclusion"] != "failure" or job["run_attempt"] != attempt
-            or job["completed_at"] != "2026-11-17T22:20:46Z"):
+            or job["status"] != "completed" or job["head_branch"] != "main"
+            or job["name"] != "collect" or job["completed_at"] != completed
+            or [s["name"] for s in job["steps"] if s["conclusion"] == "failure"]
+            != ["Collect and publish this source"]):
         raise Stop("Unexpected TU Graz disconnect job")
-    inventory = workflow_api(f"/actions/runs/{run}/artifacts?per_page=100")
-    if (inventory.get("total_count") != 1 or len(inventory.get("artifacts", [])) != 1
-            or inventory["artifacts"][0]["id"] != 14374749578
-            or inventory["artifacts"][0]["digest"] !=
-            "sha256:48ca624907d245b969614dfc35801d741422cbb155b205f044d9e8f808e47752"
-            or authenticated_source_hash(head) !=
-            "ca7a5515b9cc3d8641ae57d1e9685152fea7dac28a08c58aeb83237ab79c6455"):
+    # owned_state authenticates the adapter at head against the pinned ZIP.
+    state = owned_state(owner, approved_archive=(
+        17841945183, "sha256:47189a38221734ff159a8172ca7934ac85b07265461af4a3c816970a162b219c"))
+    if digest(canonical(state)) != "d8e8d159a0e660a5c6a3a8e2745d9d91d28bddeb5a0b7652524b3610f78139af":
         raise Stop("Unexpected TU Graz disconnect evidence")
-    result = copy.deepcopy(state)
-    result.update(completed_physical_id=state["physical_id"],
-                  completed_logical_id=state["logical_id"],
-                  outcome="disconnected_before_status", completed=end,
-                  observed_at=max(end, state["observed_at"]),
-                  not_before=max(state["not_before"], end + state["interval"]),
-                  physical_pending=False, in_flight=False)
-    return validate(result)
+    return disconnected_state(state, end)
 
 
 def verify_history_boundary(runs, current):
@@ -1718,6 +1797,8 @@ def hosted_floor(binding, owner):
                 or owner[0] != datetime.fromisoformat('2026-12-24T23:49:13Z').timestamp()):
             raise Stop('Unexpected dated predecessor')
         return start_dated_history()
+    if owner[1] == GRAZ_DISCONNECT[0]:
+        return reviewed_disconnect(owner)
     state = owned_state(owner)
     if state.get('history_start') != _HISTORY_START:
         raise Stop('Missing post-cutoff publisher provenance')
