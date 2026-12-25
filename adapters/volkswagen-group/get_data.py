@@ -425,6 +425,7 @@ def parse_detail(root, url, listing):
         not re.fullmatch(r"[1-9][0-9]*", identity)
         or company != "Volkswagen AG"
         or not title
+        or title != listing["title"].replace("\xad", "")
         or canonical != {url}
     ):
         raise AdapterError(
@@ -538,10 +539,32 @@ def read_terms(client, url):
     refusal = (r"unzulässig|untersagt|verboten|nicht gestattet|nicht erlaubt|"
                r"nur mit (?:vorheriger )?(?:zustimmung|genehmigung|erlaubnis)|"
                r"prohibited|not permitted|not allowed|without (?:prior )?consent")
+    # Exempt only an affirmative commercial-use subject and its own
+    # restriction. A bare "commercial" word, a negated qualifier or a
+    # coordinated independent automated-use prohibition is not an exemption.
+    commercial_only = re.compile(
+        r"\b(?:eine|die|jede)\s+(?:gewerbliche|kommerzielle)\s*,?\s*"
+        r"systematische\s+nutzung"
+        r"(?:\s+(?:der|dieser|von)\s+(?:webseiten?|websites?|internetseiten?)"
+        r"(?:\s+(?:der|von)\s+volkswagen(?:\s+ag)?)?)?"
+        r"\s+ist\s+ohne\s+(?:(?:vorherige|schriftliche|ausdrückliche)\s+)*"
+        r"(?:zustimmung|genehmigung|erlaubnis)"
+        r"(?:\s+(?:der|von)\s+volkswagen(?:\s+ag)?)?"
+        r"\s+(?:unzulässig|untersagt|verboten|nicht gestattet|nicht erlaubt)\b",
+        re.I,
+    )
     for clause in re.split(r"(?<=[.!?;])\s+", text):
-        if (re.search(automation, clause, re.I) and re.search(refusal, clause, re.I)
-                and not re.search(r"gewerblich\w*|kommerziell\w*|commercial", clause, re.I)):
-            raise Blocked(f"Explicit automated-use restriction at {urlsplit(url).path}")
+        if not (re.search(automation, clause, re.I) and re.search(refusal, clause, re.I)):
+            continue
+        match = commercial_only.search(clause)
+        if match:
+            remainder = clause[:match.start()] + clause[match.end():]
+            broader_scope = (r"\b(?:nicht|non|auch|unabhängig|jeglich\w*|"
+                             r"jede\w*|stets)\b")
+            if not re.search(f"(?:{automation}|{refusal}|{broader_scope})",
+                             remainder, re.I):
+                continue
+        raise Blocked(f"Explicit automated-use restriction at {urlsplit(url).path}")
     print(f"Read current public terms at {client.host}", flush=True)
 
 

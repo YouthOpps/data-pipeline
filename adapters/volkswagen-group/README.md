@@ -46,6 +46,7 @@ stop the affected collection.
    whole-document fingerprint. Literal posting URLs and native
    `customfield1` (JobID), `facility`, location and career-level fields identify
    the opportunity. Only genuinely published German locations are retained.
+   Native list and detail titles must agree after normalizing soft hyphens.
    Native expired-posting notices exclude withdrawals; an unexplained missing
    detail, incompatible scope or incomplete inventory fails rather than
    replacing good records. English aliases share the German JobID; location
@@ -56,7 +57,8 @@ stop the affected collection.
    `volkswagen-group|<native JobID>` and the existing first-seen dates.
    It maps the native career-level field, publishes concise German factual
    summaries and compatible objective qualification/document requirements,
-   and retains all supported dates and links. German date-only application
+   including semantically named eligibility sections; missing expected
+   qualification content fails. It retains all supported dates and links. German date-only application
    deadlines remain valid through the publisher's Europe/Berlin day. A
    posting publication date is not a deadline or an invented timestamp;
    absent deadlines stay unknown. Explicit expired windows do not publish.

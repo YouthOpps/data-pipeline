@@ -456,11 +456,18 @@ def summarize_detail(detail):
         sections.get("Anforderung an die Qualifikation", []),
     )
     if not qualifications:
-        qualifications = next(
-            (values for heading, values in sections.items()
-             if re.search(r"qualifikation|anforderungen|ihr profil", heading, re.I)),
-            [],
-        )
+        qualifications = [
+            value
+            for heading, values in sections.items()
+            if re.search(
+                r"qualifikation|anforderungen|ihr profil|voraussetzungen|"
+                r"was sie mitbringen", heading, re.I
+            )
+            for value in values
+        ]
+    qualifications = [value for value in qualifications if value.strip()]
+    if not qualifications:
+        raise AdapterError("Missing native qualification or eligibility section")
     documents = []
     benefits = sections.get("Das bieten wir", [])
     for heading, values in sections.items():
