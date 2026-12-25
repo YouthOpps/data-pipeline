@@ -48,77 +48,35 @@ _GITHUB = 'https://api.github.com/repos/YouthOpps/data-source'
 _PIPELINE = 'https://api.github.com/repos/YouthOpps/data-pipeline'
 _WORKFLOW_PATH = '.github/workflows/fetch-fr-paris-saclay-phd-track.yml'
 _ARTIFACT = 'fr-paris-saclay-phd-track-pacing-state'
-_HOSTED_DECISION = 'https://github.com/YouthOpps/data-pipeline/issues/424#issuecomment-6962775721'
-_HOSTED_SEED = {'blocked': False,
- 'completed': 1794954053.2868688,
- 'completed_logical_id': 'be0a43e255064ffbb20a2d0eba0ab1b1',
- 'completed_physical_id': 'fce062fb3bee44e49e2b9625018409cb',
- 'family': 'youthopps-saclay-publisher-v1',
- 'in_flight': False,
- 'interval': 12.2,
- 'inventory_completed': 1794954053.2868688,
- 'legacy_policy_history_unknown': True,
- 'legacy_rate_history_unknown': True,
- 'logical_id': 'be0a43e255064ffbb20a2d0eba0ab1b1',
- 'not_before': 1794954065.4868689,
- 'observed_at': 1794954053.2868688,
- 'outcome': 'response_assessed',
- 'page_interval': 30,
- 'physical_id': 'fce062fb3bee44e49e2b9625018409cb',
- 'physical_pending': False,
- 'physical_started': 1794954052.4062028,
- 'policy': {'body_sha256': '773fb8d35bb9a39d35335ee6db8dc5c912d2aacbfb823152d9c61cd647dd902d',
-            'legacy_allowed': True,
-            'new_allowed': True,
-            'status': 200,
-            'unavailable': False,
-            'url': 'https://www.universite-paris-saclay.fr/robots.txt'},
- 'rate_limit_strikes': 0,
- 'rate_limit_until': 0,
- 'rates': [],
- 'retained_eidos_rep': {'body_sha256': 'cfeed488bc3adaf5891974eb0667fcf96a4e4cd9849ebcaad39787c2e3c65be5',
-                        'legacy_allowed': True,
-                        'new_allowed': True,
-                        'status': 200,
-                        'unavailable': False,
-                        'url': 'https://eidos.universite-paris-saclay.fr/robots.txt'},
- 'schema': 1,
- 'starts': [1794949384.3112829,
-            1794949384.3135965,
-            1794949398.5969036,
-            1794949398.6021018,
-            1794953188.5664055,
-            1794953188.5680954,
-            1794953203.0309215,
-            1794953203.032766,
-            1794954037.2786708,
-            1794954037.2810295,
-            1794954037.281085,
-            1794954052.4062028,
-            1794954052.408576,
-            1794954052.4086194],
- 'target': 'https://www.universite-paris-saclay.fr/phd-track-programme-daccompagnement-vers-le-doctorat'}
-_HOSTED_LINEAGE = {'additional_start_observations': [1794949384.3112829,
-                                   1794949384.3135965,
-                                   1794949398.5969036,
-                                   1794949398.6021018,
-                                   1794953188.5664055,
-                                   1794953188.5680954,
-                                   1794953203.0309215,
-                                   1794953203.032766,
-                                   1794954037.2786708,
-                                   1794954037.2810295,
-                                   1794954037.281085,
-                                   1794954052.4062028,
-                                   1794954052.408576,
-                                   1794954052.4086194],
- 'artifact_id': 14376376506,
- 'artifact_sha256': 'sha256:3dbe9b472eb3fc1b7ac218f8cc10d6bb425229133eeecb5b7db8dd580f9ceca5',
- 'head_sha': 'c2cf54a5d4ee474de1b1aa0f36b1550053bdf51b',
- 'id': 44188888359,
- 'state_sha256': 'e0cb86687f219693201ff958a5b194f080a6f55bba031f547143b76753bd22ce',
- 'transfer_sha256': 'e0cb86687f219693201ff958a5b194f080a6f55bba031f547143b76753bd22ce',
- 'workflow_id': 421938159}
+_HOSTED_DECISION = 'https://github.com/YouthOpps/data-pipeline/issues/424#issuecomment-8063432062'
+_HISTORY_WORKFLOW = 421943254
+_RETAINED_HEAD = '3201d36c0d98e80a38620f3a8b8d71b95772c42d'
+_RETAINED_ARCHIVE = 'sha256:fbd0ce76b619aa54cdb69eefb38d9805d3f9f354eef619fe03ec4259b9229e5c'
+_RETAINED_STARTS = (
+    1794949384.3112829, 1794949384.3135965, 1794949398.5969036,
+    1794949398.6021018, 1794953188.5664055, 1794953188.5680954,
+    1794953203.0309215, 1794953203.032766, 1794954037.2786708,
+    1794954037.2810295, 1794954037.281085, 1794954052.4062028,
+    1794954052.408576, 1794954052.4086194, 1794954445.1347392,
+    1794954445.136327, 1794954445.136373, 1794954460.723864,
+)
+_HISTORY_START = {
+    'cutoff': '2026-12-25T00:00:00Z',
+    'history_incomplete': True,
+    'retained_run': 44189997897,
+    'retained_artifact': 14375524580,
+    'retained_state_sha256':
+        '3ad00905ad7dcbf171da2be29d5256f838e976ade7a38e4ef0ecc8cf427121e5',
+    'unassessed_request': {
+        'logical_id': '1d54f49bdf464aa4a6c4fbc1bb7935a9',
+        'physical_id': 'e8a46108173b45719e4e3a3a088b43d8',
+        'physical_started': 1794954460.723864,
+        'target': ENTRY,
+        'physical_pending': True,
+        'in_flight': True,
+        'outcome': 'reserved',
+    },
+}
 _QA_APPROVAL = None
 _QA_BRANCH = 'qa/424-saclay-phd-track-native'
 _QA_PATH = '.github/workflows/verify-saclay-phd-track-424.yml'
@@ -231,6 +189,10 @@ def validate(value):
             'blocked', 'logical_id', 'completed_logical_id', 'physical_id',
             'completed_physical_id', 'physical_started', 'target',
             'in_flight', 'physical_pending', 'outcome', 'rates', 'policy', 'retained_eidos_rep'}
+    if type(value) is dict and 'history_start' in value:
+        if canonical(value['history_start']) != canonical(_HISTORY_START):
+            raise Stop('Invalid historical source provenance')
+        keys.add('history_start')
     if type(value) is not dict or set(value) != keys:
         raise Stop('Unknown research state shape')
     if type(value['schema']) is not int or value['schema'] != 1:
@@ -264,6 +226,8 @@ def validate(value):
             or any(type(t) not in (int, float) or not math.isfinite(t)
                    or not 0 <= t <= MAX_CLOCK for t in starts)):
         raise Stop('Invalid timing observations')
+    if 'history_start' in value and not set(_RETAINED_STARTS).issubset(starts):
+        raise Stop('Lost historical publisher observations')
     if (any(t > value['observed_at'] for t in starts)
             or value['completed'] > value['observed_at']
             or value['inventory_completed'] > value['completed']
@@ -483,6 +447,7 @@ class Journal:
                      'rate_limit_until')
         if (any(value[k] < before[k] for k in monotonic)
                 or before['blocked'] and not value['blocked']
+                or before.get('history_start') != value.get('history_start')
                 or not retained_starts(before, value)
                 or any(rate not in value['rates']
                        for rate in before['rates'])):
@@ -1513,7 +1478,9 @@ def retained_starts(before, after):
 
 def cutoff_state(state):
     period = max(90 * 86400, *(rate['period'] for rate in state['rates']), 60)
-    state['starts'] = [s for s in state['starts'] if s > state['observed_at'] - period]
+    retained = _RETAINED_STARTS if 'history_start' in state else ()
+    state['starts'] = [s for s in state['starts']
+                       if s in retained or s > state['observed_at'] - period]
     return state
 
 
@@ -1626,7 +1593,7 @@ def authenticated_hosted_run():
     if not all(re.fullmatch(r'[1-9][0-9]*', value) for value in (run_id, attempt)):
         raise AdapterError('Malformed current workflow identity')
     definition = workflow_definition()
-    if definition['state'] != 'active':
+    if definition['state'] != 'active' or definition['id'] != _HISTORY_WORKFLOW:
         raise AdapterError('Hosted source workflow is not active')
     run_id, attempt = int(run_id), int(attempt)
     current = workflow_api(f'/actions/runs/{run_id}/attempts/{attempt}')
@@ -1676,13 +1643,20 @@ def job_epoch(value):
 def exact_predecessor(current):
     rows = inventory(current['workflow_id'])
     matching = [r for r in rows if r['id'] == current['id']]
-    if len(matching) != 1 or matching[0]['run_attempt'] != current['run_attempt']:
+    if (current['workflow_id'] != _HISTORY_WORKFLOW or len(matching) != 1
+            or matching[0]['run_attempt'] != current['run_attempt']
+            or matching[0]['head_sha'] != current['head_sha']
+            or matching[0]['status'] != 'in_progress'):
         raise AdapterError('Actual current workflow attempt missing from chronology')
     _, active = attempt_and_job(current, current['run_attempt'], 'in_progress')
     started_at = job_epoch(active['started_at'])
     completed = []
     for row in rows:
         verify_run(row, current['workflow_id'], row['id'], row['run_attempt'])
+        if row['id'] == _HISTORY_START['retained_run'] and (
+                row['run_attempt'] != 1 or row['status'] != 'completed'
+                or row['head_sha'] != _RETAINED_HEAD or row['conclusion'] != 'failure'):
+            raise AdapterError('Original producer changed or was rerun')
         if row['id'] == current['id']:
             last_attempt = row['run_attempt'] - 1
         elif row['status'] == 'completed':
@@ -1696,13 +1670,27 @@ def exact_predecessor(current):
             raise AdapterError('Another source execution may own publisher access')
         for attempt in range(1, last_attempt + 1):
             run, job = attempt_and_job(row, attempt, 'completed')
+            if run['id'] == _HISTORY_START['retained_run'] and (
+                    run['event'] != 'push' or run['conclusion'] != 'failure'
+                    or job['id'] != 134416528013 or job['conclusion'] != 'failure'
+                    or job['started_at'] != '2026-11-17T22:26:02Z'
+                    or job['completed_at'] != '2026-11-17T22:28:11Z'):
+                raise AdapterError('Unverified original PhD Track producer')
             began, ended = job_epoch(job['started_at']), job_epoch(job['completed_at'])
             if not 0 < began <= ended <= started_at:
                 raise AdapterError('Exact producer job has ambiguous chronology')
             completed.append((ended, run))
     if len({ended for ended, _ in completed}) != len(completed):
         raise AdapterError('Producer job completion order is ambiguous')
-    return max(completed, key=lambda item: item[0])[1] if completed else None
+    if not completed:
+        raise AdapterError('Missing established publisher history')
+    prior = max(completed, key=lambda item: item[0])[1]
+    if prior['id'] == _HISTORY_START['retained_run']:
+        if (len(rows) != 2 or len(completed) != 1 or current['run_attempt'] != 1
+                or job_epoch(current['created_at']) < job_epoch(_HISTORY_START['cutoff'])
+                or started_at < job_epoch(_HISTORY_START['cutoff'])):
+            raise AdapterError('The dated handoff requires the sole original producer')
+    return prior
 
 
 def approved_decision(value):
@@ -1710,64 +1698,53 @@ def approved_decision(value):
         r'https://github\.com/YouthOpps/data-pipeline/issues/424#issuecomment-[1-9][0-9]*', value))
 
 
-def transfer_qa_state():
-    """Transfer only the reviewed exact successful hosted QA owner's state."""
-    info = _HOSTED_LINEAGE
-    if (not approved_decision(_HOSTED_DECISION) or _HOSTED_SEED is None
-            or type(info) is not dict
-            or set(info) != {'id', 'workflow_id', 'head_sha', 'artifact_id',
-                             'artifact_sha256', 'state_sha256', 'transfer_sha256',
-                             'additional_start_observations'}
-            or any(type(info[key]) is not int or info[key] <= 0
-                   for key in ('id', 'workflow_id', 'artifact_id'))
-            or not re.fullmatch(r'[a-f0-9]{40}', info['head_sha'])
-            or not re.fullmatch(r'sha256:[a-f0-9]{64}', info['artifact_sha256'])
-            or digest(canonical(_HOSTED_SEED)) != info['transfer_sha256']):
-        raise AdapterError('Reviewed first hosted exact QA MAX is absent')
-    definition = workflow_api(f"/actions/workflows/{info['workflow_id']}")
-    if (definition.get('path') != _QA_PATH
-            or definition.get('id') != info['workflow_id']
-            or definition.get('state') != 'disabled_manually'):
-        raise AdapterError('Reviewed QA workflow is not retired')
-    current = workflow_api(f"/actions/runs/{info['id']}/attempts/1")
-    expected = {
-        'id': info['id'], 'run_attempt': 1, 'workflow_id': info['workflow_id'],
-        'path': _QA_PATH, 'head_branch': _QA_BRANCH, 'head_sha': info['head_sha'],
-        'event': 'push', 'status': 'completed', 'conclusion': 'success',
-    }
-    if (any(current.get(key) != value for key, value in expected.items())
-            or any(current.get(key, {}).get('full_name') != 'YouthOpps/data-pipeline'
-                   for key in ('head_repository', 'repository'))):
-        raise AdapterError('Reviewed exact QA run differs')
-    runs = workflow_api(f"/actions/workflows/{info['workflow_id']}/runs?per_page=2")
-    if (runs.get('total_count') != 1 or type(runs.get('workflow_runs')) is not list
-            or len(runs['workflow_runs']) != 1
-            or any(runs['workflow_runs'][0].get(k) != v for k, v in expected.items())):
-        raise AdapterError('Reviewed exact sole QA history differs')
-    result = workflow_api(f"/actions/runs/{info['id']}/attempts/1/jobs?per_page=2")
-    expected_job = {
-        'name': 'verify', 'run_id': info['id'], 'run_attempt': 1,
-        'head_sha': info['head_sha'], 'head_branch': _QA_BRANCH,
-        'status': 'completed', 'conclusion': 'success',
-    }
-    jobs = result.get('jobs')
-    if (result.get('total_count') != 1 or type(jobs) is not list or len(jobs) != 1
-            or any(jobs[0].get(k) != v for k, v in expected_job.items())):
-        raise AdapterError('Reviewed exact completed QA job differs')
-    state = owned_pacing_state(current, SOURCE_ID + '-qa-state-1', info)
-    if digest(canonical(state)) != info['state_sha256']:
-        raise AdapterError('Reviewed terminal QA state differs from original bytes')
-    # The native journal already acknowledged every review-relevant start.
-    # No observation or restrictive field may change in the handoff.
-    if state != _HOSTED_SEED or info['additional_start_observations'] != state['starts']:
-        raise AdapterError('Reviewed hosted state or acknowledged observations differ')
-    return validate(state)
+def history_floor(state):
+    """Keep unknown history, prior starts, policies, limits and all embargoes."""
+    validate(state)
+    if (digest(canonical(state)) != _HISTORY_START['retained_state_sha256']
+            or tuple(state['starts']) != _RETAINED_STARTS
+            or state['blocked'] or not state['policy']
+            or not state['policy']['new_allowed'] or not state['policy']['legacy_allowed']):
+        raise Stop('Unexpected historical publisher state or restriction')
+    cutoff = datetime.fromisoformat(_HISTORY_START['cutoff']).timestamp()
+    stamp = now()
+    if state['observed_at'] >= cutoff or stamp < cutoff:
+        raise Stop('Dated history boundary not reached')
+    result = copy.deepcopy(state)
+    result['history_start'] = copy.deepcopy(_HISTORY_START)
+    result['observed_at'] = stamp
+    result['not_before'] = max(state['not_before'], state['rate_limit_until'],
+                               cutoff + max(state['interval'], state['page_interval']),
+                               stamp + 60)
+    # The old reservation stays unresolved in history_start. No completion is
+    # inferred. The new journal has no transaction until the fresh REP check.
+    unresolved = _HISTORY_START['unassessed_request']
+    if (not state['in_flight'] or state['outcome'] != 'reserved'
+            or any(state[key] != value for key, value in unresolved.items())):
+        raise Stop('Unassessed historical reservation changed')
+    result.update(logical_id=None, completed_logical_id=None, physical_id=None,
+                  completed_physical_id=None, target=None, in_flight=False,
+                  physical_pending=False, outcome='initial_reviewed_state')
+    return validate(result)
 
 
 def restore_hosted_state(prior):
-    if prior is None:
-        return transfer_qa_state()
-    return owned_pacing_state(prior, f"{_ARTIFACT}-{prior['run_attempt']}")
+    """The first production job consumed the QA transfer. Never reuse that seed."""
+    if prior is None or prior['workflow_id'] != _HISTORY_WORKFLOW:
+        raise AdapterError('Missing established publisher history')
+    if prior['id'] == _HISTORY_START['retained_run']:
+        if (prior['head_sha'] != _RETAINED_HEAD or prior['run_attempt'] != 1
+                or prior['status'] != 'completed' or prior['conclusion'] != 'failure'):
+            raise AdapterError('Unexpected dated predecessor')
+        state = owned_pacing_state(prior, f'{_ARTIFACT}-1', {
+            'artifact_id': _HISTORY_START['retained_artifact'],
+            'artifact_sha256': _RETAINED_ARCHIVE,
+        })
+        return history_floor(state)
+    state = owned_pacing_state(prior, f"{_ARTIFACT}-{prior['run_attempt']}")
+    if state.get('history_start') != _HISTORY_START:
+        raise AdapterError('Missing post-cutoff publisher provenance')
+    return state
 
 
 def owned_pacing_state(prior, name, approved_artifact=None):
@@ -1786,12 +1763,15 @@ def owned_pacing_state(prior, name, approved_artifact=None):
             or not 0 < zip_size <= 32768 or not re.fullmatch(r'sha256:[0-9a-f]{64}', expected)
             or type(item.get('id')) is not int or item['id'] <= 0
             or item.get('workflow_run', {}).get('id') != prior['id']
-            or item.get('workflow_run', {}).get('head_sha') != prior['head_sha']):
+            or item.get('workflow_run', {}).get('head_sha') != prior['head_sha']
+            or item['workflow_run'].get('head_branch') != 'main'
+            or item['workflow_run'].get('repository_id') != 1163601208
+            or item['workflow_run'].get('head_repository_id') != 1163601208):
         raise AdapterError('Foreign or unavailable predecessor artifact')
     if approved_artifact and (
-            item['id'] != approved_artifact['artifact_id']
+            len(artifacts) != 1 or item['id'] != approved_artifact['artifact_id']
             or expected != approved_artifact['artifact_sha256']):
-        raise AdapterError('Reviewed QA artifact owner or digest differs')
+        raise AdapterError('Reviewed production artifact owner or digest differs')
     url = _PIPELINE + f"/actions/artifacts/{item['id']}/zip"
     code, headers, _ = request_bytes(url, maximum=10000, headers={
         'Authorization': 'Bearer ' + os.environ['GITHUB_TOKEN'],
@@ -1821,7 +1801,8 @@ def owned_pacing_state(prior, name, approved_artifact=None):
     }
     if (type(envelope) is not dict
             or set(envelope) != set(expected_owner) | {'state','state_sha256'}
-            or any(envelope[key] != value for key, value in expected_owner.items())
+            or any(type(envelope[key]) is not type(value) or envelope[key] != value
+                   for key, value in expected_owner.items())
             or digest(canonical(envelope['state'])) != envelope['state_sha256']):
         raise AdapterError('Owned pacing envelope differs from authenticated predecessor')
     return validate(envelope['state'])
@@ -2108,10 +2089,107 @@ def publish_files(snapshot, files):
                     "publish",
                 )
 
+# An authenticated floor may survive a snapshot read failure. Once collection
+# begins, only the terminal journal is eligible for upload.
+_PENDING_FLOOR = None
+_EXPORT_BINDING = None
+
+
+def export_identity(current):
+    """Compare local immutable execution identity with authenticated preflight."""
+    workflow, run = current['workflow_id'], current['id']
+    attempt, head = current['run_attempt'], current['head_sha']
+    expected = {
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_REPOSITORY": "YouthOpps/data-pipeline",
+        "GITHUB_REF": "refs/heads/main",
+        "GITHUB_WORKFLOW_REF": "YouthOpps/data-pipeline/" + _WORKFLOW_PATH + "@refs/heads/main",
+        "GITHUB_WORKFLOW_SHA": head,
+        "GITHUB_SHA": head,
+        "GITHUB_RUN_ID": str(run),
+        "GITHUB_RUN_ATTEMPT": str(attempt),
+        "GITHUB_JOB": "collect",
+    }
+    if any(os.environ.get(key) != value for key, value in expected.items()):
+        raise AdapterError("Original producer identity changed")
+    return workflow, run, attempt, head, source_sha()
+
+
+def restore_for_publication():
+    """Authenticate once before reading prior records, retaining all holds."""
+    global _EXPORT_BINDING, _PENDING_FLOOR
+    if (_EXPORT_BINDING is not None or _PENDING_FLOOR is not None or GATE_FAILED
+            or _HOSTED_EXPORT is not None or AUDIT["requests"] or AUDIT["persistence"]):
+        raise AdapterError("Publisher preflight cannot reenter")
+    stage = "producer"
+    try:
+        current = authenticated_hosted_run()
+        identity = export_identity(current)
+        stage = "history"
+        owner = exact_predecessor(current)
+        stage = "predecessor"
+        state = restore_hosted_state(owner)
+        if export_identity(current) != identity:
+            raise AdapterError("Producer changed while restoring predecessor")
+        encoded = canonical(validate(state))
+    except Exception as error:
+        # Diagnostic only. It never substitutes for the missing producer state.
+        print(json.dumps({
+            "event": "publisher_preflight_interruption",
+            "source": SOURCE_ID,
+            "stage": stage,
+            "error_type": type(error).__name__,
+            "run": os.environ.get("GITHUB_RUN_ID"),
+            "attempt": os.environ.get("GITHUB_RUN_ATTEMPT"),
+            "head": os.environ.get("GITHUB_SHA"),
+            "adapter_sha256": source_sha(),
+            "transport_entered": False,
+        }, sort_keys=True), file=sys.stderr, flush=True)
+        raise
+    _EXPORT_BINDING = identity
+    _PENDING_FLOOR = (current, owner, encoded)
+    if any(state[key] for key in ("blocked", "in_flight", "physical_pending")):
+        raise AdapterError("Newest publisher state has unresolved access restrictions")
+
+
+def take_publisher_floor():
+    """Consume the exact predecessor once, before the first durable reservation."""
+    global _PENDING_FLOOR
+    if _PENDING_FLOOR is None:
+        restore_for_publication()
+    current, owner, encoded = _PENDING_FLOOR
+    _PENDING_FLOOR = None
+    if export_identity(current) != _EXPORT_BINDING:
+        raise AdapterError("Producer binding changed before collection")
+    return current, owner, validate(json.loads(encoded))
+
+
+def finish_publication():
+    """Retain a restored floor only when collection was never entered."""
+    global _PENDING_FLOOR
+    if _PENDING_FLOOR is None:
+        export_pacing()
+        return
+    current, owner, encoded = _PENDING_FLOOR
+    _PENDING_FLOOR = None
+    if owner is None:
+        return
+    if (GATE_FAILED or _HOSTED_EXPORT is not None or AUDIT["requests"] or AUDIT["persistence"]
+            or export_identity(current) != _EXPORT_BINDING):
+        raise AdapterError("Cannot export the preflight floor after publisher activity")
+    state = validate(json.loads(encoded))
+    if canonical(state) != encoded:
+        raise AdapterError("Restored floor changed before export")
+    write_owned_state(current, state)
+    print(json.dumps({
+        "event": "publisher_preflight_retained",
+        "source": SOURCE_ID, "state_sha256": digest(encoded),
+        "transport_entered": False,
+    }, sort_keys=True), file=sys.stderr, flush=True)
+
+
 def hosted_authority():
-    current = authenticated_hosted_run()
-    owner = exact_predecessor(current)
-    retained = restore_hosted_state(owner)
+    current, owner, retained = take_publisher_floor()
     if retained['blocked'] or retained['in_flight'] or retained['physical_pending']:
         raise AdapterError('Newest owned publisher state is unresolved')
     stamp = now()
@@ -2278,8 +2356,10 @@ def retained_result():
         return
     authority, expected, retained, claim = _HOSTED_EXPORT
     current = authority['current']
-    if (qa_workflow_binding(admission=False) if authority['kind'] == 'qa'
-            else authenticated_hosted_run()) != current:
+    if authority['kind'] == 'qa':
+        if qa_workflow_binding(admission=False) != current:
+            raise AdapterError('Export ownership changed')
+    elif authority['kind'] != 'hosted' or export_identity(current) != _EXPORT_BINDING:
         raise AdapterError('Export ownership changed')
     with Journal(expected) as journal:
         if journal.ack != canonical(retained):
@@ -2303,7 +2383,13 @@ def export_pacing(owned=None):
         return
     if owned is not None and owned != result:
         raise AdapterError('Terminal ownership changed before export')
-    current, retained = result
+    write_owned_state(*result)
+
+
+def write_owned_state(current, retained):
+    """Write a verified state using the original workflow envelope."""
+    if _EXPORT_BINDING is not None and retained.get('history_start') != _HISTORY_START:
+        raise AdapterError('Export requires the original dated history')
     root = Path(os.environ['RUNNER_TEMP'])
     target = Path(os.environ['SACLAY_PACING_ARTIFACT_PATH'])
     if root.resolve() != root or target != root / 'pacing-state.json':
@@ -2362,17 +2448,21 @@ def main():
         return
     if os.environ.get('GITHUB_ACTIONS') != 'true':
         raise AdapterError('Publication requires the owning Actions execution')
-    if not approved_decision(_HOSTED_DECISION) or _HOSTED_LINEAGE is None or _HOSTED_SEED is None:
-        raise AdapterError('Production activation is OFF')
     try:
+        restore_for_publication()
         publish()
     finally:
-        export_pacing()
+        finish_publication()
 
 
 if __name__ == '__main__':
     try:
         main()
-    except Exception:
-        print('PhD Track collection or publication failed', file=sys.stderr)
+    except Exception as error:
+        # Keep raw publisher bodies, headers, tokens and exception text private.
+        fields = ('request_id', 'status', 'body_complete', 'closed',
+                  'read_error', 'close_error', 'completion_clock_error')
+        phases = [{key: receipt.get(key) for key in fields} for receipt in AUDIT['requests']]
+        print(json.dumps({'source': SOURCE_ID, 'failure_type': type(error).__name__,
+                          'publisher_phases': phases}), file=sys.stderr)
         sys.exit(1)
