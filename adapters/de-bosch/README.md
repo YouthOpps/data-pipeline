@@ -36,26 +36,40 @@ navigation, legal text or presentation do not by themselves reject a run.
    `YouthOppsBot/1.0 (+https://youthopps.org/bot/)`.
 2. [Robots](../../common/robots.py) checks each directory, detail and redirect
    on its own origin. A missing file (404 or 410) permits access. Explicit
-   refusals, challenges and applicable prohibitions result in `blocked`.
-   No other country site or vacancy portal is used to work around restrictions.
+   refusals, challenges and prohibitions on required routes result in
+   `blocked`. Optional disallowed links or their disallowed redirects are
+   skipped without requesting the prohibited route. Named programme details,
+   reviewed seed pages and advertised pagination are required. No other
+   country site or vacancy portal is used to work around restrictions.
 3. [get_data](get_data.py) reads the directories, known public detail routes,
    relevant linked student or graduate pages and same-origin pagination.
    The main content or document must reach its end. Each directory must have
    readable programme evidence, lead to such evidence within its own scope or
    explicitly list no programmes. A link alone cannot satisfy that requirement.
-   Headings and section boundaries keep facts with their programmes. A missing
-   advertised programme section stops publication. US internships and co-ops
-   remain separate identities. New tracks use a native section ID or detail
-   path where available, with a name fallback for shared pages.
+   Headings and section boundaries keep facts with their programmes. Every
+   named programme link must provide evidence of that programme (or a clear
+   empty result); another readable programme cannot substitute for it.
+   Unreadable advertised sections stop publication. Whole-name aliases retain
+   legacy identities, while a distinct named internship or trainee track is
+   not folded into the generic programme. US internships and co-ops remain
+   separate identities; explicitly shared requirements apply to both. New
+   tracks use their page and a unique native section ID or normalized name.
+   A directory and detail with the same normalized name are deduplicated.
    Linked named programmes can be added without an expected record count.
 4. [publish.py](publish.py) keeps the first 24 hexadecimal characters of
    SHA-256 over `de-bosch|<programme key>` and preserves matching first-seen
    timestamps. It publishes only concise supported facts and official links.
    An overview does not establish a current job or applicant citizenship.
-   Only explicit application availability establishes open status.
-   A future deadline alone leaves status unknown. Explicitly closed calls and
-   expired application deadlines are excluded. Date-only deadlines remain
-   valid through the end of the calendar day in UTC−12 when no zone is given.
+   Prioritize the currently stated programme-specific age, enrolment and
+   degree, grades, sponsorship, academic, experience and institute requirements over
+   generic programme descriptions. Only explicit application availability
+   establishes open status. A future deadline alone leaves status unknown.
+   Explicitly closed calls and expired application deadlines are excluded.
+   Date-only deadlines remain valid through the publisher's calendar day in
+   India, Singapore and South Africa. For country-wide US and Canadian
+   descriptions without a specified zone, use the latest ordinary country
+   day (Honolulu and Vancouver respectively); global and unspecified Africa
+   deadlines retain UTC−12. Explicit offset timestamps retain their instant.
 
 One [request timer](../../common/rate_limit.py) covers all six origins,
 including retries and redirects. The collector completes one origin before
