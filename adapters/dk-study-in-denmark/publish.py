@@ -48,8 +48,16 @@ def _summary(key, title, context):
 
     facts = []
     if key == "government":
-        if has(r"full[- ]degree") and has(r"non[- ]EU|outside (?:the )?EU"):
-            facts.append("The ministry describes support for full-degree students from outside the EU.")
+        # The introductory paragraph can mention Switzerland ambiguously.
+        if has(r"(?<!not )\b(?:a citizen of a country|citizenship) outside (?:the )?EU"
+               r"(?:\s*[,/]\s*| or )(?:the )?(?:EEA|European Economic Area)"
+               r"(?: \(EEA\))?(?:\s*/\s*|,? or )Switzerland\b"):
+            facts.append("Applicants must hold citizenship in a country outside the EU, "
+                         "the European Economic Area and Switzerland.")
+        else:
+            facts.append("Check the ministry’s citizenship requirements before applying.")
+        if has(r"\bfull[- ]degree (?:students?|programmes?|enrolment)\b"):
+            facts.append("The scholarships support full-degree study.")
         if has(r"tuition.{0,30}waiver|waiv.{0,35}tuition"):
             facts.append("Funding may include a tuition waiver.")
         if has(r"grant.{0,35}living (?:costs|expenses)"):
@@ -90,6 +98,10 @@ def _records(rows, previous, checked):
             continue
         key = row["track"]
         title = PROGRAMMES.get(key, row["heading"])
+        if key == "government" and re.search(
+            r"\bfor (?:highly qualified )?non[- ]EU\s*/\s*EEA students\b", row["heading"], re.I
+        ):
+            title += " for non-EU/EEA students"
         record_id = hashlib.sha256((SOURCE + "|" + key).encode()).hexdigest()[:24]
         categories = ["scholarships"]
         if key == "industrial-phd":
