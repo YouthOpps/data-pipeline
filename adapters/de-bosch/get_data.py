@@ -56,7 +56,8 @@ PROGRAMMES = {
     "ca": {"ca-gsp": (None, r"graduate specialist(?: program(?:me)?)?(?: \(gsp\))?|gsp")},
     "africa": {
         "africa-gep": (None, r"graduate experience(?: program(?:me)?)?(?: \(gep\))?|gep"),
-        "za-learnership": (None, r"(?:south african? )?learnerships?(?: program(?:me)?)?"),
+        "za-learnership": (None, r"(?:south african? )?learnerships?(?: program(?:me)?)?"
+                          r"|learnerships in south africa"),
     },
 }
 YOUTH = re.compile(

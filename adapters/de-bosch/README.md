@@ -77,7 +77,9 @@ navigation, legal text or presentation do not by themselves reject a run.
    detail routes remain subject to their own evidence checks.
    Whole-name aliases retain
    legacy identities, while a distinct named internship or trainee track is
-   not folded into the generic programme. US internships and co-ops remain
+   not folded into the generic programme. On the Africa directory, the
+   evidenced `Learnerships in South Africa` section shares the legacy identity
+   of its parent `Learnerships` label. US internships and co-ops remain
    separate identities; explicitly shared requirements apply to both. New
    tracks use their page and a unique native section ID or normalized name.
    A directory and detail with the same normalized name are deduplicated.
