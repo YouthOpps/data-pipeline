@@ -196,6 +196,13 @@ def _support_heading(title):
         r"what distinguishes you|who can apply|your tasks)\b", title, re.I))
 
 
+def _related_heading(title):
+    """A heading for related programme cards is not itself a programme."""
+    return bool(re.fullmatch(
+        r"(?:more|other|related) program(?:me)?s?"
+        r"(?: for (?:students|graduates|students and graduates))?", _title(title)))
+
+
 def _named(title, market):
     """Recognize programme names, never a generic navigation or requirement heading."""
     name = _title(title)
@@ -206,6 +213,7 @@ def _named(title, market):
         return False
     return bool(YOUTH.search(name) and PROGRAMME.search(name)
                 and not _support_heading(name)
+                and not _related_heading(name)
                 and not re.fullmatch(
                     r"(?:student|graduate|student and graduate|early career) program(?:me)?s?"
                     r"|program(?:me)?s? for (?:students|graduates|students and graduates)",
@@ -264,9 +272,29 @@ def _links(page, market, reviewed_navigation):
             yield target.geturl(), not expected, bool(expected), expected
 
 
+def _canonical_detail(page, market, title):
+    aliases = _legacy_keys(title, market)
+    return any(slug and page.url == HUBS[market][-1] + slug + "/"
+               for key, (slug, _) in PROGRAMMES[market].items() if key in aliases)
+
+
+def _detail_intro(title):
+    return bool(re.fullmatch(r"about (?:the |this |our )?program(?:me)?", _title(title)))
+
+
+def _detail_boundary(title):
+    """Exclude narrative and navigation sections from a dedicated H1's facts."""
+    name = _title(title)
+    return (_related_heading(title) or bool(re.search(
+        r"\b(?:videos?|testimonials?|alumni|perspectives|faqs?)\b"
+        r"|frequently asked questions", name)) or bool(re.fullmatch(
+        r"(?:work #likeabosch\s*[-—]\s*)?apply now", name)))
+
+
 def _context(page, index, market, dedicated=False):
     """Keep supporting headings within the named section, stop at another programme."""
-    level, _ = page.blocks[index]
+    level, title = page.blocks[index]
+    canonical_h1 = level == 1 and dedicated and _canonical_detail(page, market, title)
     lines = []
     boundary = False
     for rank, line in page.blocks[index + 1:]:
@@ -275,8 +303,12 @@ def _context(page, index, market, dedicated=False):
             continue
         if rank and (rank <= level or _named(line, market)):
             break
-        if rank and not _support_heading(line):
-            break
+        if rank:
+            if canonical_h1 and _detail_boundary(line):
+                break
+            if not _support_heading(line) and not (
+                    canonical_h1 and rank == 2 and _detail_intro(line)):
+                break
         if boundary and not rank and not dedicated:
             break
         boundary = False
@@ -388,6 +420,16 @@ def _sections(page, market):
     return {key: (name, facts) for key, (_, name, facts) in sections.items()}, advertised
 
 
+def _safe_heading(line):
+    # This is public heading text, not the response body. Never log
+    # email addresses, URLs, credential assignments or opaque identifiers.
+    if re.search(r"\b(?:password|secret|token|credential|authorization)\s*[:=]",
+                 line, re.I):
+        return "[redacted heading]"
+    line = re.sub(r"https?://\S+|\S+@\S+|[A-Za-z0-9_=-]{24,}", "[redacted]", line)
+    return line[:120]
+
+
 def _log_missing_programme(page, market, key):
     """Distinguish a missing name from an unreadable named section in Actions."""
     alias = PROGRAMMES[market][key][1]
@@ -397,16 +439,6 @@ def _log_missing_programme(page, market, key):
                           for rank, line in page.blocks)
     print(f"Required programme evidence missing: {key} at {urlsplit(page.url).path}; "
           f"{len(headings)} headings, {inline_mentions} inline name mentions", flush=True)
-
-    def safe_heading(line):
-        # This is public heading text, not the response body. Never log
-        # email addresses, URLs, credential assignments or opaque identifiers.
-        if re.search(r"\b(?:password|secret|token|credential|authorization)\s*[:=]",
-                     line, re.I):
-            return "[redacted heading]"
-        line = re.sub(r"https?://\S+|\S+@\S+|[A-Za-z0-9_=-]{24,}",
-                      "[redacted]", line)
-        return line[:120]
 
     # Include any likely programme-label variants and the leading hierarchy;
     # rank, exact alias and scoped evidence distinguish the parser's gates.
@@ -419,7 +451,7 @@ def _log_missing_programme(page, market, key):
     for index, rank, title in selected:
         exact = key in _legacy_keys(title, market)
         facts = _context(page, index, market, dedicated=exact)
-        print(f"  h{rank} {safe_heading(title)!r}; exact_alias={exact}, "
+        print(f"  h{rank} {_safe_heading(title)!r}; exact_alias={exact}, "
               f"support_heading={_support_heading(title)}, "
               f"context_chars={len(facts)}, scoped_evidence={_has_evidence(facts)}",
               flush=True)
@@ -591,4 +623,12 @@ def get_data(client, market):
         records[row["key"]] = row
     print(f"Read {len(seen)} public pages at {client.host}, found {len(records)} programmes",
           flush=True)
+    if market == "global":
+        # Identify additional global records without logging source prose or
+        # unreviewed route components, even if a later market fails.
+        for row in list(records.values())[:8]:
+            name = _safe_heading(row["name"] or row["key"])
+            route = (urlsplit(row["url"]).path if row["url"] in reviewed
+                     else "discovered page")
+            print(f"  Global programme: {name!r} at {route}", flush=True)
     return list(records.values()), len(seen)
