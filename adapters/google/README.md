@@ -97,6 +97,10 @@ Numeric product names and slash-separated numeric versions remain separate
 groups only for unambiguous other crawlers. Invalid wildcard, ambiguous
 YouthOpps or oversized product tokens stop the policy check. Both YouthOppsBot
 and YouthOpps checks and the global rate-directive stop still apply.
+Every consecutive user-agent in a group shares its rules, including those
+after position 32. Blank lines and comments do not end a group.
+The entire file is bounded to 65,536 bytes and 2,048 lines. Each token is checked individually. The 100-group and 512-rule
+limits still apply.
 
 An unresolved logical owner with a trusted physical journal produces a
 `google-pending-review-<attempt>` diagnostic archive. A completed REP transport
@@ -380,20 +384,24 @@ Old records may expire. A new attempt on an old run still blocks.
 
 ## Google robots review on December 25, 2026
 
-[Issue #658](https://github.com/YouthOpps/data-pipeline/issues/658) covers
-[one failed producer](https://github.com/YouthOpps/data-pipeline/actions/runs/51767498349/job/160036817490).
-The 229th physical request completed. An unrecognized user-agent on line
-271 left its robots decision open. A fresh main push or manual run can
-resume only that logical owner after checking the exact producer code, job,
-sole ZIP 17840812911, member bytes and journal. The 228 original starts,
-229th reservation, timing bounds and unresolved owner survive restoration.
+[Issue #658](https://github.com/YouthOpps/data-pipeline/issues/658) tracks
+one unresolved policy decision across two completed requests. The
+[first producer](https://github.com/YouthOpps/data-pipeline/actions/runs/51767498349/job/160036817490)
+could not parse a product token on line 271. The
+[second producer](https://github.com/YouthOpps/data-pipeline/actions/runs/51770129326/job/160045241591)
+received the same HTTP 200 body and reached the former group limit on
+line 302. Neither request established permission to fetch content.
 
-The first publisher request remains a direct GET of
-`https://www.google.com/robots.txt` under the normal startup quiet period
-and durable pacing. It must return a fresh, fully assessed HTTP 200 response
-with the same body SHA-256. Full policy parsing and both target decisions
-must succeed before the original owner closes. The new reservation remains
-in the history alongside the prior 229. A changed response or unresolved
-policy blocks content and retains a separate review record. A subsequent
-producer must use its own ordinary authenticated pacing archive. The
-collection routes, expiry rules and atomic publication remain unchanged.
+A fresh main push or manual run can resume only the original logical
+owner after checking the second producer's exact code, job, sole ZIP
+17842192673, member bytes, journal and robots receipt. The first request
+remains a direct GET of `https://www.google.com/robots.txt` under the
+normal startup quiet period and durable pacing. It must return a fresh,
+fully assessed HTTP 200 response with the same body SHA-256. Full policy
+parsing and both target decisions must succeed before the owner closes.
+
+The immutable baseline of 228 starts, both earlier reservations and the
+fresh check remain in the history. A changed response or unresolved policy
+blocks content and retains a separate review record. A subsequent producer
+must supply its own ordinary authenticated pacing archive. The collection
+routes, expiry rules and atomic publication remain unchanged.

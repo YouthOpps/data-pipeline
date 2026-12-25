@@ -652,7 +652,7 @@ def pace(*, inventory=False):
             time.sleep(wait)
         now = time.time()
         ident = os.urandom(16).hex()
-        if ident == state["request_id"]:
+        if ident == state["request_id"] or ident in _REVIEW_RECEIPTS:
             raise AdapterError("Google physical identity collision", "access")
         state.update(
             request_id=ident,
@@ -661,16 +661,17 @@ def pace(*, inventory=False):
             request_inventory=inventory,
             observed_at=max(state["observed_at"], now),
         )
-        # Keep the signed baseline immutable. Preserve the reviewed physical
-        # start and its first fresh REP observation beyond the rolling window.
+        # Keep both reviewed reservations and the first subsequent REP
+        # observation beyond the rolling window. Never edit the signed seed.
         retained = []
         if os.environ.get("GITHUB_ACTIONS") == "true":
+            if not set(_REVIEW_STARTS).issubset(state["starts"]):
+                raise AdapterError("Google review reservations missing", "access")
             retained = list(_GOOGLE407_HOSTED_STATE["starts"])
-            if _REVIEW_START in state["starts"]:
-                retained.append(_REVIEW_START)
-                following = [v for v in state["starts"] if v > _REVIEW_START]
-                if following:
-                    retained.append(min(following))
+            retained.extend(_REVIEW_STARTS)
+            following = [v for v in state["starts"] if v > _REVIEW_STARTS[-1]]
+            if following:
+                retained.append(min(following))
         state["starts"] = sorted(set(
             retained + [v for v in starts if v > now - 60] + [now]
         ))
@@ -1957,17 +1958,20 @@ def verify_december_history(rows):
     return successor
 
 
-# Issue #658 covers this single assessed transport, never an arbitrary
-# pending journal. No robots decision was reached by this producer.
+# Issue #658 pins two completed robots responses under one unresolved
+# policy owner. Only the newest authenticated receipt can authorize a recheck.
 _REVIEW_OWNER = (
-    51767498349, 1, SOURCE_ID, "db5c15b17f8856a80e379a0191ea0849fa0c6399"
+    51770129326, 1, SOURCE_ID, "b0835d9bd6b55ad0c4ac1143b4291b786f1f3f87"
 )
-_REVIEW_ARCHIVE = 17840812911
+_REVIEW_ARCHIVE = 17842192673
 _REVIEW_ZIP = (
-    "sha256:f45f553e72443d9a4276f3ebf7ddbb2dba18cce8bd39c8459f1ed33224bfcc69"
+    "sha256:d6af8f25434246985575158accf8bb755e7cbf76c931f3ea9f22ffd92fcd378b"
 )
-_REVIEW_START = 1798193128.9075148
-_REVIEW_RECEIPT = "09dd1602263a782ecac1a00e239df90c"
+_REVIEW_STARTS = (1798193128.9075148, 1798194374.3088036)
+_REVIEW_RECEIPTS = (
+    "09dd1602263a782ecac1a00e239df90c",
+    "d4635260cf9465dbddc46cf6967e3812",
+)
 _REVIEW_FLIGHT = "aaad45a400e29b7bd87b445d43eecc6f"
 _REVIEW_ROBOTS = "https://www.google.com/robots.txt"
 _REVIEW_BODY = "7c4296648e493c8d559002f03311bf44c2426ca6d5f056c53c629093e3f404f5"
@@ -1993,7 +1997,7 @@ def verify_review_owner(artifacts):
         or item.get("id") != _REVIEW_ARCHIVE
         or item.get("digest") != _REVIEW_ZIP
         or item.get("expired") is not False
-        or item.get("size_in_bytes") != 2055
+        or item.get("size_in_bytes") != 2232
         or owner.get("id") != run_id or owner.get("head_sha") != head
         or owner.get("head_branch") != "main"
         or owner.get("repository_id") != 1163601208
@@ -2012,13 +2016,13 @@ def verify_review_owner(artifacts):
         raise AdapterError("Reviewed Google run changed", "access")
     job = jobs["jobs"][0]
     if (
-        job["id"] != 160036817490 or job["run_id"] != run_id
+        job["id"] != 160045241591 or job["run_id"] != run_id
         or job["run_attempt"] != 1 or job["head_branch"] != "main"
         or job["head_sha"] != head or job["name"] != "collect"
         or job["status"] != "completed" or job["conclusion"] != "failure"
-        or job["completed_at"] != "2026-12-25T10:05:37Z"
+        or job["completed_at"] != "2026-12-25T10:26:38Z"
         or hashlib.sha256(verified_source(head)).hexdigest()
-        != "e6f36aaa588094a674719eab49cd6059dae917d27ccc4e361dfc759a57a47b2a"
+        != "ed063d7791642c47d46e93dc036b43393770154869fe466cce48153a21426fdb"
     ):
         raise AdapterError("Reviewed Google producer changed", "access")
 
@@ -2030,7 +2034,7 @@ def reviewed_pending_state(artifacts):
         _REVIEW_ARCHIVE, _REVIEW_ZIP, "google-pending-review.json"
     )
     if hashlib.sha256(raw).hexdigest() != (
-        "b170c96aeb9f72bd7e01e7598bc6597e5234355eeb6c5e3f2b4c29997d1ff00f"
+        "d80722475e50c5a2333210b6c1d66a192144016ecb8d728c8c5a134b798ab89e"
     ):
         raise AdapterError("Reviewed Google member changed", "access")
     envelope = json.loads(raw)
@@ -2039,21 +2043,26 @@ def reviewed_pending_state(artifacts):
         "purpose": "manual-review-only", "repository": "YouthOpps/data-pipeline",
         "source": SOURCE_ID, "head_sha": _REVIEW_OWNER[3],
         "run_id": _REVIEW_OWNER[0], "run_attempt": 1,
+        "robots_receipt": {
+            "url": _REVIEW_ROBOTS, "target": WEBSITE_URL, "status": 200,
+            "request_id": _REVIEW_RECEIPTS[-1], "body_sha256": _REVIEW_BODY,
+        },
     } or hashlib.sha256(canonical_state(state)).hexdigest() != (
-        "578911b4776c25640dd99309f1b6f3cbe0620dcc815c9cf67e14349d52ac2bd1"
+        "db8b8071299f2b98ad9ef85e118490334996d448731d0e56226b577d5eb4e1fc"
     ):
         raise AdapterError("Reviewed Google policy receipt changed", "access")
     floor = approved_hosted_floor()
     if (
-        state["starts"] != floor["starts"] + [_REVIEW_START]
+        state["starts"] != floor["starts"] + list(_REVIEW_STARTS)
         or not state["in_flight"] or state["blocked"]
         or state["flight_id"] != _REVIEW_FLIGHT
         or state["completed_flight_id"] == _REVIEW_FLIGHT
         or state["request_outcome"] != "response_assessed"
-        or state["request_id"] != _REVIEW_RECEIPT
-        or state["completed_request_id"] != _REVIEW_RECEIPT
-        or state["request_inventory"] or state["request_started"] != _REVIEW_START
-        or state["completed"] != 1798193130.265079
+        or state["request_id"] != _REVIEW_RECEIPTS[-1]
+        or state["completed_request_id"] != _REVIEW_RECEIPTS[-1]
+        or state["request_inventory"]
+        or state["request_started"] != _REVIEW_STARTS[-1]
+        or state["completed"] != 1798194391.153439
         or any(state[k] < floor[k] for k in _TIMING_LIMITS)
     ):
         raise AdapterError("Unassessed Google review owner", "access")
@@ -2953,15 +2962,8 @@ def groups(body):
     agents = []
     rules = []
     directives = False
-    for line_number, line in enumerate(lines + [""], start=1):
+    for line_number, line in enumerate(lines, start=1):
         line = line.split("#", 1)[0].strip()
-        if not line:
-            if agents and directives:
-                result.append((agents, rules))
-                agents = []
-                rules = []
-                directives = False
-            continue
         if ":" not in line:
             continue
         key, value = (v.strip() for v in line.split(":", 1))
@@ -2972,11 +2974,9 @@ def groups(body):
                 agents = []
                 rules = []
                 directives = False
+            # The byte and line limits already bound the full group.
+            # Every consecutive agent shares all its following rules.
             agents.append(robots_agent(value, line_number))
-            if not len(agents) <= 32:
-                raise AdapterError(
-                    f"Robots group exceeds user-agent bound at line {line_number}", "access"
-                )
         elif key in {"allow", "disallow"} and agents:
             directives = True
             if not value:
@@ -2998,6 +2998,8 @@ def groups(body):
                 )
         elif agents:
             directives = True
+    if agents and directives:
+        result.append((agents, rules))
     if not len(result) <= 100:
         raise AdapterError("Robots policy exceeds group bound", "access")
     return result
@@ -5772,7 +5774,7 @@ def policy_operation(*, recheck=False):
     try:
         yield
         if recheck and (
-            _REQUEST_STARTS != 1 or _LAST_RESPONSE_RECEIPT == _REVIEW_RECEIPT
+            _REQUEST_STARTS != 1 or _LAST_RESPONSE_RECEIPT in _REVIEW_RECEIPTS
             or not _LAST_RESPONSE_RECEIPT
             or _REP_TARGETS.get(WEBSITE_URL) != {
                 "status": 200, "body_sha256": _REVIEW_BODY,
@@ -5808,9 +5810,9 @@ def policy_operation(*, recheck=False):
                             or recheck and (
                                 state["flight_id"] != _REVIEW_FLIGHT
                                 or state["request_id"] != _LAST_RESPONSE_RECEIPT
-                                or state["request_started"] <= _REVIEW_START
+                                or state["request_started"] <= _REVIEW_STARTS[-1]
                                 or state["request_started"] not in state["starts"]
-                                or _REVIEW_START not in state["starts"]
+                                or not set(_REVIEW_STARTS).issubset(state["starts"])
                                 or state["request_inventory"] or state["blocked"]
                             )
                             or _ACTIVE_REQUEST_ID is not None
@@ -6157,8 +6159,8 @@ def hosted_floor(incoming, latest):
         return incoming
     approved = approved_hosted_floor()
     if latest[0] > _REVIEW_OWNER[0] and (
-        _REVIEW_START not in incoming["starts"]
-        or not any(t > _REVIEW_START for t in incoming["starts"])
+        not set(_REVIEW_STARTS).issubset(incoming["starts"])
+        or not any(t > _REVIEW_STARTS[-1] for t in incoming["starts"])
     ):
         raise AdapterError("Google review reservations missing", "access")
     if latest == _LEGACY_OWNER:
