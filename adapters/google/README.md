@@ -382,26 +382,43 @@ The scanner checks the frozen records by run ID, attempt, revision and
 conclusion. It checks the most recent completed attempt of each later run.
 Old records may expire. A new attempt on an old run still blocks.
 
-## Google robots review on December 25, 2026
+## Google policy and material review on December 25, 2026
 
 [Issue #658](https://github.com/YouthOpps/data-pipeline/issues/658) tracks
-one unresolved policy decision across two completed requests. The
+an initially unresolved policy decision across two completed requests. The
 [first producer](https://github.com/YouthOpps/data-pipeline/actions/runs/51767498349/job/160036817490)
 could not parse a product token on line 271. The
 [second producer](https://github.com/YouthOpps/data-pipeline/actions/runs/51770129326/job/160045241591)
 received the same HTTP 200 body and reached the former group limit on
 line 302. Neither request established permission to fetch content.
 
-A fresh main push or manual run can resume only the original logical
-owner after checking the second producer's exact code, job, sole ZIP
-17842192673, member bytes, journal and robots receipt. The first request
-remains a direct GET of `https://www.google.com/robots.txt` under the
-normal startup quiet period and durable pacing. It must return a fresh,
-fully assessed HTTP 200 response with the same body SHA-256. Full policy
-parsing and both target decisions must succeed before the owner closes.
+The [third producer](https://github.com/YouthOpps/data-pipeline/actions/runs/51771369210/job/160049277659)
+completed that fresh robots review and reached content. A subsequent
+material parser rejected duplicate attributes after the physical response
+closed. Its separate policy decision remains unknown. The sole archive
+17843143125 binds this historical decision to the exact code, terminal job,
+attempt, member and journal. The historical owner
+`6014819ea5719e84e9e774de1e02e4ed` is never credited with completion.
 
-The immutable baseline of 228 starts, both earlier reservations and the
-fresh check remain in the history. A changed response or unresolved policy
-blocks content and retains a separate review record. A subsequent producer
-must supply its own ordinary authenticated pacing archive. The collection
-routes, expiry rules and atomic publication remain unchanged.
+A main push or manual run can start a new policy decision only from that
+verified transition on a clean runner. The 236 reservations, last assessed
+physical receipt, previous completed decision, unknown history flags and
+strongest limits survive. The next request waits at least a full inventory
+interval after the earlier job ended at 10:39:51 UTC and observes the normal
+startup quiet period. Each subsequent producer must supply its own ordinary
+authenticated pacing archive, including after a zero-request snapshot stop.
+
+Fresh target-specific robots decisions, complete response assessment,
+document boundaries, challenges, metadata, headings, visible access
+language and durable receipt ownership precede closure. Only unqualified
+`all`, `index` and `follow` crawler directives pass without review on
+programme pages. Terms and redirects still require their exact checks.
+Ambiguous embedded access language requires the exact previously reviewed
+material and heading. An outer access notice always stops collection.
+
+For a policy-clear embedded page the normal pacing journal closes before
+editorial validation. Duplicate attributes still stop collection and log
+only the configured URL and response SHA-256. A changed material fingerprint
+still requires factual review. Neither failure publishes changed records or
+initiates an automatic retry. A separate policy or transport failure keeps
+its own hold or unresolved owner.
