@@ -88,7 +88,7 @@ class Client:
                     if response.status in (401, 403, 429, 451):
                         return response.status, response.headers, b""
                     data = response.read()
-                    if response.headers.get("Content-Encoding") == "gzip":
+                    if data.startswith(b"\x1f\x8b") or response.headers.get("Content-Encoding") == "gzip":
                         data = gzip.decompress(data)
                     return response.status, response.headers, data
             except (OSError, HTTPException) as error:

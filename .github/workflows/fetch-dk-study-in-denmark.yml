@@ -9,7 +9,6 @@ on:
   schedule:
     - cron: '47 8 * * *'
 permissions:
-  actions: read
   contents: read
 concurrency:
   group: youthopps-dk-study-in-denmark-publisher-v1
@@ -17,16 +16,24 @@ concurrency:
   cancel-in-progress: false
 jobs:
   collect:
-    if: github.repository == 'YouthOpps/data-pipeline' && github.ref == 'refs/heads/main' && true
+    if: github.repository == 'YouthOpps/data-pipeline' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Create data-source publication token
-        id: data-token
+      - name: Check HTTP and robots, then collect the funding inventory
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B adapters/dk-study-in-denmark/main.py collect
+      - name: Create the data-source publication token
+        id: token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
         with:
           app-id: ${{ vars.WEBSITE_APP_ID }}
@@ -34,28 +41,7 @@ jobs:
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish this source
-        id: collect
+      - name: Format and publish the source outcome
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          STUDY_DENMARK_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
-          DATA_SOURCE_TOKEN: ${{ steps.data-token.outputs.token }}
-        run: python -B adapters/dk-study-in-denmark/adapter.py --publish
-      - name: Retain this exact attempt's pacing state
-        if: always() && steps.collect.outputs.pacing_ready == 'true'
-        id: pacing_upload
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: dk-study-in-denmark-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
-      - name: Retry the same immutable pacing upload after an upload failure
-        if: always() && steps.pacing_upload.outcome == 'failure'
-        uses: actions/upload-artifact@v4
-        with:
-          name: dk-study-in-denmark-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
+          DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
+        run: python -B adapters/dk-study-in-denmark/main.py publish
