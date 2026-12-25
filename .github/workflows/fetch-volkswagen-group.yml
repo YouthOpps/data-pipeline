@@ -12,7 +12,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: youthopps-volkswagen-group-publisher-v1
@@ -21,49 +20,32 @@ concurrency:
 
 jobs:
   collect:
-    if: >-
-      github.repository == 'YouthOpps/data-pipeline' &&
-      github.ref == 'refs/heads/main'
+    if: github.repository == 'YouthOpps/data-pipeline' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 155
+    env:
+      PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Discover data-source App installation
-        id: publication
-        uses: actions/create-github-app-token@v2
+      - name: Check HTTP and robots, then collect Volkswagen AG opportunities
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B adapters/volkswagen-group/main.py collect
+      - name: Create the data-source publication token
+        id: token
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
         with:
           app-id: ${{ vars.WEBSITE_APP_ID }}
           private-key: ${{ secrets.WEBSITE_APP_PRIVATE_KEY }}
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish reviewed source
-        id: collect
-        run: python -B adapters/volkswagen-group/adapter.py --publish
+      - name: Format and publish the source outcome
         env:
-          WEBSITE_APP_ID: ${{ vars.WEBSITE_APP_ID }}
-          WEBSITE_APP_INSTALLATION_ID: ${{ steps.publication.outputs.installation-id }}
-          WEBSITE_APP_PRIVATE_KEY: ${{ secrets.WEBSITE_APP_PRIVATE_KEY }}
-          GITHUB_TOKEN: ${{ github.token }}
-          VOLKSWAGEN_GROUP_PACING_BOOTSTRAP: '{"schema":1,"family":"youthopps-volkswagen-group-publisher-v1","not_before":1791665770.16655,"evidence":"https://github.com/YouthOpps/data-pipeline/issues/117#issuecomment-6102086900"}'
-          VOLKSWAGEN_GROUP_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
-      - name: Preserve inert publisher pacing state
-        id: pacing_upload
-        if: always() && steps.collect.outputs.pacing_ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: volkswagen-group-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
-      - name: Retry failed pacing upload for this attempt
-        if: always() && steps.pacing_upload.outcome == 'failure' && steps.collect.outputs.pacing_ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: volkswagen-group-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
+          DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
+        run: python -B adapters/volkswagen-group/main.py publish
