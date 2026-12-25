@@ -1958,10 +1958,6 @@ def verify_december_history(rows):
 _REVIEW_OWNER = (
     51771369210, 1, SOURCE_ID, "980b9d354a3319d58e96d028b384519af3b9c5d7"
 )
-_REVIEW_ARCHIVE = 17843143125
-_REVIEW_ZIP = (
-    "sha256:1e6b2c2cb45061a09dcafddf090cf796fb9cac7b243b8d3aaf949546a784aec8"
-)
 _REVIEW_STARTS = (
     1798193128.9075148, 1798194374.3088036, 1798194975.1279356,
     1798195136.716059, 1798195149.1312096, 1798195161.504526,
@@ -1979,99 +1975,148 @@ _RESTORED_OWNER = None
 _REP_RECEIPT = None
 
 
-def verify_review_owner(artifacts):
-    """Pin the failed job, exact code, sole ZIP and current hosted owner."""
-    run_id, _, _, head = _REVIEW_OWNER
-    current, attempt, revision = hosted_owner()
+# The latest policy failure is a real permission stop. Its diagnostic ZIP
+# may only be copied forward, never installed as an operational journal.
+_HOLD_OWNER = (
+    51773240844, 1, SOURCE_ID, "b9ae1c4f55b736316d026d183f136ec59c2e7409"
+)
+_HOLD_ORIGIN = {
+    "run_id": _HOLD_OWNER[0], "run_attempt": 1, "head_sha": _HOLD_OWNER[3],
+    "job_id": 160055416816, "completed_at": "2026-12-25T10:55:41Z",
+    "producer_source_sha256": "ae062176bbe82a724a6a5100e757f9350b07aeed9a0ce6b9109528f43767ea0e",
+    "artifact_id": 17843383379, "size_in_bytes": 2187,
+    "digest": "sha256:2ff53cf74fb115fa047083bef5fce3856da142ef95d7dfc1dea37190966d5ac8",
+    "member_sha256": "27b929d918f9db0470c92252976a405bf5aa6ce830324b565c487f05be136b6c",
+    "state_sha256": "81362ccd8b7aa1444c2cd9c6d597aad1988d64fa5c30dcfa5021ebb07ffb6f45",
+}
+
+
+class PolicyReviewPending(AdapterError):
+    """The known policy decision is unresolved and remains manual-only."""
+
+
+def held_record(owner, job_id, producer, state):
+    """Preserve the exact original serialization of the pending journal."""
+    state = validate_budget(state)
     if (
-        current <= run_id or attempt != 1
-        or _HOSTED_IDENTITY != (current, attempt, SOURCE_ID, revision)
-        or os.environ.get("GITHUB_EVENT_NAME") not in ("push", "workflow_dispatch")
-        or len(artifacts) != 1
+        hashlib.sha256(canonical_state(state)).hexdigest() != _HOLD_ORIGIN["state_sha256"]
+        or hashlib.sha256(json.dumps(state).encode()).hexdigest()
+        != "24f0ab8774afb24916bf599c68b9045bd2e8c2d512d00c7170d17cb264f75e44"
+        or not state["in_flight"] or state["flight_kind"] != "policy"
+        or state["flight_id"] != "e530c6196e54e0b0f1fd1822a61900f7"
+        or len(state["starts"]) != 242
     ):
-        raise AdapterError("Unexpected Google history transition context", "access")
-    item = artifacts[0]
-    owner = item.get("workflow_run", {})
-    if (
-        item.get("name") != "google-pending-review-1"
-        or item.get("id") != _REVIEW_ARCHIVE
-        or item.get("digest") != _REVIEW_ZIP
-        or item.get("expired") is not False
-        or item.get("size_in_bytes") != 2132
-        or owner.get("id") != run_id or owner.get("head_sha") != head
-        or owner.get("head_branch") != "main"
-        or owner.get("repository_id") != 1163601208
-        or owner.get("head_repository_id") != 1163601208
+        raise AdapterError("Held Google policy journal changed", "access")
+    record = {
+        "purpose": "manual-review-only", "repository": "YouthOpps/data-pipeline",
+        "source": SOURCE_ID, "head_sha": owner[3], "run_id": owner[0],
+        "run_attempt": owner[1], "pending_journal": state, "robots_receipt": None,
+    }
+    if owner != _HOLD_OWNER:
+        record.update(job_id=job_id, producer_source_sha256=producer, origin=_HOLD_ORIGIN)
+    return json.dumps(record).encode()
+
+
+def verified_held_state(owner):
+    """Authenticate only this producer. Never search older artifacts."""
+    run_id, attempt, source, head = owner
+    if attempt != 1 or source != SOURCE_ID or (
+        run_id <= _HOLD_OWNER[0] and owner != _HOLD_OWNER
     ):
-        raise AdapterError("Reviewed Google ZIP owner changed", "access")
+        raise AdapterError("Unexpected Google policy review owner", "access")
     path = f"/actions/runs/{run_id}/attempts/1"
     run = workflow_api(path)
-    validate_family_identity(run, _REVIEW_OWNER)
+    validate_family_identity(run, owner)
     jobs = workflow_api(path + "/jobs?per_page=100")
+    inventory = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
     if (
         run.get("status") != "completed" or run.get("conclusion") != "failure"
-        or run.get("event") != "push"
+        or run.get("event") not in ("push", "workflow_dispatch", "schedule")
         or jobs.get("total_count") != 1 or len(jobs["jobs"]) != 1
+        or inventory.get("total_count") != 1 or len(inventory["artifacts"]) != 1
     ):
-        raise AdapterError("Reviewed Google run changed", "access")
-    job = jobs["jobs"][0]
+        raise AdapterError("Google policy review inventory changed", "access")
+    job, item = jobs["jobs"][0], inventory["artifacts"][0]
+    binding = item.get("workflow_run", {})
     if (
-        job["id"] != 160049277659 or job["run_id"] != run_id
-        or job["run_attempt"] != 1 or job["head_branch"] != "main"
-        or job["head_sha"] != head or job["name"] != "collect"
-        or job["status"] != "completed" or job["conclusion"] != "failure"
-        or job["completed_at"] != "2026-12-25T10:39:51Z"
-        or hashlib.sha256(verified_source(head)).hexdigest()
-        != "7672050eca090f962fb1e8fc57d74755f0ecb79bc4dac54b97f6023df7ce39ff"
+        type(job.get("id")) is not int or job["id"] <= 0
+        or job["run_id"] != run_id or job["run_attempt"] != 1
+        or job["head_branch"] != "main" or job["head_sha"] != head
+        or job["name"] != "collect" or job["status"] != "completed"
+        or job["conclusion"] != "failure" or not job["completed_at"]
+        or item.get("name") != "google-pending-review-1"
+        or type(item.get("id")) is not int or item["id"] <= 0
+        or type(item.get("size_in_bytes")) is not int or not 0 < item["size_in_bytes"] <= 32768
+        or item.get("expired") is not False
+        or not re.fullmatch("sha256:[0-9a-f]{64}", item.get("digest", ""))
+        or binding.get("id") != run_id or binding.get("head_sha") != head
+        or binding.get("head_branch") != "main"
+        or binding.get("repository_id") != 1163601208
+        or binding.get("head_repository_id") != 1163601208
     ):
-        raise AdapterError("Reviewed Google producer changed", "access")
+        raise AdapterError("Google review job or archive binding changed", "access")
+    producer = hashlib.sha256(verified_source(head)).hexdigest()
+    if owner == _HOLD_OWNER:
+        if (
+            run["event"] != "push" or job["id"] != _HOLD_ORIGIN["job_id"]
+            or job["completed_at"] != _HOLD_ORIGIN["completed_at"]
+            or producer != _HOLD_ORIGIN["producer_source_sha256"]
+            or item["id"] != _HOLD_ORIGIN["artifact_id"]
+            or item["digest"] != _HOLD_ORIGIN["digest"]
+            or item["size_in_bytes"] != _HOLD_ORIGIN["size_in_bytes"]
+        ):
+            raise AdapterError("Google review origin changed", "access")
+    elif producer != executing_digest():
+        raise AdapterError("Unreviewed Google policy carrier", "access")
+    raw = download_state_member(item["id"], item["digest"], "google-pending-review.json")
+    if owner == _HOLD_OWNER and hashlib.sha256(raw).hexdigest() != _HOLD_ORIGIN["member_sha256"]:
+        raise AdapterError("Google review origin member changed", "access")
+    state = json.loads(raw)["pending_journal"]
+    if raw != held_record(owner, job["id"], producer, state):
+        raise AdapterError("Google review provenance changed", "access")
+    return state
 
 
-def reviewed_pending_state(artifacts):
-    """Verify the exact archived owner and carry only authenticated limits."""
-    verify_review_owner(artifacts)
-    raw = download_state_member(
-        _REVIEW_ARCHIVE, _REVIEW_ZIP, "google-pending-review.json"
+def carry_policy_review(latest):
+    """Produce only an inert copy of an unresolved policy decision."""
+    current, attempt, head = hosted_owner()
+    owner = (current, attempt, SOURCE_ID, head)
+    if (
+        current <= latest[0] or attempt != 1 or _HOSTED_IDENTITY != owner
+        or os.environ.get("GITHUB_EVENT_NAME") not in ("push", "workflow_dispatch", "schedule")
+    ):
+        raise AdapterError("Unexpected Google policy review context", "access")
+    state = verified_held_state(latest)
+    if latest_family_run() != latest:
+        raise AdapterError("Google review predecessor changed", "access")
+    workflow_mode_guard()
+    current_job_context()
+    producer = executing_digest()
+    if (
+        hosted_owner() != (current, attempt, head) or _HOSTED_IDENTITY != owner
+        or hashlib.sha256(verified_source(head)).hexdigest() != producer
+        or _REQUEST_STARTS or _STATE_TRUSTED or _RESTORED or _JOURNAL_FATAL
+        or _PUBLISHER_GATE_FAILED or _ACTIVE_REQUEST_ID or _ACTIVE_FLIGHT_ID
+        or _REQUEST_FRAMES or _ROBOTS or _REP_TARGETS or _REP_PROVENANCE
+    ):
+        raise AdapterError("Google review context changed", "access")
+    raw = held_record(owner, _HOSTED_JOB_ID, producer, state)
+    root = os.environ["RUNNER_TEMP"]
+    review_path = os.path.join(root, "google-pending-review.json")
+    with tempfile.NamedTemporaryFile(dir=root) as file:
+        if file.write(raw) != len(raw):
+            raise AdapterError("Incomplete Google review write", "access")
+        file.flush()
+        os.fsync(file.fileno())
+        file.seek(0)
+        if file.read(16385) != raw:
+            raise AdapterError("Google review readback changed", "access")
+        os.link(file.name, review_path)
+    journal_output_signal("true", key="pending_review_ready")
+    raise PolicyReviewPending(
+        "Published material requires access review after run 51773240844. "
+        "Permission review is pending under issue #658.", "access"
     )
-    if hashlib.sha256(raw).hexdigest() != (
-        "f16ee20a4f788574e61228f60503c4d9cd473233134d6e2c2b49787614fb20c0"
-    ):
-        raise AdapterError("Reviewed Google member changed", "access")
-    envelope = json.loads(raw)
-    state = validate_budget(envelope.pop("pending_journal"))
-    if envelope != {
-        "purpose": "manual-review-only", "repository": "YouthOpps/data-pipeline",
-        "source": SOURCE_ID, "head_sha": _REVIEW_OWNER[3],
-        "run_id": _REVIEW_OWNER[0], "run_attempt": 1,
-        "robots_receipt": None,
-    } or hashlib.sha256(canonical_state(state)).hexdigest() != (
-        "4fe19781da30269090da6b5c69fea424d26e10a1c7418ea12ebca2f1280b9196"
-    ):
-        raise AdapterError("Reviewed Google policy receipt changed", "access")
-    floor = approved_hosted_floor()
-    if (
-        state["starts"] != floor["starts"] + list(_REVIEW_STARTS)
-        or not state["in_flight"] or state["blocked"]
-        or (state["flight_id"], state["flight_kind"], state["flight_started"]) != _UNKNOWN_FLIGHT
-        or state["completed_flight_id"] != _REVIEW_COMPLETED
-        or state["request_outcome"] != "response_assessed"
-        or state["request_id"] != _REVIEW_RECEIPTS[-1]
-        or state["completed_request_id"] != _REVIEW_RECEIPTS[-1]
-        or state["request_inventory"]
-        or state["request_started"] != _REVIEW_STARTS[-1]
-        or state["completed"] != 1798195186.6088562
-        or state["last_inventory_completed"] != 1798195161.7075846
-        or any(state[k] < floor[k] for k in _TIMING_LIMITS)
-    ):
-        raise AdapterError("Unassessed Google review owner", "access")
-    # Preserve the last completed ID and the assessed physical receipt. The
-    # interrupted policy owner is never credited with a decision.
-    return validate_budget(dict(
-        state, in_flight=False, flight_id=None, flight_kind=None, flight_started=0,
-        observed_at=max(state["observed_at"], _REVIEW_JOB_END),
-        not_before=max(state["not_before"], _REVIEW_JOB_END + state["interval"],
-                       _REVIEW_JOB_END + state["page_interval"]),
-    ))
 
 
 def restore_family_artifact():
@@ -2081,8 +2126,11 @@ def restore_family_artifact():
     latest = latest_family_run()
     if latest is None:
         raise AdapterError("Mature Google family history is missing", "access")
-    if os.environ.get("GITHUB_ACTIONS") == "true" and latest[0] < _REVIEW_OWNER[0]:
-        raise AdapterError("Google history predates reviewed producer", "access")
+    if latest[0] >= _HOLD_OWNER[0]:
+        carry_policy_review(latest)
+        raise AdapterError("Google permission review remains pending", "access")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        raise AdapterError("Google history predates pending permission review", "access")
     _RESTORED_OWNER = latest
     run_id, attempt, source, head = latest
     result = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
@@ -2095,9 +2143,6 @@ def restore_family_artifact():
         or any(not isinstance(a, dict) for a in artifacts)
     ):
         raise AdapterError("Incomplete family artifact inventory", "access")
-    if latest == _REVIEW_OWNER:
-        install_owned_state(reviewed_pending_state(artifacts), transition=True)
-        return
     matches = [
         a
         for a in artifacts
@@ -2127,8 +2172,8 @@ def restore_family_artifact():
     install_owned_state(hosted_floor(incoming, latest))
 
 
-def install_owned_state(incoming, *, transition=False):
-    """The one-time history transition needs a fresh isolated runner."""
+def install_owned_state(incoming):
+    """Only ordinary closed state can enter the operational journal."""
     global _JOURNAL_BOOTSTRAP_ALLOWED, _RESTORED, _STATE_TRUSTED
     _JOURNAL_BOOTSTRAP_ALLOWED = (
         _STATE_INITIALIZING
@@ -2141,8 +2186,6 @@ def install_owned_state(incoming, *, transition=False):
             # A current-time empty runner sentinel must not outrank the
             # authenticated prior source's completed logical or physical owner.
             combined = copy.deepcopy(incoming)
-        elif transition:
-            raise AdapterError("Google transition requires a fresh journal", "access")
         else:
             combined = merge_budgets(original, incoming, time.time())
         combined["not_before"] = max(combined["not_before"], time.time() + 60)
@@ -2824,7 +2867,10 @@ def run_body(publishing):
             failure = error
     if failure is not None:
         outcome = metadata(attempt, previous, old, failure)
-        if publishing:
+        if isinstance(failure, PolicyReviewPending):
+            outcome["record_count"] = None  # The catalog was never read.
+            outcome["message"] = "Google permission review pending. No publisher requests or publication."
+        elif publishing:
             try:
                 with phase("failure", 180):
                     if snapshot is None:
@@ -5918,7 +5964,7 @@ _LEGACY_SOURCE_SHA = (
     "65c40228bfb0f43323f1050fd634799b9c344c651ff10b8aed597825bdd34db9"
 )
 _IMMUTABLE_BYTES = {}
-_HOSTED_IDENTITY = None
+_HOSTED_IDENTITY = _HOSTED_JOB_ID = None
 
 def canonical_state(state):
     return json.dumps(state, sort_keys=True, separators=(",", ":")).encode()
@@ -6026,7 +6072,7 @@ def workflow_mode_guard():
         raise AdapterError("Google workflow coordination changed", "access")
 
 def current_job_context():
-    global _HOSTED_IDENTITY
+    global _HOSTED_IDENTITY, _HOSTED_JOB_ID
     if os.environ.get("GITHUB_ACTIONS") != "true":
         if "DATA_SOURCE_TOKEN" in os.environ:
             raise AdapterError(
@@ -6071,6 +6117,9 @@ def current_job_context():
         != hashlib.sha256(local_source).hexdigest()
     ):
         raise AdapterError("Current Google producer bytes differ", "access")
+    if _HOSTED_JOB_ID is not None and _HOSTED_JOB_ID != job["id"]:
+        raise AdapterError("Google collector job changed", "access")
+    _HOSTED_JOB_ID = job["id"]
     _HOSTED_IDENTITY = (run_id, attempt, SOURCE_ID, head)
 
 _GOOGLE407_ACCEPTED_NATIVE = {

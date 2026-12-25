@@ -400,12 +400,11 @@ closed. Its separate policy decision remains unknown. The sole archive
 attempt, member and journal. The historical owner
 `6014819ea5719e84e9e774de1e02e4ed` is never credited with completion.
 
-A main push or manual run can start a new policy decision only from that
-verified transition on a clean runner. The 236 reservations, last assessed
+A main push consumed that verified transition on a clean runner. The 236 reservations, last assessed
 physical receipt, previous completed decision, unknown history flags and
 strongest limits survive. The next request waits at least a full inventory
 interval after the earlier job ended at 10:39:51 UTC and observes the normal
-startup quiet period. Each subsequent producer must supply its own ordinary
+startup quiet period. When access is clear, each subsequent producer must supply its own ordinary
 authenticated pacing archive, including after a zero-request snapshot stop.
 
 Fresh target-specific robots decisions, complete response assessment,
@@ -422,3 +421,24 @@ only the configured URL and response SHA-256. A changed material fingerprint
 still requires factual review. Neither failure publishes changed records or
 initiates an automatic retry. A separate policy or transport failure keeps
 its own hold or unresolved owner.
+
+## Pending permission review
+
+[Run 51773240844](https://github.com/YouthOpps/data-pipeline/actions/runs/51773240844/job/160055416816)
+reached material that requires access review under
+[issue #658](https://github.com/YouthOpps/data-pipeline/issues/658).
+The response was assessed, but the applicable permission remains unresolved.
+The evidence does not establish a specific target, a new prohibition or
+permission to retry.
+
+The production adapter verifies the newest completed collector, its source,
+job and sole review archive. Original ZIP 17843383379 contains the pending
+journal with 242 starts and no robots receipt. A verified successor carries
+the same serialized journal and explicit original provenance inside its own
+`google-pending-review-1` archive. It reports failure with an unknown catalog
+count. No collection, data-source read, publication, ordinary pacing output
+or new request reservation occurs.
+
+Missing, altered or expired latest evidence stops the handoff. No older
+archive can replace it. A scheduled or manual run cannot resume collection.
+A separately reviewed policy decision and explicit transition are required.
