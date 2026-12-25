@@ -472,11 +472,58 @@ def _log_missing_programme(page, market, key):
             break
     for index, rank, title in selected:
         exact = key in _legacy_keys(title, market)
-        facts = _context(page, index, market, dedicated=exact)
+        facts = _context(page, index, market,
+                         dedicated=_canonical_detail(page, market, title))
         print(f"  h{rank} {_safe_heading(title)!r}; exact_alias={exact}, "
               f"support_heading={_support_heading(title)}, "
               f"context_chars={len(facts)}, scoped_evidence={_has_evidence(facts)}",
               flush=True)
+
+
+def _log_learnership_scope(page):
+    """Diagnose the missing inline learnership without logging its prose."""
+    market, key = "africa", "za-learnership"
+    _log_missing_programme(page, market, key)
+
+    def indicators(facts):
+        terms = {
+            "study": r"\bstud(?:y|ies)\b",
+            "college": r"\bcollege\b",
+            "training": r"\btrain(?:ing)?\b",
+            "workplace": r"\bworkplace\b",
+            "learning": r"\blearning\b",
+            "employment": r"\bemployment\b",
+            "qualification": r"\bqualifications?\b",
+        }
+        return (f"chars={len(facts)}, evidence={_has_evidence(facts)}, "
+                f"indicators={[name for name, pattern in terms.items() if re.search(pattern, facts, re.I)]}")
+
+    candidates = 0
+    for index, (rank, line) in enumerate(page.blocks):
+        if rank is None:
+            continue
+        parts = re.split(r"\s*:\s+|\s+-\s+", line, maxsplit=1) if not rank else [line]
+        title = parts[0]
+        if key not in _legacy_keys(title, market):
+            continue
+        facts = (_context(page, index, market) if rank else
+                 parts[1] if len(parts) == 2 else "")
+        print(f"  Learnership {'h' + str(rank) if rank else 'inline'} label "
+              f"{_safe_heading(title)!r}; exact_alias=True; {indicators(facts)}", flush=True)
+        for following_rank, following_line in page.blocks[index + 1:index + 9]:
+            if following_rank is None:
+                print("    section boundary", flush=True)
+            elif following_rank:
+                print(f"    h{following_rank} {_safe_heading(following_line)!r}; "
+                      f"same_or_higher_rank={bool(rank and following_rank <= rank)}, "
+                      f"named={_named(following_line, market)}, "
+                      f"support={_support_heading(following_line)}, "
+                      f"narrative={_narrative_heading(following_line)}", flush=True)
+            else:
+                print(f"    prose {indicators(following_line)}", flush=True)
+        candidates += 1
+        if candidates == 4:
+            break
 
 
 def _window(text):
@@ -577,6 +624,9 @@ def get_data(client, market):
             pending.append((target, listing))
         found, headings = _sections(page, market)
         advertised.update(headings)
+        if (market == "africa" and url in hubs and "za-learnership" in headings
+                and "za-learnership" not in found):
+            _log_learnership_scope(page)
         if url in paths and paths[url] not in found and not EMPTY.search(text):
             _log_missing_programme(page, market, paths[url])
             raise ValueError(f"No programme-specific evidence for {paths[url]}")
@@ -645,12 +695,13 @@ def get_data(client, market):
         records[row["key"]] = row
     print(f"Read {len(seen)} public pages at {client.host}, found {len(records)} programmes",
           flush=True)
-    if market == "global":
-        # Identify additional global records without logging source prose or
+    if market in ("global", "ca"):
+        # Identify additional records without logging source prose or
         # unreviewed route components, even if a later market fails.
         for row in list(records.values())[:8]:
             name = _safe_heading(row["name"] or row["key"])
             route = (urlsplit(row["url"]).path if row["url"] in reviewed
                      else "discovered page")
-            print(f"  Global programme: {name!r} at {route}", flush=True)
+            label = "Global" if market == "global" else "Canada"
+            print(f"  {label} programme: {name!r} at {route}", flush=True)
     return list(records.values()), len(seen)
