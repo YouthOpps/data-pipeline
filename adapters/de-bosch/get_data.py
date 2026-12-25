@@ -276,7 +276,7 @@ def _global_jmp_features(page, index):
         "international assignment", "cross-divisional rotation",
         "cross-functional rotation", "personal mentor",
     }
-    within_group = False
+    group_index = None
     evidence = False
     lines = []
     for position in range(index + 1, len(page.blocks)):
@@ -284,14 +284,14 @@ def _global_jmp_features(page, index):
         if rank == 1:
             break
         if rank == 2:
-            if within_group or _title(line) != "trainee program":
+            if group_index is not None or _title(line) != "trainee program":
                 # Only the observed first feature group is in scope. Trainee
                 # perspectives, alumni stories and FAQs do not establish facts
                 # about the general programme or its entry requirements.
                 break
-            within_group = True
+            group_index = position
             continue
-        if not within_group or rank != 3 or _title(line) not in features:
+        if group_index is None or rank != 3 or _title(line) not in features:
             continue
         facts = _context(page, position, "global", dedicated=True)
         if not facts:
@@ -299,7 +299,7 @@ def _global_jmp_features(page, index):
         evidence |= _has_evidence(facts)
         lines.extend((line, facts))
     # A feature label alone cannot establish substantive programme evidence.
-    return " ".join(lines) if evidence else ""
+    return (" ".join(lines) if evidence else ""), group_index
 
 
 def _sections(page, market):
@@ -307,8 +307,13 @@ def _sections(page, market):
     sections = {}
     advertised = {}
     shared_requirements = []
+    structural_headings = set()
+    global_jmp_path = urlsplit(
+        HUBS["global"][-1] + PROGRAMMES["global"]["global-jmp"][0]).path
     anchors = Counter(anchor for anchor in page.anchor_ids.values() if anchor)
     for index, (level, line) in enumerate(page.blocks):
+        if index in structural_headings:
+            continue
         title = line
         if (level and market == "us" and "/students/" in page.url
                 and _support_heading(title)
@@ -330,8 +335,15 @@ def _sections(page, market):
             detail = any(slug and path.endswith("/" + slug)
                          for key, (slug, _) in PROGRAMMES[market].items() if key in aliases)
             facts = _context(page, index, market, dedicated=detail)
-            if detail and level == 1 and "global-jmp" in aliases:
-                facts = " ".join((facts, _global_jmp_features(page, index)))
+            if (market == "global" and path == global_jmp_path and level == 1
+                    and "global-jmp" in aliases):
+                feature_facts, group_index = _global_jmp_features(page, index)
+                facts = " ".join((facts, feature_facts))
+                if group_index is not None:
+                    # This exact H2 belongs to the verified H1; it is not
+                    # another programme. Leave every other heading eligible
+                    # for normal programme-name and evidence handling.
+                    structural_headings.add(group_index)
         aliases = _legacy_keys(title, market)
         if aliases:
             identities = [(key, None) for key in aliases]

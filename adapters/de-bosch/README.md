@@ -54,7 +54,8 @@ navigation, legal text or presentation do not by themselves reject a run.
    hierarchy, exact-name matches and scoped evidence flags for diagnosis,
    not the response body. On the global JMP detail page, the reviewed
    trainee-program feature group supplies international assignments, rotations
-   and mentoring evidence beneath its exact programme heading. Subsequent
+   and mentoring evidence beneath its exact programme heading. Its observed
+   feature-group H2 is part of that record, not another programme. Subsequent
    trainee perspectives, alumni stories and FAQs are outside that group.
    Whole-name aliases retain
    legacy identities, while a distinct named internship or trainee track is
