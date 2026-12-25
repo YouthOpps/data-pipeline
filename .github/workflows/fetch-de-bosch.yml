@@ -1,67 +1,47 @@
 name: Fetch Bosch public career programmes
-
 on:
   push:
     branches: [main]
     paths:
-      - adapters/de-bosch/**
-      - .github/workflows/fetch-de-bosch.yml
+      - 'adapters/de-bosch/**'
+      - '.github/workflows/fetch-de-bosch.yml'
+  workflow_dispatch:
   schedule:
     - cron: '58 10 * * *'
-  workflow_dispatch:
-
 permissions:
   contents: read
-  actions: read
-
 concurrency:
   group: youthopps-bosch-publisher-v1
-  cancel-in-progress: false
   queue: max
-
+  cancel-in-progress: false
 jobs:
   collect:
-    if: >-
-      github.repository == 'YouthOpps/data-pipeline' &&
-      github.ref == 'refs/heads/main'
+    if: github.repository == 'YouthOpps/data-pipeline' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    env:
+      PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Authenticate data-source publication
+      - name: Check HTTP and robots, then collect career programmes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B adapters/de-bosch/main.py collect
+      - name: Create the data-source publication token
         id: token
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
         with:
           app-id: ${{ vars.WEBSITE_APP_ID }}
           private-key: ${{ secrets.WEBSITE_APP_PRIVATE_KEY }}
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish reviewed source
-        id: collect
-        run: python -B adapters/de-bosch/adapter.py --publish
+      - name: Format and publish the source outcome
         env:
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          BOSCH_PACING_BOOTSTRAP: '{"schema":1,"family":"youthopps-bosch-publisher-v1","not_before":1791661105.166073,"evidence":"https://github.com/YouthOpps/data-pipeline/issues/119#issuecomment-6101428656"}'
-          BOSCH_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
-      - name: Preserve inert publisher pacing state
-        id: pacing_upload
-        if: always() && steps.collect.outputs.pacing_ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: bosch-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
-      - name: Retry failed pacing upload for this attempt
-        if: always() && steps.pacing_upload.outcome == 'failure' && steps.collect.outputs.pacing_ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: bosch-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
+        run: python -B adapters/de-bosch/main.py publish

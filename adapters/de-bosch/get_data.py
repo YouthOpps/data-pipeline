@@ -1,0 +1,475 @@
+"""Read Bosch student and graduate programme pages on the six official sites."""
+
+from collections import Counter, deque
+from datetime import datetime
+from html.parser import HTMLParser
+import re
+from urllib.parse import parse_qs, urljoin, urlsplit
+
+from common.robots import Blocked
+
+SOURCE = "de-bosch"
+ENTRY = "https://www.bosch.com/careers/"
+HUBS = {
+    "global": [ENTRY, ENTRY + "career-opportunities/"],
+    "in": ["https://www.bosch.in/careers/students-and-graduates/"],
+    "sg": ["https://www.bosch.com.sg/careers/students-and-graduates/"],
+    "us": ["https://www.bosch.us/careers/start-your-career/graduates/",
+           "https://www.bosch.us/careers/start-your-career/students/"],
+    "ca": ["https://www.bosch.ca/careers/students-and-graduates/"],
+    "africa": ["https://www.bosch.africa/careers/students-and-graduates/"],
+}
+
+# Key names retain the original catalogue identities. Paths are public starting
+# points for detail pages. The US, Canada and Africa also publish inline sections.
+# Aliases are whole programme names, not keywords in a longer name.
+JMP = r"junior managers?['’s]* (?:program(?:me)?|track)(?: \(jmp\))?|jmp"
+INTERNSHIPS = r"(?:(?:student|university) )?internships?(?: program(?:me)?)?"
+PROGRAMMES = {
+    "global": {"global-jmp": ("junior-managers-program", JMP)},
+    "in": {
+        "in-jmp": ("junior-managers-program", JMP),
+        "in-tmt": ("technical-management-trainee-program",
+                   r"technical management trainee(?: program(?:me)?)?(?: \(tmt\))?|tmt"),
+        "in-cmt": ("commercial-management-trainee-program",
+                   r"commercial management trainee(?: program(?:me)?)?(?: \(cmt\))?|cmt"),
+        "in-ga": ("graduate-apprentice", r"graduate apprentice(?:ship)?(?: program(?:me)?)?"),
+        "in-iit": ("indian-institute-of-technology-recruitment",
+                   r"indian institutes? of technology(?: recruitment)?|iits?(?: graduate)? recruitment|iits?"),
+        "in-internship": ("internships", INTERNSHIPS),
+    },
+    "sg": {
+        "sg-jmp": ("junior-managers-program", JMP),
+        "sg-phd": ("phd", r"ph\.?\s?d\.?(?: research)?(?: program(?:me)?)?|"
+                   r"doctoral research(?: program(?:me)?)?"),
+        "sg-internship": ("internships", INTERNSHIPS),
+        "sg-thesis": ("final-thesis", r"(?:final |bachelor(?:['’]s)? and master(?:['’]s)? )?thes[ie]s"
+                     r"(?: program(?:me)?)?"),
+        "students-bosch": ("students-bosch",
+                           r"students?\s*(?:@|at|-)\s*bosch(?: program(?:me)?)?"),
+    },
+    "us": {
+        "us-rdp": (None, r"rotational development(?: program(?:me)?)?(?: \(rdp\))?|rdp"),
+        "us-internship": (None, INTERNSHIPS),
+        "us-coop": (None, r"co[-\s]?op(?:erative education)?s?(?: program(?:me)?)?"),
+    },
+    "ca": {"ca-gsp": (None, r"graduate specialist(?: program(?:me)?)?(?: \(gsp\))?|gsp")},
+    "africa": {
+        "africa-gep": (None, r"graduate experience(?: program(?:me)?)?(?: \(gep\))?|gep"),
+        "za-learnership": (None, r"(?:south african? )?learnerships?(?: program(?:me)?)?"),
+    },
+}
+YOUTH = re.compile(
+    r"\b(?:graduates?|students?|internships?|apprentice(?:ships?)?|trainees?|learnerships?|"
+    r"phd|doctoral|thes[ie]s|co[- ]?ops?|scholarships?|fellowships?|junior managers?|early careers?)\b",
+    re.I)
+PROGRAMME = re.compile(
+    r"\b(?:programmes?|programs?|internships?|apprenticeships?|learnerships?|"
+    r"training|scholarships?|fellowships?|traineeships?|thes[ie]s|co[- ]?ops?)\b", re.I)
+EVIDENCE = re.compile(
+    r"\b(?:train(?:ing)?|mentor\w*|assignments?|rotations?|projects?|practical|"
+    r"universit\w+|workplace|degree|study|studies|research|applicants?|enrol\w*|"
+    r"experience|learning|qualification\w*|months?|years?|eligible|GPA)\b", re.I)
+EMPTY = re.compile(r"\bno (?:current |available )?(?:student |graduate )?program(?:me)?s? available\b", re.I)
+
+
+def _clean(value):
+    return " ".join(re.sub("[\u2010-\u2013]", "-", value.replace("\u00ad", "")).split())
+
+
+class _Page(HTMLParser):
+    """Keep ordered headings, non-navigation prose and public links."""
+
+    def __init__(self, body, url):
+        super().__init__()
+        self.url = url
+        self.blocks = []
+        self.links = []
+        self.parts = []
+        self.heading = 0
+        self.anchor_ids = {}
+        self.section_ids = []
+        self.ignore = 0
+        self.main = False
+        self.finished = False
+        self.body_closed = False
+        self.anchor = None
+        self.feed(body)
+        self.close()
+        self._flush()
+        if not (self.finished if self.main else self.body_closed):
+            raise ValueError(f"Incomplete programme document at {urlsplit(url).path}")
+        if self.anchor or self.heading:
+            raise ValueError(f"Unfinished programme section at {urlsplit(url).path}")
+
+    def _flush(self):
+        value = _clean("".join(self.parts))
+        if value:
+            self.blocks.append((self.heading, value))
+        self.parts.clear()
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag in ("script", "style", "nav", "footer", "noscript", "svg"):
+            self.ignore += 1
+        if tag in ("a", "link") and "next" in (values.get("rel") or "").lower().split():
+            self.links.append((values.get("href"), "", True))
+        if self.ignore or self.finished:
+            return
+        if tag == "main":
+            self.main = True
+            self.parts.clear()
+            self.blocks.clear()
+            # Preserve only head pagination, not header navigation.
+            self.links = [link for link in self.links if link[2]]
+            self.anchor_ids.clear()
+            self.section_ids.clear()
+        if tag in ("article", "section"):
+            self.section_ids.append(values.get("id"))
+        if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            self._flush()
+            self.heading = int(tag[1])
+            self.anchor_ids[len(self.blocks)] = values.get("id") or (
+                self.section_ids[-1] if self.section_ids else None)
+        if tag in ("p", "li", "td", "br", "section", "div", "dt", "dd"):
+            self._flush()
+        if tag == "a" and values.get("href"):
+            self.anchor = (values["href"], [], "next" in (values.get("rel") or "").lower().split())
+
+    def handle_data(self, data):
+        if not self.ignore and not self.finished:
+            self.parts.append(data)
+            if self.anchor:
+                self.anchor[1].append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "body":
+            self.body_closed = True
+        if tag in ("script", "style", "nav", "footer", "noscript", "svg"):
+            self.ignore = max(0, self.ignore - 1)
+            return
+        if self.ignore or self.finished:
+            return
+        if tag == "a" and self.anchor:
+            href, label, following = self.anchor
+            self.links.append((href, _clean("".join(label)), following))
+            self.anchor = None
+        if tag in ("h1", "h2", "h3", "h4", "h5", "h6"):
+            self._flush()
+            self.heading = 0
+        if tag in ("p", "li", "td", "section", "article", "div", "dt", "dd", "main"):
+            self._flush()
+        if tag in ("article", "section"):
+            self.blocks.append((None, ""))
+            if self.section_ids:
+                self.section_ids.pop()
+        if tag == "main":
+            self.finished = True
+
+
+def _title(value):
+    """Normalize presentation boilerplate, without removing track-specific names."""
+    value = _clean(value).casefold().strip(" :.!-")
+    value = re.sub(r"^(?:our |the )", "", value)
+    value = re.sub(r"^bosch(?: (?:india|singapore|usa|canada|africa))? ", "", value)
+    return re.sub(r" (?:at|with) bosch$", "", value)
+
+
+def _legacy_keys(title, market):
+    name = _title(title)
+    if market == "us" and re.fullmatch(
+            INTERNSHIPS + r" (?:and|&) co[- ]?ops?(?: program(?:me)?s?)?", name):
+        return {"us-internship", "us-coop"}
+    return {key for key, (_, alias) in PROGRAMMES[market].items()
+            if re.fullmatch(alias, name)}
+
+
+def _support_heading(title):
+    return bool(re.search(
+        r"\b(?:benefits|advantages|duration|overview|requirements|qualifications|profile|"
+        r"eligibility|application(?:s| process)?|apply|expect|offer|selection|mentoring|"
+        r"prerequisites|recruitment process|what you bring|what awaits you|"
+        r"what distinguishes you|who can apply|your tasks)\b", title, re.I))
+
+
+def _named(title, market):
+    """Recognize programme names, never a generic navigation or requirement heading."""
+    name = _title(title)
+    if _legacy_keys(name, market):
+        return True
+    if market != "sg" and re.fullmatch(PROGRAMMES["sg"]["students-bosch"][1], name):
+        # The shared invitation programme has its canonical record in Singapore.
+        return False
+    return bool(YOUTH.search(name) and PROGRAMME.search(name)
+                and not _support_heading(name)
+                and not re.fullmatch(
+                    r"(?:student|graduate|student and graduate|early career) program(?:me)?s?"
+                    r"|program(?:me)?s? for (?:students|graduates|students and graduates)",
+                    name)
+                and not re.search(
+                    r"[?]|\b(?:find|search|explore|all programmes|opportunities|"
+                    r"career options|learn more|read more)\b", name, re.I))
+
+
+def _links(page, market):
+    hubs = HUBS[market]
+    origin = urlsplit(hubs[0]).netloc
+    prefix = "/careers/start-your-career/" if market == "us" else urlsplit(hubs[0]).path
+    for href, label, following in page.links:
+        if not href or href.startswith("#"):
+            if following:
+                raise ValueError("Missing linked Bosch page")
+            continue
+        target = urlsplit(urljoin(page.url, href))
+        if target.scheme != "https" or target.netloc != origin:
+            if following:
+                raise ValueError(f"Unexpected programme pagination origin at {origin}")
+            continue
+        name = target.path.rstrip("/").rsplit("/", 1)[-1].replace("-", " ")
+        page_query = {"page", "p", "paged"}.intersection(parse_qs(target.query))
+        if following or page_query or re.search(r"/page/\d+/?$", target.path):
+            if following and (not target.path.startswith(prefix)
+                              or target._replace(fragment="").geturl() == page.url):
+                raise ValueError(f"Invalid Bosch next page at {origin}")
+            if target.path.startswith(prefix) or target.path == urlsplit(page.url).path:
+                yield target._replace(fragment="").geturl(), True, True, None
+            continue
+        if not target.path.startswith(prefix) or re.search(
+                r"/(?:jobs?|vacancies|job-search|professionals|job-offers)(?:/|$)", target.path):
+            continue
+        if (target.geturl() in hubs or YOUTH.search(name + " " + label)) and not re.search(
+                r"\.(?:pdf|zip|jpg|png)$", target.path, re.I):
+            expected = name if _legacy_keys(name, market) else (
+                label if _named(label, market) else name if _named(name, market) else None)
+            yield target._replace(fragment="").geturl(), not expected, bool(expected), expected
+
+
+def _context(page, index, market, dedicated=False):
+    """Keep supporting headings within the named section, stop at another programme."""
+    level, _ = page.blocks[index]
+    lines = []
+    boundary = False
+    for rank, line in page.blocks[index + 1:]:
+        if rank is None:
+            boundary = True
+            continue
+        if rank and (rank <= level or _named(line, market)):
+            break
+        if rank and not _support_heading(line):
+            break
+        if boundary and not rank and not dedicated:
+            break
+        boundary = False
+        lines.append(line)
+    return " ".join(lines)
+
+
+def _has_evidence(facts):
+    return bool(EVIDENCE.search(facts) or re.search(
+        r"discontinued|no longer offered|applications (?:are|have) (?:now )?closed",
+        facts, re.I))
+
+
+def _sections(page, market):
+    """Collect exact legacy aliases and distinct named tracks with their own evidence."""
+    sections = {}
+    advertised = {}
+    shared_requirements = []
+    anchors = Counter(anchor for anchor in page.anchor_ids.values() if anchor)
+    for index, (level, line) in enumerate(page.blocks):
+        title = line
+        if (level and market == "us" and "/students/" in page.url
+                and _support_heading(title)
+                and re.search(r"\bintern(?:s|ships?)?\b", title, re.I)
+                and re.search(r"\bco[- ]?ops?\b", title, re.I)):
+            shared_requirements.append(_context(page, index, market))
+        if not level:
+            # Inline labels must name the programme explicitly; a casual mention
+            # in another track's eligibility requirements is not a programme.
+            parts = re.split(r"\s*:\s+|\s+-\s+", line, maxsplit=1)
+            if len(parts) != 2 or not _named(parts[0], market):
+                continue
+            title, facts = parts
+        else:
+            if not _named(title, market):
+                continue
+            aliases = _legacy_keys(title, market)
+            path = urlsplit(page.url).path.rstrip("/")
+            detail = any(slug and path.endswith("/" + slug)
+                         for key, (slug, _) in PROGRAMMES[market].items() if key in aliases)
+            facts = _context(page, index, market, dedicated=detail)
+        aliases = _legacy_keys(title, market)
+        if aliases:
+            identities = [(key, None) for key in aliases]
+        else:
+            name = re.sub(r"^bosch\s+", "", title, flags=re.I)
+            anchor = page.anchor_ids.get(index) if level else None
+            path = urlsplit(page.url).path.rstrip("/")
+            identity = path + "#" + (
+                anchor if anchor and anchors[anchor] == 1 else _title(name))
+            identities = [(market + "|" + identity, name)]
+        for key, name in identities:
+            advertised[key] = name
+            if not _has_evidence(facts):
+                continue
+            rank = (bool(level), len(identities) == 1, len(facts))
+            if key not in sections or rank > sections[key][0]:
+                sections[key] = rank, name, facts
+    for key in ("us-internship", "us-coop"):
+        if key in sections and shared_requirements:
+            rank, name, facts = sections[key]
+            sections[key] = rank, name, " ".join([facts] + shared_requirements)
+    return {key: (name, facts) for key, (_, name, facts) in sections.items()}, advertised
+
+
+def _window(text):
+    """Only a closing statement scoped to the programme can date an overview."""
+    closed = bool(re.search(
+        r"\b(?:this (?:program(?:me)?|scheme)|the program(?:me)?) (?:is no longer offered|"
+        r"has been discontinued|is discontinued)|\bapplications (?:are|have) (?:now )?closed\b"
+        r"|\bno longer accepting applications\b",
+        text, re.I))
+    match = re.search(
+        r"\b(?:application deadline|applications (?:will )?close|apply by)"
+        r"\s*(?:is|on|:)?\s*(\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:\d\d))?"
+        r"|[A-Za-z]+ \d{1,2},? \d{4}|\d{1,2} [A-Za-z]+ \d{4})\b", text, re.I)
+    if not match:
+        return None, closed
+    value = match[1].replace(",", "")
+    if "T" in value and " " not in value:
+        return datetime.fromisoformat(value).isoformat(), closed
+    for fmt in ("%B %d %Y", "%d %B %Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(value, fmt).date().isoformat(), closed
+        except ValueError:
+            continue
+    return None, closed
+
+
+def _row(key, market, page, context, name=None):
+    deadline, closed = _window(context)
+    accepting = bool(re.search(
+        r"\b(?:applications are (?:currently |now )?open|(?:we are|bosch is) "
+        r"(?:currently |now )?accepting applications|"
+        r"applications are (?:currently |now )?being accepted)\b", context, re.I))
+    return {"key": key, "market": market, "url": page.url, "context": context,
+            "name": name, "deadline": deadline, "closed": closed, "open": accepting}
+
+
+def get_data(client, market):
+    """Read one origin completely before the publisher budget moves to another."""
+    hubs = HUBS[market]
+    paths = {hubs[-1] + slug + "/": key
+             for key, (slug, _) in PROGRAMMES[market].items() if slug}
+    pending = deque((hub, True) for hub in hubs)
+    pending.extend((url, False) for url in paths)
+    records, page_records, named_records = {}, {}, {}
+    seen, advertised, resolved, empty = set(), {}, set(), set()
+    directories, expected_titles = {}, {}
+    required = set(hubs) | set(paths)
+    while pending:
+        url, inventory = pending.popleft()
+        if url in seen:
+            continue
+        try:
+            client.rules.check(url)
+        except Blocked:
+            if url in required:
+                raise
+            print(f"Skipping optional disallowed path {urlsplit(url).path}", flush=True)
+            continue
+        print(f"Reading {market} {urlsplit(url).path}", flush=True)
+        try:
+            body, _ = client.get(url, inventory=inventory)
+        except Blocked as error:
+            # Only a robots refusal on an optional linked redirect can be
+            # skipped. An HTTP refusal or challenge must remain blocked.
+            if url in required or not str(error).startswith("robots.txt disallows "):
+                raise
+            print(f"Skipping optional redirect: {error}", flush=True)
+            continue
+        seen.add(url)
+        page = _Page(body, url)
+        text = " ".join(line for _, line in page.blocks)
+        if not text:
+            raise ValueError(f"No readable programme information on {urlsplit(url).path}")
+        links = [(target, listing, mandatory, title)
+                 for target, listing, mandatory, title in _links(page, market)
+                 if target != url]
+        for href, _, following in page.links:
+            if following and urljoin(url, href).split("#")[0] in seen:
+                raise ValueError(f"Repeated Bosch next page at {urlsplit(url).path}")
+        accessible = []
+        for target, listing, mandatory, title in links:
+            if mandatory:
+                required.add(target)
+            try:
+                client.rules.check(target)
+            except Blocked:
+                if target in required:
+                    raise
+                print(f"Skipping optional disallowed path {urlsplit(target).path}", flush=True)
+                continue
+            if title:
+                expected_titles.setdefault(target, set()).add(title)
+            accessible.append(target)
+            pending.append((target, listing))
+        found, headings = _sections(page, market)
+        advertised.update(headings)
+        if url in paths and paths[url] not in found and not EMPTY.search(text):
+            raise ValueError(f"No programme-specific evidence for {paths[url]}")
+        page_records[url] = found
+        for key, (name, context) in found.items():
+            row = _row(key, market, page, context, name)
+            if name:
+                normalized = _title(name)
+                old = named_records.get(normalized)
+                if old is None or (url not in hubs, len(context)) > (
+                        old["url"] not in hubs, len(old["context"])):
+                    named_records[normalized] = row
+            elif key not in records or paths.get(url) == key or (
+                    records[key]["url"] not in paths
+                    and len(context) > len(records[key]["context"])):
+                records[key] = row
+            resolved.add(url)
+        if EMPTY.search(text):
+            resolved.add(url)
+            empty.add(url)
+            if url in paths and paths[url] not in found:
+                records.pop(paths[url], None)
+        if inventory:
+            directories[url] = {target for target in accessible
+                                if urlsplit(target).path.startswith(urlsplit(url).path)}
+
+    empty_keys = {paths[url] for url in empty if url in paths}
+    missing = [key for key, name in advertised.items()
+               if (name and _title(name) not in named_records)
+               or (not name and key not in records and key not in empty_keys)]
+    if missing:
+        raise ValueError("Unreadable Bosch programme sections: " + ", ".join(sorted(missing)))
+    for url, titles in expected_titles.items():
+        if url in empty:
+            continue
+        found = page_records.get(url, {})
+        for title in titles:
+            aliases = _legacy_keys(title, market)
+            if aliases:
+                verified = aliases.issubset(found)
+            else:
+                verified = any(name and _title(name) == _title(title)
+                               for name, _ in found.values())
+            if not verified:
+                raise ValueError(f"Unreadable linked Bosch programme at {urlsplit(url).path}: {title}")
+    unresolved = directories.keys() - resolved
+    while unresolved:
+        verified = {url for url in unresolved if directories[url].intersection(resolved)}
+        if not verified:
+            path = urlsplit(min(unresolved)).path
+            raise ValueError(f"No verified programme inventory at {path}")
+        resolved.update(verified)
+        unresolved -= verified
+    for row in named_records.values():
+        records[row["key"]] = row
+    print(f"Read {len(seen)} public pages at {client.host}, found {len(records)} programmes",
+          flush=True)
+    return list(records.values()), len(seen)
