@@ -203,6 +203,17 @@ def _related_heading(title):
         r"(?: for (?:students|graduates|students and graduates))?", _title(title)))
 
 
+def _narrative_heading(title):
+    """Distinguish the observed career story and student invitation prose."""
+    name = _title(title).replace("’", "'")
+    return bool(re.fullmatch(
+        r"international career(?:\s*:\s*|\s+)from (?:an? )?internship"
+        r"(?: in .+)? to head of (?:a )?department(?: in .+)?", name)
+        or re.fullmatch(
+            r"show us what (?:you're|you are) made of during your internship[.!]\s+"
+            r".+\b(?:we'll|we will) invite you to join our student program(?:me)?", name))
+
+
 def _named(title, market):
     """Recognize programme names, never a generic navigation or requirement heading."""
     name = _title(title)
@@ -214,6 +225,7 @@ def _named(title, market):
     return bool(YOUTH.search(name) and PROGRAMME.search(name)
                 and not _support_heading(name)
                 and not _related_heading(name)
+                and not _narrative_heading(name)
                 and not re.fullmatch(
                     r"(?:student|graduate|student and graduate|early career) program(?:me)?s?"
                     r"|program(?:me)?s? for (?:students|graduates|students and graduates)",
@@ -265,6 +277,10 @@ def _links(page, market, reviewed_navigation):
         if not target.path.startswith(prefix) or re.search(
                 r"/(?:jobs?|vacancies|job-search|professionals|job-offers)(?:/|$)", target.path):
             continue
+        if _narrative_heading(name) and not _named(label, market):
+            # A story destination is not an inventory page. A genuinely named
+            # link still wins over a narrative-looking destination slug.
+            continue
         if (target.geturl() in hubs or YOUTH.search(name + " " + label)) and not re.search(
                 r"\.(?:pdf|zip|jpg|png)$", target.path, re.I):
             expected = name if _legacy_keys(name, market) else (
@@ -301,7 +317,7 @@ def _context(page, index, market, dedicated=False):
         if rank is None:
             boundary = True
             continue
-        if rank and (rank <= level or _named(line, market)):
+        if rank and (rank <= level or _narrative_heading(line) or _named(line, market)):
             break
         if rank:
             if canonical_h1 and _detail_boundary(line):
@@ -360,11 +376,17 @@ def _sections(page, market):
     advertised = {}
     shared_requirements = []
     structural_headings = set()
+    narrative_count = 0
     global_jmp_path = urlsplit(
         HUBS["global"][-1] + PROGRAMMES["global"]["global-jmp"][0]).path
     anchors = Counter(anchor for anchor in page.anchor_ids.values() if anchor)
     for index, (level, line) in enumerate(page.blocks):
         if index in structural_headings:
+            continue
+        if level and _narrative_heading(line):
+            if narrative_count < 4:
+                print(f"Skipping Bosch narrative heading: {_safe_heading(line)!r}", flush=True)
+            narrative_count += 1
             continue
         title = line
         if (level and market == "us" and "/students/" in page.url
