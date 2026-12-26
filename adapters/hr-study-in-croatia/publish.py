@@ -121,6 +121,14 @@ CALL_WIDE = re.compile(
     r"\b(?:(?:this|the) (?:entire |whole )?(?:call|competition)|"
     r"all (?:applications?|application (?:routes|windows)|routes|windows|tracks))\b", re.I
 )
+DELIVERY_MODE = r"(?:online|remote|in[- ]person|on[- ]?site|face[- ]to[- ]face)"
+ROUTE_SUBJECT = r"(?:entrance exams?|exams?|applications?|application (?:routes?|windows?)|routes?|windows?)"
+JOINT_CLOSURE = re.compile(
+    rf"\b(?:both )?{DELIVERY_MODE}(?: {ROUTE_SUBJECT})? and {DELIVERY_MODE} {ROUTE_SUBJECT}"
+    r"\s+(?:(?:are|have been|were)\s+)?(?:now\s+)?"
+    r"(?:closed|cancelled|canceled|withdrawn|ended|expired|no longer open|"
+    r"no longer accepted)\b(?!\s+(?:on|at|from|in)\b)", re.I
+)
 
 
 def utc_now():
@@ -239,10 +247,11 @@ def _deadline(body, checked):
     updates = [(match, *_clause(body, match)) for match in EXTENSION.finditer(body)]
     openings = [(match, *_clause(body, match)) for match in REOPENED.finditer(body)]
     closures = [(match, *_clause(body, match)) for match in CLOSED.finditer(body)]
-    for match in SCOPED_CLOSED.finditer(body):
-        clause, scope = _clause(body, match)
-        if scope:
-            closures.append((match, clause, scope))
+    for pattern in (SCOPED_CLOSED, JOINT_CLOSURE):
+        for match in pattern.finditer(body):
+            clause, scope = _clause(body, match)
+            if scope:
+                closures.append((match, clause, scope))
     dated = [(match, _clause(body, match)[1]) for match in matches
              if not any(match.start() < update.end() and update.start() < match.end()
                         for update, _, _ in updates)]
@@ -290,6 +299,11 @@ def _deadline(body, checked):
             return None, True
         if len(scope) == 1:
             closed_routes.update(scope)
+        elif joint := JOINT_CLOSURE.search(clause):
+            affected = _route_labels(joint[0])
+            reopened_routes = {route for opening, _, open_scope in openings
+                               if opening.start() > match.start() for route in open_scope}
+            closed_routes.update(affected - reopened_routes)
     if routes and routes <= closed_routes and all(scope for _, scope in dated):
         return None, True
     deadlines = {_close(match, article_year, exam_dates) for match, scope in dated

@@ -320,6 +320,10 @@ def _check_restrictions(root, label, observations):
             continue
         subject = re.split(r"\b(?:accessible through|linked from|reached via|accessed through|"
                            r"available from)\b", clause, maxsplit=1, flags=re.I)[0]
+        main_clause = re.split(r",\s*(?:including|which includes|such as|for example)\b",
+                               subject, maxsplit=1, flags=re.I)[0]
+        if RESTRICTION.search(main_clause):
+            subject = main_clause
         stated = STATED_POLICY_SCOPE.search(subject)
         if stated:
             subject = stated["subject"]
