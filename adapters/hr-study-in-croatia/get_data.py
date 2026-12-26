@@ -546,20 +546,42 @@ def _label(text):
 
 def _programme_article(root, path, response_url):
     expected = urljoin(WEBSITE, path)
-    actual = _route(response_url)
+    resolved = _publisher_url(response_url)
+    if not resolved:
+        raise ValueError(f"Native programme resolved outside the portal at {path}")
+    actual = _route(resolved)
     actual_path = urlsplit(actual).path
     canonical = _canonicals(root, actual)
-    if None in canonical or any(_route(url) not in {expected, actual} for url in canonical):
-        raise ValueError(f"Native programme canonical conflicts at {path}")
     main = _one((node for node in root.walk() if node.tag == "main"), "programme article")
     headings = [node.text() for node in main.walk() if node.tag in {"h1", "h2"}]
-    headings.extend(node.text() for node in root.walk() if node.tag == "title")
-    if not any(re.search(PROGRAMME_SUBJECTS[path], heading, re.I) for heading in headings):
+    titles = [node.text() for node in root.walk() if node.tag == "title"]
+    subject = next((match[0] for heading in headings + titles
+                    if (match := re.search(PROGRAMME_SUBJECTS[path], heading, re.I))), None)
+    canonical_paths = sorted(_diagnostic_path(url) for url in canonical)[:3]
+    samples = ", ".join(_label(heading)[:72] for heading in headings[:2] if heading)
+    print(f"Programme route requested {path}, resolved {_diagnostic_path(actual)}, "
+          f"canonical {', '.join(canonical_paths) or 'absent'}, "
+          f"native headings {samples or 'absent'}, subject {subject or 'unresolved'}",
+          flush=True)
+    if None in canonical or len(canonical) > 1:
+        raise ValueError(f"Native programme canonical conflicts at {path}")
+    if not subject:
         raise ValueError(f"Native programme subject is unreadable or conflicts at {path}")
-    if actual != expected and (
-            actual_path in {"/", *ENTRIES} or actual_path.startswith(("/about-us/", ARCHIVE))):
-        raise ValueError(f"Programme redirected to a different catalogue section at {path}")
+    if actual != expected:
+        if actual_path in {"/", *ENTRIES} or actual_path.startswith(("/about-us/", ARCHIVE)):
+            raise ValueError(f"Programme redirected to a different catalogue section at {path}")
+        if any(_route(url) not in {expected, actual} for url in canonical):
+            raise ValueError(f"Redirected programme canonical conflicts at {path}")
+    # These programme pages can advertise a different same-origin CMS route in
+    # their metadata. Use the actual response and its native programme inventory.
     return main, actual
+
+
+def _diagnostic_path(url):
+    if not url:
+        return "outside portal"
+    path = urlsplit(url).path or "/"
+    return path if re.fullmatch(r"/[A-Za-z0-9._/%-]{0,132}", path) else "unlogged path"
 
 
 def _entry_labels(block):
@@ -847,6 +869,7 @@ def get_data(client, stats, observations):
         )
         if not programmes and not explicit_empty:
             raise ValueError(f"Programme article has no readable programme entries at {path}")
+        print(f"Verified programme inventory at {path}, records {len(programmes)}", flush=True)
         rows.extend(programmes)
         stats["programme_pages"] += 1
         linked.update(_article_links((node for node in main.walk() if node.tag == "a"), actual))
