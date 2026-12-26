@@ -9,12 +9,15 @@ Science. The complete visible first-year inventory is scanned on each run;
 the native faculty-linked university catalogue programme code and academic intake
 start year identify each record. Bachelor, second-year master's and continuing
 education are outside the scope. Catalogue and Mon Master links identify scope
-but are not fetched. Eligibility depends on the applicant situation and is
-therefore not inferred.
+but are not fetched. An unreadable advertised catalogue identity or a conflicting
+known programme label fails the scan. Separate first-year regions must reconcile
+to a complete inventory without relying on broad wrappers containing M2.
+Eligibility depends on the applicant situation and is therefore not inferred.
 
 The academic intake must be read from the faculty's calendar or explicitly
 labelled intake, accepting consecutive academic-year ranges rather than an
-immutable heading. The 2027–28 committee dates established by #443 are not
+immutable heading. Application and calendar intake evidence must agree when both
+are present. The 2027–28 committee dates established by #443 are not
 candidate deadlines. Only a clear first-year-wide application deadline or
 closure is used for expiry; a route-specific date does not establish a deadline
 for every applicant. A date-only deadline lasts through the end of the Paris

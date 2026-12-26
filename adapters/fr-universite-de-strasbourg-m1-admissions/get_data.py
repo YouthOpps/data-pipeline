@@ -3,6 +3,7 @@
 from datetime import date, datetime, time, timedelta, timezone
 from html.parser import HTMLParser
 import re
+import unicodedata
 from urllib.parse import urljoin, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -14,12 +15,14 @@ WEBSITE = "https://mathinfo.unistra.fr/"
 PUBLISHER = "Université de Strasbourg"
 ATTRIBUTION = "Source: Université de Strasbourg, Faculty of Mathematics and Computer Science"
 PROGRAMMES = {
-    "ME195": "Mathematics and Applications",
-    "ME197": "Actuarial Science",
-    "ME192": "Computer Science",
+    "ME195": ("Mathematics and Applications", ("mathematiques et applications",
+                                              "mathematics and applications")),
+    "ME197": ("Actuarial Science", ("actuariat", "actuarial science")),
+    "ME192": ("Computer Science", ("informatique", "computer science")),
 }
 MASTER_HOSTS = {"www.monmaster.gouv.fr", "monmaster.gouv.fr"}
-NATIVE_PATH = re.compile(r"^/fr/formations/master-MAS/[^/]+-(ME\d+)\.html/?$", re.I)
+NATIVE_ROOT = "/fr/formations/master-MAS/"
+NATIVE_PATH = re.compile(r"^/fr/formations/master-MAS/([^/]+)-(ME\d+)\.html/?$", re.I)
 YEAR_PAIR = re.compile(r"(?<!\d)(20\d{2})\s*[-–—/−]\s*(20\d{2}|\d{2})(?!\d)")
 INTAKE = re.compile(
     r"\b(?:rentrée(?:\s+universitaire)?|academic year|année universitaire|"
@@ -30,6 +33,11 @@ FIRST_YEAR = re.compile(
     r"\b(?:premi[eè]re\s+ann[eé]e\s+(?:de\s+)?master|"
     r"(?:first|1st)\s+year\s+of\s+(?:the\s+)?master|"
     r"master\s+(?:1|M1)|M1\s+(?:admissions?|candidatures?))\b", re.I
+)
+SECOND_YEAR = re.compile(
+    r"\b(?:deuxi[eè]me\s+ann[eé]e\s+(?:de\s+)?master|"
+    r"(?:second|2nd)\s+year\s+of\s+(?:the\s+)?master|"
+    r"master\s+(?:2|M2)|M2\s+(?:admissions?|candidatures?))\b", re.I
 )
 CALENDAR = re.compile(
     r"\b(?:calendrier\s+(?:des\s+)?commissions\s+p[ée]dagogiques|"
@@ -118,7 +126,12 @@ class AdmissionsHTML(HTMLParser):
                 self.main_count += 1
             main = main or main_root
             if main and (tag in {"article", "section"} or attrs.get("id") in KNOWN_SECTIONS):
-                section = {"id": attrs.get("id"), "text": [], "blocks": [], "links": []}
+                section = {
+                    "id": attrs.get("id"), "index": len(self.sections),
+                    "ancestors": tuple(parent["index"] for parent in sections),
+                    "text": [], "blocks": [], "headings": [], "links": [],
+                    "own_blocks": [], "own_links": [],
+                }
                 self.sections.append(section)
                 sections = [*sections, section]
             if tag == "h1":
@@ -131,10 +144,16 @@ class AdmissionsHTML(HTMLParser):
                 block = []
                 for section in sections:
                     section["blocks"].append(block)
+                    if tag.startswith("h") and len(tag) == 2:
+                        section["headings"].append(block)
+                if sections:
+                    sections[-1]["own_blocks"].append(block)
             if main and tag == "a" and attrs.get("href"):
                 link = []
                 for section in sections:
                     section["links"].append((attrs["href"], link))
+                if sections:
+                    sections[-1]["own_links"].append((attrs["href"], link))
             if tag in BLOCKS | {"br", "div", "article", "section"}:
                 for section in sections:
                     section["text"].append(" ")
@@ -204,39 +223,72 @@ def _mon_master(href, calendar=False):
             and (not calendar or route.path.rstrip("/") == "/calendrier"))
 
 
-def _native_link(href):
+def _catalogue_link(href):
     route = urlsplit(urljoin(ENTRY, href))
-    if route.scheme == "https" and route.netloc == "formations.unistra.fr":
-        match = NATIVE_PATH.fullmatch(route.path)
-        if match:
-            return match[1].upper()
-    return None
+    path = route.path.casefold()
+    return (route.scheme in {"http", "https"} and route.hostname == "formations.unistra.fr"
+            and not route.username and not route.password
+            and (path.startswith(NATIVE_ROOT.casefold())
+                 or path == NATIVE_ROOT.casefold().rstrip("/")))
+
+
+def _native_link(href):
+    if not _catalogue_link(href):
+        return None
+    route = urlsplit(urljoin(ENTRY, href))
+    match = NATIVE_PATH.fullmatch(route.path)
+    if not match:
+        raise ValueError("An advertised master's catalogue link has an unreadable native ID")
+    return match[2].upper(), match[1]
 
 
 def _scope(sections, known_id, predicate):
     # The historic article ID remains useful but never substitutes for content.
-    candidates = [s for s in sections if s["id"] == known_id and predicate(s)]
-    if len(candidates) > 1:
-        raise ValueError(f"Duplicated admissions section {known_id}")
-    if candidates:
-        return candidates[0]
     candidates = [s for s in sections if predicate(s)]
+    historic = [s for s in candidates if s["id"] == known_id]
+    if len(historic) > 1:
+        raise ValueError(f"Duplicated admissions section {known_id}")
     if not candidates:
         raise ValueError(f"No readable admissions section for {known_id}")
-    # Fallback when the publisher changes its article IDs: use a narrow scope
-    # only if it represents the complete inventory among semantic candidates.
-    if known_id == "c59289":
-        union = {_native_link(href) for s in candidates for href, _ in s["links"]}
-        union.discard(None)
-        candidates = [s for s in candidates
-                      if {_native_link(href) for href, _ in s["links"]} >= union]
-        if not candidates:
-            raise ValueError("First-year application regions contain disjoint programme links")
-    else:
+    if known_id != "c59289":
+        if historic:
+            return historic[0]
         calendared = [s for s in candidates if CALENDAR.search(clean(s["text"]))
                       or YEAR_PAIR.search(clean(s["text"])) or INTAKE.search(clean(s["text"]))]
-        candidates = calendared or candidates
-    return min(candidates, key=lambda section: len(clean(section["text"])))
+        return min(calendared or candidates, key=lambda section: len(clean(section["text"])))
+
+    # Do not let a broad ancestor that also wraps M2 supply additional native
+    # links. Independent visible M1 regions must reconcile even when the
+    # historical ID is still present.
+    candidates = [s for s in candidates
+                  if not any(SECOND_YEAR.search(clean(h)) for h in s["headings"])]
+    verified = [
+        s for s in candidates
+        if not any(s["index"] in child["ancestors"] for child in candidates)
+        or s["id"] == known_id
+        or (any(FIRST_YEAR.search(clean(b)) for b in s["own_blocks"])
+            and any(_catalogue_link(href) for href, _ in s["own_links"]))
+    ]
+    if not verified:
+        raise ValueError("No verified first-year programme inventory outside mixed-year sections")
+    inventories = [(s, _programme_inventory(s)) for s in verified]
+    union = {}
+    for _, inventory in inventories:
+        for native, name in inventory.items():
+            if native in union and union[native] != name:
+                raise ValueError("Conflicting programme labels across first-year regions")
+            union[native] = name
+    complete = [s for s, inventory in inventories if inventory == union]
+    if not complete:
+        raise ValueError("First-year application regions contain disjoint programme links")
+    selected = min(complete, key=lambda s: (s["id"] != known_id, len(clean(s["text"]))))
+    # Include evidence from the other independently verified M1 regions so a
+    # contradictory intake or candidate cutoff cannot disappear with the layout.
+    return {
+        **selected,
+        "text": [clean(s["text"]) + " " for s in verified],
+        "blocks": [block for s in verified for block in s["blocks"]],
+    }
 
 
 def _academic_year(calendar, application):
@@ -249,26 +301,68 @@ def _academic_year(calendar, application):
                 years.add(start)
         return years
 
+    evidence = set()
     for scope in (calendar, application):
         text = clean(scope["text"])
         explicit = {int(match[1]) for match in INTAKE.finditer(text)} | pairs(text)
-        if len(explicit) == 1:
-            return explicit.pop()
         if len(explicit) > 1:
             raise ValueError("Multiple academic intakes in one verified source section")
-    raise ValueError("Missing or unreadable academic intake in the admissions calendar")
+        evidence.update(explicit)
+    if len(evidence) > 1:
+        raise ValueError("Application and calendar academic intakes disagree")
+    if not evidence:
+        raise ValueError("Missing or unreadable academic intake in the admissions calendar")
+    return evidence.pop()
+
+
+def _normalized_name(value):
+    ascii_text = "".join(
+        char for char in unicodedata.normalize("NFKD", value.casefold())
+        if not unicodedata.combining(char)
+    )
+    return " ".join(re.findall(r"[a-z0-9]+", ascii_text))
+
+
+def _generic_name(label):
+    return bool(re.fullmatch(
+        r"(?:master(?: 1| m1)?|(?:voir|see|view) (?:la )?(?:fiche|programme|program)|"
+        r"en savoir plus|learn more|read more|plus d informations|"
+        r"fiche (?:de formation|du master|de la mention)|site (?:web|internet))?", label
+    ))
+
+
+def _known_name(native, slug, label):
+    name, aliases = PROGRAMMES[native]
+    slug = _normalized_name(slug)
+    label = _normalized_name(label)
+    # Native slug and any actual programme label must describe the reviewed
+    # programme; the stable code alone cannot establish the historical name.
+    def includes(value, names):
+        return any(re.search(rf"\b{re.escape(alias)}\b", value) for alias in names)
+
+    others = [alias for code, (_, names) in PROGRAMMES.items()
+              if code != native for alias in names]
+    if not includes(slug, aliases) or includes(slug, others):
+        raise ValueError("A known native programme code has a contradictory catalogue slug")
+    if includes(label, others) or (not includes(label, aliases) and not _generic_name(label)):
+        raise ValueError("A known native programme code has a contradictory link label")
+    return name
 
 
 def _programme_inventory(section):
     programmes = {}
     for href, fragments in section["links"]:
-        native = _native_link(href)
-        if not native:
+        identity = _native_link(href)
+        if not identity:
             continue
-        name = PROGRAMMES.get(native)
-        if not name:
-            name = re.sub(r"^master\s*(?:[-:–—]\s*)?", "", clean(fragments), flags=re.I)
-            if not name or not re.search(r"[A-Za-zÀ-ÖØ-öø-ÿ]{3}", name):
+        native, slug = identity
+        label = clean(fragments)
+        if native in PROGRAMMES:
+            name = _known_name(native, slug, label)
+        else:
+            name = re.sub(r"^master\s*(?:[-:–—]\s*)?", "", label, flags=re.I)
+            if (_generic_name(_normalized_name(label)) or not name
+                    or not re.search(r"[A-Za-zÀ-ÖØ-öø-ÿ]{3}", name)):
                 raise ValueError("Unreadable first-year programme name")
         if native in programmes and programmes[native] != name:
             raise ValueError("Conflicting native programme names")
@@ -357,7 +451,7 @@ def _extract(document):
             parser.sections, "c59289",
             lambda s: FIRST_YEAR.search(clean(s["text"]))
             and any(_mon_master(href) for href, _ in s["links"])
-            and any(_native_link(href) for href, _ in s["links"]),
+            and any(_catalogue_link(href) for href, _ in s["links"]),
         )
         calendar = _scope(
             parser.sections, "c47978",
