@@ -12,8 +12,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
-  issues: read
 
 concurrency:
   queue: max
@@ -27,6 +25,8 @@ jobs:
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -34,6 +34,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check HTTP and robots, then collect Croatia's programmes and calls
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B adapters/hr-study-in-croatia/main.py collect
       - name: Authenticate data-source publication
         id: token
         uses: actions/create-github-app-token@v2
@@ -43,18 +47,7 @@ jobs:
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish reviewed source
-        run: python -B adapters/hr-study-in-croatia/adapter.py --publish
+      - name: Format and publish the source outcome
         env:
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          STUDYINCROATIA_PACING_BOOTSTRAP: '{"schema":1,"family":"youthopps-studyincroatia-publisher-v1","not_before":1791620448.9677665,"evidence":"https://github.com/YouthOpps/data-pipeline/issues/27#issuecomment-6095631036"}'
-          STUDYINCROATIA_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
-      - name: Preserve inert publisher pacing state
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: studyincroatia-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
+        run: python -B adapters/hr-study-in-croatia/main.py publish
