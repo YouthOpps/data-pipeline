@@ -12,7 +12,6 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
   group: youthopps-mercedes-publisher-v1
@@ -26,36 +25,32 @@ jobs:
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    env:
+      PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check access and robots, then collect public youth vacancies
+        id: collect
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B adapters/de-mercedes-benz/main.py collect
       - name: Authenticate data-source publication
+        if: steps.collect.outputs.publish == 'true'
         id: token
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
         with:
           app-id: ${{ vars.WEBSITE_APP_ID }}
           private-key: ${{ secrets.WEBSITE_APP_PRIVATE_KEY }}
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish public youth vacancies
-        id: collect
-        run: python -B adapters/de-mercedes-benz/adapter.py --publish
+      - name: Format and publish the Mercedes-Benz outcome
+        if: steps.collect.outputs.publish == 'true'
+        run: python -B adapters/de-mercedes-benz/main.py publish
         env:
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          MERCEDES_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
-      - name: Preserve inert publisher pacing state
-        if: >-
-          always() &&
-          steps.collect.outputs.pacing_ready == 'true' &&
-          steps.collect.outputs.pacing_run_id == github.run_id &&
-          steps.collect.outputs.pacing_run_attempt == github.run_attempt
-        uses: actions/upload-artifact@v4
-        with:
-          name: mercedes-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
