@@ -301,9 +301,10 @@ def _publisher_url(value, base=WEBSITE):
     return candidate._replace(fragment="").geturl()
 
 
-def _route(url):
+def _route(url, *, keep_query=False):
     parts = urlsplit(url)
-    return parts._replace(path=parts.path.rstrip("/") + "/", query="", fragment="").geturl()
+    query = parts.query if keep_query else ""
+    return parts._replace(path=parts.path.rstrip("/") + "/", query=query, fragment="").geturl()
 
 
 def _canonicals(root, actual):
@@ -549,6 +550,7 @@ def _programme_article(root, path, response_url):
     resolved = _publisher_url(response_url)
     if not resolved:
         raise ValueError(f"Native programme resolved outside the portal at {path}")
+    resolved_route = _route(resolved, keep_query=True)
     actual = _route(resolved)
     actual_path = urlsplit(actual).path
     canonical = _canonicals(root, actual)
@@ -567,10 +569,11 @@ def _programme_article(root, path, response_url):
         raise ValueError(f"Native programme canonical conflicts at {path}")
     if not subject:
         raise ValueError(f"Native programme subject is unreadable or conflicts at {path}")
-    if actual != expected:
-        if actual_path in {"/", *ENTRIES} or actual_path.startswith(("/about-us/", ARCHIVE)):
+    if resolved_route != expected:
+        if actual != expected and (
+                actual_path in {"/", *ENTRIES} or actual_path.startswith(("/about-us/", ARCHIVE))):
             raise ValueError(f"Programme redirected to a different catalogue section at {path}")
-        if any(_route(url) not in {expected, actual} for url in canonical):
+        if any(_route(url, keep_query=True) not in {expected, resolved_route} for url in canonical):
             raise ValueError(f"Redirected programme canonical conflicts at {path}")
     # These programme pages can advertise a different same-origin CMS route in
     # their metadata. Use the actual response and its native programme inventory.
