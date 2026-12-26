@@ -41,8 +41,13 @@ SECOND_YEAR = re.compile(
 )
 CALENDAR = re.compile(
     r"\b(?:calendrier\s+(?:des\s+)?commissions\s+p[ée]dagogiques|"
-    r"admissions?\s+calendar|academic\s+committee\s+calendar|"
+    r"admissions?\s+calendar|(?:academic|pedagogical)\s+committee\s+(?:calendar|schedule)|"
     r"calendrier\s+(?:des\s+)?candidatures)\b", re.I
+)
+ACADEMIC_LABEL = re.compile(r"\b(?:academic year|année universitaire|intake|rentrée)\b", re.I)
+FEE_CONTEXT = re.compile(
+    r"\b(?:fees?|tuition|CVEC|student and campus life contribution|"
+    r"droits d['’]inscription|contribution de vie étudiante et de campus)\b", re.I
 )
 RESTRICTION = re.compile(
     r"\b(?:(?:automated (?:access|collection|requests?)|web scraping|crawling)"
@@ -251,11 +256,30 @@ def _scope(sections, known_id, predicate):
     if not candidates:
         raise ValueError(f"No readable admissions section for {known_id}")
     if known_id != "c59289":
-        if historic:
-            return historic[0]
-        calendared = [s for s in candidates if CALENDAR.search(clean(s["text"]))
-                      or YEAR_PAIR.search(clean(s["text"])) or INTAKE.search(clean(s["text"]))]
-        return min(calendared or candidates, key=lambda section: len(clean(section["text"])))
+        # The production page now labels its 2027–2028 committee schedule
+        # directly in English. A particular Mon Master link is not necessary
+        # to identify that native calendar announcement.
+        labelled = [s for s in candidates
+                    if any(CALENDAR.search(clean(b)) for b in s["blocks"])]
+        if not labelled:
+            return historic[0] if historic else min(
+                candidates, key=lambda section: len(clean(section["text"]))
+            )
+        # Keep each independently visible calendar section, rather than a
+        # broad wrapper, so conflicting edition headings cannot be omitted.
+        verified = [
+            s for s in labelled
+            if any(CALENDAR.search(clean(b)) for b in s["own_blocks"])
+            or not any(s["index"] in child["ancestors"] for child in labelled)
+        ]
+        for section in historic:
+            if section not in verified:
+                verified.append(section)
+        selected = min(verified, key=lambda s: (s["id"] != known_id, len(clean(s["text"]))))
+        return {
+            **selected,
+            "blocks": [block for s in verified for block in s["blocks"]],
+        }
 
     # Do not let a broad ancestor that also wraps M2 supply additional native
     # links. Independent visible M1 regions must reconcile even when the
@@ -302,9 +326,23 @@ def _academic_year(calendar, application):
         return years
 
     evidence = set()
-    for scope in (calendar, application):
-        text = clean(scope["text"])
-        explicit = {int(match[1]) for match in INTAKE.finditer(text)} | pairs(text)
+    for scope, is_calendar in ((calendar, True), (application, False)):
+        blocks = [clean(block) for block in scope["blocks"] if clean(block)]
+        explicit = set()
+        for index, value in enumerate(blocks):
+            first_year = FIRST_YEAR.search(value)
+            calendar_heading = is_calendar and CALENDAR.search(value)
+            if FEE_CONTEXT.search(value) and not (first_year or calendar_heading):
+                # Native fees and CVEC statements describe a different
+                # academic year, not the first-year admissions intake.
+                continue
+            if not (first_year or calendar_heading or ACADEMIC_LABEL.search(value)):
+                continue
+            labelled_years = {int(match[1]) for match in INTAKE.finditer(value)} | pairs(value)
+            explicit.update(labelled_years)
+            if (not labelled_years and (calendar_heading or ACADEMIC_LABEL.search(value))
+                    and index + 1 < len(blocks) and YEAR_PAIR.fullmatch(blocks[index + 1])):
+                explicit.update(pairs(blocks[index + 1]))
         if len(explicit) > 1:
             raise ValueError("Multiple academic intakes in one verified source section")
         evidence.update(explicit)
@@ -455,7 +493,8 @@ def _extract(document):
         )
         calendar = _scope(
             parser.sections, "c47978",
-            lambda s: any(_mon_master(href, calendar=True) for href, _ in s["links"]),
+            lambda s: any(CALENDAR.search(clean(block)) for block in s["blocks"])
+            or any(_mon_master(href, calendar=True) for href, _ in s["links"]),
         )
         programmes = _programme_inventory(application)
         year = _academic_year(calendar, application)
