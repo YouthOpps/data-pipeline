@@ -382,40 +382,7 @@ def parse_detail(root, url, listing):
     identity = unique_property(root, "customfield1")
     title = unique_property(root, "title").replace("\xad", "")
     company = unique_property(root, "facility")
-    location = unique_property(root, "location")
     level = unique_property(root, "customfield2")
-    addresses = {
-        n.attrs.get("content")
-        for n in nodes(root, "meta")
-        if n.attrs.get("itemprop") == "streetAddress"
-    }
-    if not addresses or any(
-        not isinstance(item, str) or not re.fullmatch(r"DE|.+, DE, \d{5}", item)
-        for item in addresses
-    ):
-        raise AdapterError(
-            "Native Volkswagen AG work locations changed scope", "parse"
-        )
-    advertised = listing["location"]
-    truncation = re.fullmatch(r"(.+, DE, \d{5}) \+(\d+) weitere …", advertised)
-    if truncation:
-        if (
-            truncation[1] not in addresses
-            or len(addresses) != int(truncation[2]) + 1
-        ):
-            raise AdapterError(
-                "Incomplete native multi-location opportunity", "parse"
-            )
-    elif addresses != {advertised}:
-        raise AdapterError("Native location contradicts listing", "parse")
-    locations = (
-        re.findall(r"[^,]+, DE, \d{5}", location)
-        if location != "DE"
-        else ["DE"]
-    )
-    if {value.strip() for value in locations} != addresses:
-        raise AdapterError("Native location fields disagree", "parse")
-    location = "; ".join(value.strip() for value in locations)
     canonical = {
         n.attrs.get("href")
         for n in nodes(root, "link")
@@ -438,6 +405,9 @@ def parse_detail(root, url, listing):
             )
         level = _ENGLISH_LEVELS[level]
     if level in _EXCLUDED_LEVELS:
+        # Non-youth posts are read and identity/level verified, not published.
+        # Their location cardinality is not an eligible-record prerequisite.
+        print(f"Excluded native JobID {identity}: {level}", flush=True)
         return {
             "identity": identity,
             "excluded": True,
@@ -448,6 +418,54 @@ def parse_detail(root, url, listing):
         raise AdapterError(
             "Unreviewed Volkswagen AG career level: " + level, "parse"
         )
+    location = unique_property(root, "location")
+    raw_addresses = [
+        n.attrs.get("content")
+        for n in nodes(root, "meta")
+        if n.attrs.get("itemprop") == "streetAddress"
+    ]
+    addresses = set(raw_addresses)
+    valid_addresses = {
+        item for item in addresses
+        if isinstance(item, str) and re.fullmatch(r"DE|.+, DE, \d{5}", item)
+    }
+    advertised = listing["location"]
+    truncation = re.fullmatch(r"(.+, DE, \d{5}) \+(\d+) weitere …", advertised)
+    first = truncation[1] if truncation else advertised
+    expected = int(truncation[2]) + 1 if truncation else 1
+    locations = (
+        re.findall(r"[^,]+, DE, \d{5}", location)
+        if location != "DE"
+        else ["DE"]
+    )
+    displayed = {value.strip() for value in locations}
+    # Keep every existing eligible-record location scope and completeness
+    # condition. Diagnose the live mismatch without logging response prose.
+    reason = None
+    if not addresses or valid_addresses != addresses:
+        reason = "Native Volkswagen AG work locations changed scope"
+    elif truncation and (first not in addresses or len(addresses) != expected):
+        reason = "Incomplete native multi-location opportunity"
+    elif not truncation and addresses != {advertised}:
+        reason = "Native location contradicts listing"
+    elif displayed != addresses:
+        reason = "Native location fields disagree"
+    if reason:
+        normalized = {" ".join(value.split()).casefold() for value in valid_addresses}
+        print(
+            f"Eligible location mismatch for native JobID {identity} ({level}): "
+            f"advertised_first={first[:100]!r}, advertised_total={expected}, "
+            f"native_meta_elements={len(raw_addresses)}, native_unique={len(addresses)}, "
+            f"valid_native_unique={len(valid_addresses)}, "
+            f"duplicate_meta_elements={len(raw_addresses) - len(addresses)}, "
+            f"normalized_variants={len(valid_addresses) - len(normalized)}, "
+            f"advertised_first_present={first in addresses}, "
+            f"displayed_unique={len(displayed)}, displayed_matches_meta={displayed == addresses}, "
+            f"native_location_sample={[value[:100] for value in sorted(valid_addresses)[:6]]!r}",
+            flush=True,
+        )
+        raise AdapterError(reason)
+    location = "; ".join(value.strip() for value in locations)
     descriptions = [
         n for n in nodes(root) if n.attrs.get("itemprop") == "description"
     ]
@@ -571,7 +589,7 @@ def get_data(client):
     german, german_pages = discover_listing(client, LISTINGS["de"], "de")
     english, english_pages = discover_listing(client, LISTINGS["en"], "en")
     profiles = {}
-    excluded = set()
+    excluded = {}
     withdrawn = set()
     for url, listing in german.items():
         profile = parse_detail(read_document(client, url), url, listing)
@@ -582,7 +600,7 @@ def get_data(client):
         if identity in profiles or identity in excluded:
             raise AdapterError("Duplicate current native JobID")
         if profile["excluded"]:
-            excluded.add(identity)
+            excluded[identity] = profile["level"]
         else:
             profiles[identity] = profile
     for url, listing in english.items():
@@ -594,6 +612,8 @@ def get_data(client):
         if alias["excluded"]:
             if identity not in excluded:
                 raise AdapterError("English excluded alias lacks German identity")
+            if excluded[identity] != alias["level"]:
+                raise AdapterError("English excluded alias contradicts native career level")
             continue
         if identity not in profiles:
             raise AdapterError("English alias lacks current German opportunity")

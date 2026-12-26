@@ -47,10 +47,14 @@ stop the affected collection.
    `customfield1` (JobID), `facility`, location and career-level fields identify
    the opportunity. Only genuinely published German locations are retained.
    Native list and detail titles must agree after normalizing soft hyphens.
+   A known non-youth career level excludes a posting only after validating
+   its native JobID, company, canonical URL and title. Location completeness
+   remains required for every eligible record; bounded location counts and
+   scope diagnostics identify discrepancies without logging page prose.
    Native expired-posting notices exclude withdrawals; an unexplained missing
    detail, incompatible scope or incomplete inventory fails rather than
-   replacing good records. English aliases share the German JobID; location
-   and career level must agree. Raw current facts are handed to publication
+   replacing good records. English aliases share the German JobID and career
+   level; eligible aliases must also agree on location. Raw current facts are handed to publication
    only within the running job.
 4. [publish](publish.py) retains the original
    `volkswagen-group-<24 hex>` SHA-256 identity over
