@@ -17,7 +17,11 @@ Eligibility depends on the applicant situation and is therefore not inferred.
 The academic intake must be read from the faculty's calendar or explicitly
 labelled intake, accepting consecutive academic-year ranges rather than an
 immutable heading. Application and calendar intake evidence must agree when both
-are present. The 2027–28 committee dates established by #443 are not
+are present. The normal [production run 51876606583](https://github.com/YouthOpps/data-pipeline/actions/runs/51876606583)
+confirmed the live English heading "5. 2027-2028 Pedagogical Committee Schedule"
+and unrelated 2026–27 fees and CVEC text. The intake is now read from the
+native calendar heading and relevant application blocks, not from fee years or
+an immutable external calendar link. The 2027–28 committee dates established by #443 are not
 candidate deadlines. Only a clear first-year-wide application deadline or
 closure is used for expiry; a route-specific date does not establish a deadline
 for every applicant. A date-only deadline lasts through the end of the Paris
