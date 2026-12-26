@@ -55,6 +55,10 @@ HEADINGS = {f"h{n}" for n in range(1, 7)}
 BLOCKS = HEADINGS | {"p", "li", "dt", "dd", "td", "th", "blockquote"}
 
 
+class SecurityCheck(Blocked):
+    """The official programme response is a publisher security challenge."""
+
+
 def canonical_text(fragments):
     return " ".join("".join(fragments).split())
 
@@ -66,6 +70,10 @@ class AdmissionCalendar(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.stack = []
         self.titles = []
+        self.document_titles = []
+        self.headings = []
+        self.hidden_h1 = 0
+        self.main_roots = 0
         self.rows = []
         self.index_directives = []
         self.canonical_urls = []
@@ -74,13 +82,17 @@ class AdmissionCalendar(HTMLParser):
     def handle_starttag(self, tag, attributes):
         attrs = dict(attributes)
         style = re.sub(r"\s+", "", (attrs.get("style") or "").casefold())
-        parent_hidden, main, fragments, title = (
+        parent_hidden, parent_main, fragments, title = (
             self.stack[-1][1:] if self.stack else (False, False, None, None)
         )
         hidden = (parent_hidden or tag in HIDDEN or "hidden" in attrs
                   or (attrs.get("aria-hidden") or "").casefold() == "true"
                   or "display:none" in style or "visibility:hidden" in style)
-        main |= tag == "main" or attrs.get("id") == "main"
+        main = parent_main or tag == "main" or attrs.get("id") == "main"
+        if main and not parent_main and not hidden:
+            self.main_roots += 1
+        if tag == "h1" and hidden:
+            self.hidden_h1 += 1
         if tag == "meta" and (attrs.get("name") or "").casefold() in {
             "robots", "youthoppsbot", "youthopp"
         }:
@@ -93,9 +105,14 @@ class AdmissionCalendar(HTMLParser):
                 if main and fragments is None:
                     fragments = []
                     self.rows.append((tag, fragments))
-            if tag == "h1":
+            if tag in HEADINGS:
                 title = []
-                self.titles.append(title)
+                self.headings.append((tag, main, title))
+                if tag == "h1":
+                    self.titles.append(title)
+            elif tag == "title":
+                title = []
+                self.document_titles.append(title)
             if tag == "br":
                 for current in (fragments, title, self.fallback):
                     if current is not None:
@@ -284,6 +301,39 @@ def _safe(text):
     return text[:160]
 
 
+def _diagnose_page(parser, titles, scopes):
+    """Report bounded programme identity evidence without the response body."""
+    print(f"Page identity: {len(titles)} visible H1s, {parser.hidden_h1} hidden H1s, "
+          f"{parser.main_roots} visible main regions, {len(scopes)} registration sections, "
+          f"{len(parser.canonical_urls)} canonical links", flush=True)
+    for fragments in parser.document_titles[:2]:
+        print("Document title:", _safe(canonical_text(fragments)), flush=True)
+    for title in titles[:4]:
+        print("Programme heading:", _safe(title), flush=True)
+    candidates = [
+        (tag, main, canonical_text(fragments))
+        for tag, main, fragments in parser.headings if tag != "h1"
+    ]
+    relevant = re.compile(r"international\s+management|registration|admission|"
+                          r"enrolment|calendar|master|security check", re.I)
+    # Relevant programme or admission headings first, then a short sample of H2/H3.
+    candidates.sort(key=lambda heading: not bool(relevant.search(heading[2])))
+    for tag, main, title in [row for row in candidates
+                             if row[0] in {"h2", "h3"} or relevant.search(row[2])][:8]:
+        print(f"Visible {tag} ({'main' if main else 'outside main'}):",
+              _safe(title), flush=True)
+    for href in parser.canonical_urls[:3]:
+        if not href:
+            print("Canonical route: missing", flush=True)
+            continue
+        try:
+            route = urlsplit(urljoin(ENTRY, href))
+            print("Canonical route:", _safe(route.hostname or "unknown host"),
+                  _safe(route.path), flush=True)
+        except ValueError:
+            print("Canonical route: unreadable", flush=True)
+
+
 def _extract(document):
     parser = AdmissionCalendar()
     parser.feed(document)
@@ -291,10 +341,15 @@ def _extract(document):
     if denies_indexing(parser.index_directives):
         raise Blocked("The programme page declines indexing")
     titles = [canonical_text(value) for value in parser.titles]
+    rows = [(tag, canonical_text(text)) for tag, text in parser.rows]
+    scopes = list(_registration_scopes(rows))
     if not any(re.search(r"international\s+management", title, re.I)
                and re.search(r"\b(?:master|msc)", title, re.I) for title in titles):
-        for title in titles[:4]:
-            print("Programme heading:", _safe(title), flush=True)
+        _diagnose_page(parser, titles, scopes)
+        if any(re.fullmatch(r"security check", title, re.I) for title in titles):
+            # The normal Action observed this interstitial in place of the
+            # programme page despite HTTP 200. It is not a calendar change.
+            raise SecurityCheck("Publisher security check replaced the programme page")
         raise ValueError("The MSc International Management heading is missing")
     canonical = urlsplit(ENTRY)
     for href in parser.canonical_urls:
@@ -305,10 +360,8 @@ def _extract(document):
             canonical.scheme, canonical.netloc, canonical.path.rstrip("/")
         ):
             raise ValueError("Unexpected programme canonical route")
-    rows = [(tag, canonical_text(text)) for tag, text in parser.rows]
     if any(RESTRICTION.search(text) for _, text in rows):
         raise Blocked("Explicit automated-use restriction on the programme page")
-    scopes = list(_registration_scopes(rows))
     try:
         by_key = {}
         closed_without_dates = set()

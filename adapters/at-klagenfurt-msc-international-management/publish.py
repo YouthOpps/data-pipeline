@@ -145,6 +145,8 @@ def publish(outcome):
     }
     if not success:
         metadata["failure_stage"] = outcome["stage"]
+        if outcome.get("publisher_refusal"):
+            metadata["publisher_refusal"] = outcome["publisher_refusal"]
     if outcome["rate_limit_strikes"]:
         metadata["rate_limit_strikes"] = outcome["rate_limit_strikes"]
     if outcome["retry_at"] > time.time():

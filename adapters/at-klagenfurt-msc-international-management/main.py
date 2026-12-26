@@ -10,8 +10,19 @@ import time
 from common import data_source
 from common.http_access import Client
 from common.robots import Blocked, Robots
-from get_data import ENTRY, SOURCE, get_data
+from get_data import ENTRY, SOURCE, SecurityCheck, get_data
 from publish import publish, utc_now
+
+
+# The normal Action recorded an HTTP 200 security-check interstitial and the
+# previous parser misclassified it. Retain the proven refusal until legitimate
+# publisher evidence establishes that this particular restriction is resolved.
+KNOWN_REFUSAL = {
+    "state": "active",
+    "kind": "security_check",
+    "observed_at": "2026-12-26T01:00:43.494037Z",
+    "evidence": "https://github.com/YouthOpps/data-pipeline/actions/runs/51874435166/job/160378978765",
+}
 
 
 class PublisherRules:
@@ -33,11 +44,28 @@ class PublisherRules:
 def collect():
     baseline = data_source.snapshot(SOURCE)
     previous = data_source.read(SOURCE, baseline, "metadata.json", {})
+    result = {"baseline": baseline, "previous": previous, "attempt": utc_now()}
+    refusal = previous.get("publisher_refusal")
+    if not isinstance(refusal, dict) or refusal.get("state") != "active":
+        refusal = KNOWN_REFUSAL
+    if refusal:
+        result.update(
+            state="blocked", stage="get_data",
+            error="Known publisher security check remains active; no publisher requests made",
+            publisher_refusal=refusal,
+            retry_at=previous.get("retry_at") or 0,
+            rate_limit_strikes=previous.get("rate_limit_strikes", 0),
+        )
+        evidence = refusal.get("evidence", "")
+        if re.fullmatch(r"https://github\.com/YouthOpps/data-pipeline/actions/runs/"
+                        r"\d+(?:/job/\d+)?", evidence):
+            print("Known active publisher refusal:", evidence, flush=True)
+        print("Publisher requests skipped until the refusal is resolved", flush=True)
+        return result
     client = Client(ENTRY, retry_at=previous.get("retry_at"),
                     strikes=previous.get("rate_limit_strikes", 0))
     timer = client.limiter
     timer.collect_until = time.monotonic() + 25 * 60
-    result = {"baseline": baseline, "previous": previous, "attempt": utc_now()}
     stage = "http"
     try:
         response = client.check_access()
@@ -52,6 +80,12 @@ def collect():
     except Exception as error:
         result.update(state="blocked" if isinstance(error, Blocked) else "failed",
                       stage=stage, error=" ".join(str(error).split())[:250])
+        if isinstance(error, SecurityCheck):
+            result["publisher_refusal"] = {
+                "state": "active", "kind": "security_check", "observed_at": utc_now(),
+                "evidence": "https://github.com/YouthOpps/data-pipeline/actions/runs/"
+                            + os.environ.get("GITHUB_RUN_ID", ""),
+            }
     gap = timer.quota_interval or (0 if timer.explicit_delay else 30)
     result["retry_at"] = max(timer.retry_at, time.time() + max(timer.robots_delay, gap))
     result["rate_limit_strikes"] = timer.strikes
