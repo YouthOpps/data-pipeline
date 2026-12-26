@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import time
+from urllib.parse import urlsplit
 from urllib.request import BaseHandler
 
 from common import data_source
@@ -14,16 +15,18 @@ from get_data import INVENTORIES, SOURCE, WEBSITE, get_data, inventory_url
 from publish import publish, utc_now
 
 
-class _ChallengeHandler(BaseHandler):
-    """Assess AMD's challenge header before reading the HTTP response body."""
+class _ResponseHandler(BaseHandler):
+    """Report headers before assessing any AMD challenge or reading data."""
 
     def __init__(self, limiter):
         self.limiter = limiter
 
     def https_response(self, request, response):
+        status = response.status
+        path = urlsplit(request.full_url).path
+        print(f"Received HTTP {status} headers for {path}", flush=True)
         if response.headers.get("Cf-Mitigated", "").strip().lower() != "challenge":
             return response
-        status = response.status
         self.limiter.observe(status, response.headers)
         try:
             response.close()
@@ -37,7 +40,7 @@ class _AmdClient(Client):
 
     def __init__(self, website, retry_at, strikes):
         super().__init__(website, retry_at, strikes)
-        self.opener.add_handler(_ChallengeHandler(self.limiter))
+        self.opener.add_handler(_ResponseHandler(self.limiter))
 
     def _get(self, url, inventory, policy):
         try:
