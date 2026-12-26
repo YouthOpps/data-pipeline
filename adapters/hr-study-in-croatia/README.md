@@ -38,6 +38,13 @@ publisher share a concurrency group.
    time. The Actions summary reports the scan, exclusions, publication counts,
    and resulting data-source revision.
 
+The exchange inventory treats CEEPUS and the programme's full name as one
+entry. The diaspora scholarship overview keeps its identity across annual
+calls. A linked annual call needs confirmation in the native scholarship
+article before it becomes a separate record. The archive's education fair
+listings and student testimonials are editorial. Linked native notices are
+still collected and classified on their own evidence.
+
 Pacing applies to the robots request, policy pages, inventories, details,
 redirects, and retries. The last legacy [run](https://github.com/YouthOpps/data-pipeline/actions/runs/51851566251)
 stopped at a same-origin disclaimer redirect. Its owned pacing archive contained
