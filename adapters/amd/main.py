@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import sys
 import time
+from urllib.request import BaseHandler
 
 from common import data_source
 from common.http_access import Client
@@ -13,15 +14,30 @@ from get_data import INVENTORIES, SOURCE, WEBSITE, get_data, inventory_url
 from publish import publish, utc_now
 
 
-class _AmdClient(Client):
-    """Keep AMD's challenge signal and retry a transient response once."""
+class _ChallengeHandler(BaseHandler):
+    """Assess AMD's challenge header before reading the HTTP response body."""
 
-    def _request(self, url, inventory):
-        status, headers, body = super()._request(url, inventory)
-        if headers.get("Cf-Mitigated", "").strip().lower() == "challenge":
-            # The common limiter has already recorded a simultaneous HTTP 429.
-            raise Blocked(f"Publisher challenge (HTTP {status})")
-        return status, headers, body
+    def __init__(self, limiter):
+        self.limiter = limiter
+
+    def https_response(self, request, response):
+        if response.headers.get("Cf-Mitigated", "").strip().lower() != "challenge":
+            return response
+        status = response.status
+        self.limiter.observe(status, response.headers)
+        try:
+            response.close()
+        except OSError:
+            pass
+        raise Blocked(f"Publisher challenge (HTTP {status})")
+
+
+class _AmdClient(Client):
+    """Honor AMD's challenge signal and retry a transient response once."""
+
+    def __init__(self, website, retry_at, strikes):
+        super().__init__(website, retry_at, strikes)
+        self.opener.add_handler(_ChallengeHandler(self.limiter))
 
     def _get(self, url, inventory, policy):
         try:

@@ -1,15 +1,17 @@
 """Format the complete AMD inventory and atomically update its source pair."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import time
 
 from common import data_source
-from get_data import ENTRY, PUBLISHER_DAY, SOURCE
+from get_data import ENTRY, SOURCE
 
 ATTRIBUTION = "AMD official early-career job listings"
 TIMES = {
     "created_at", "updated_at", "first_seen_at", "last_seen_at", "last_checked_at",
 }
+# Match the website's conservative cutoff for an unstated publisher timezone.
+LATEST_DAY = timezone(-timedelta(hours=12))
 
 
 def utc_now():
@@ -22,7 +24,7 @@ def _expired(deadline, checked):
         return False
     if "T" in deadline:
         return datetime.fromisoformat(deadline) <= checked
-    return date.fromisoformat(deadline) < checked.astimezone(PUBLISHER_DAY).date()
+    return date.fromisoformat(deadline) < checked.astimezone(LATEST_DAY).date()
 
 
 def _records(rows, previous, checked):

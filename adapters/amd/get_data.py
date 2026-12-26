@@ -40,7 +40,6 @@ DEADLINE = re.compile(
     r"(?:\s+(ET|EST|EDT|CT|CST|CDT|MT|MST|MDT|PT|PST|PDT|UTC|"
     r"(?:Eastern|Central|Mountain|Pacific) Time)\b)?)?", re.I,
 )
-PUBLISHER_DAY = ZoneInfo("America/Los_Angeles")
 CLOSING_ZONES = {
     "ET": "America/New_York", "CT": "America/Chicago", "MT": "America/Denver",
     "PT": "America/Los_Angeles", "UTC": "UTC",
@@ -70,30 +69,44 @@ STUDENT_AUDIENCE = re.compile(
     r"current (?:college |university )?students?|"
     r"(?:this|the) (?:internship|co[- ]?op))\b", re.I,
 )
+GRADUATE = r"(?:new|recent) (?:college |university )?grad(?:uate)?s?"
+GRADUATE_TITLE = re.compile(rf"\b(?:{GRADUATE}|entry[- ]level)\b", re.I)
 GRADUATE_AUDIENCE = re.compile(
-    r"\b(?:new (?:college )?grad(?:uate)?s?|recent (?:college )?graduates?|"
-    r"entry[- ]level|no (?:prior |previous |work )?experience "
-    r"(?:required|necessary))\b", re.I,
+    rf"\b(?:{GRADUATE} (?:are|may be) (?:encouraged|eligible|welcome) "
+    r"(?:to apply|for this (?:role|position))|"
+    rf"(?:seeking|looking for) (?:an? )?{GRADUATE}|"
+    r"entry[- ]level (?:position|role|opportunity)|"
+    rf"(?:this|the) (?:role|position|opportunity) (?:is )?"
+    rf"(?:(?:designed|intended|open|available) )?for {GRADUATE}|"
+    r"no (?:prior |previous |work )?experience (?:required|necessary))\b", re.I,
 )
 SENIOR_TITLE = re.compile(
     r"\b(?:senior|sr\.?|staff|principal|fellow|director|architect)\b", re.I,
 )
 EXPERIENCE = re.compile(
-    r"\b(?P<required>minimum(?: of)? |at least |requires? )?"
-    r"(?P<years>\d{1,2})(?:\s*\+|\s*(?:–|-|to)\s*\d{1,2})?\s+years?['’]?\s+"
+    r"\b(?P<required>minimum(?: of)? |at least |requires? |must have )?"
+    r"(?P<years>\d{1,2})(?:\s*\+|\s*(?:–|-|to|or)\s*\d{1,2})?"
+    r"(?:\s+or more)?\s+years?['’]?\s+"
     r"(?:of\s+)?[^.;:\n]{0,80}?\bexperience\b", re.I,
 )
-DEGREE_ALTERNATIVE = re.compile(
-    r"\bor (?:an? )?(?:Ph\.?D\.?|doctorate|master['’]?s degree)(?: in [^.;]+)?"
-    r"(?:[.;]|$)", re.I,
+DEGREE = r"(?:Ph\.?D\.?|doctoral|doctorate|master['’]?s|bachelor['’]?s)"
+DEGREE_CREDENTIAL = re.compile(rf"\b{DEGREE}\b", re.I)
+ALTERNATIVE = re.compile(
+    rf"\s+(?:or|and/or)\s+(?=(?:an? )?{DEGREE}\b|\d{{1,2}}\+?\s+years?\b)",
+    re.I,
+)
+DEGREE_ONLY = re.compile(
+    rf"(?:an? )?{DEGREE}(?: degree)?(?: in [^.;]+)?[.;]?", re.I,
 )
 REQUIRED_SECTION = re.compile(
-    r"(?:minimum|basic|required|essential) "
-    r"(?:qualifications|requirements|experience)\s*:?", re.I,
+    r"^(?:(?:minimum|basic|required|essential) "
+    r"(?:qualifications|requirements|experience)|academic credentials|"
+    r"qualifications|requirements)(?:\s*:\s*|$)", re.I,
 )
 PREFERRED = re.compile(
     r"\b(?:preferred|desired|a plus|nice to have|ideally|bonus|advantage)\b", re.I,
 )
+REQUIRED_AFTER = re.compile(r"^\W*(?:(?:is|are) )?(?:required|mandatory)\b", re.I)
 
 
 class _JobText(HTMLParser):
@@ -254,34 +267,75 @@ def _us_locations(job, identifier):
     return sorted(united_states)
 
 
-def _experienced_only(title, description, qualifications):
-    eligibility = "\n".join((description, qualifications))
-    if GRADUATE_AUDIENCE.search(title) or GRADUATE_AUDIENCE.search(eligibility):
-        return False
-    minimums, section = [], ""
-    senior = SENIOR_TITLE.search(title)
-    for line in eligibility.splitlines():
-        if REQUIRED_SECTION.fullmatch(line):
-            section = "required"
-        elif PREFERRED.search(line) and line.endswith(":"):
-            section = "preferred"
-        elif line.endswith(":"):
-            section = ""
-        if section == "preferred" or PREFERRED.search(line):
-            continue
-        for match in EXPERIENCE.finditer(line):
-            prefix = line[:match.start()]
+def _requirement_years(line, required, senior):
+    """Use the highest standalone requirement and only split explicit routes."""
+    first = EXPERIENCE.search(line)
+    if not first:
+        return None
+    if not (required or first["required"] or
+            REQUIRED_AFTER.match(line[first.end():]) or
+            (senior and re.fullmatch(r"[–• -]*", line[:first.start()]))):
+        return None
+    # Split after a complete experience condition to retain numeric ranges such
+    # as "one or two years" within the same route.
+    routes = []
+    start = 0
+    for alternative in ALTERNATIVE.finditer(line, first.end()):
+        routes.append(line[start:alternative.start()])
+        start = alternative.end()
+    routes.append(line[start:])
+    minimums = []
+    for route in routes:
+        years = []
+        for match in EXPERIENCE.finditer(route):
+            prefix = route[:match.start()]
             if re.search(r"\b(?:up to|less than|under|no more than)\s*$",
                          prefix, re.I):
-                continue
-            alternative = DEGREE_ALTERNATIVE.search(line, match.end())
-            if alternative and not EXPERIENCE.search(alternative[0]):
-                return False
-            if (match["required"] or section == "required" or
-                    (senior and re.fullmatch(r"[–• -]*", prefix))):
-                minimums.append(int(match["years"]))
-    # Look at the least demanding documented route, including degree alternatives.
-    return bool(minimums) and min(minimums) >= 5
+                years.append(0)
+            else:
+                years.append(int(match["years"]))
+        if years:
+            minimums.append(max(years))
+        elif DEGREE_ONLY.fullmatch(route.strip()) and not re.search(
+                r"\b(?:experience|professional|industry)\b", route, re.I):
+            minimums.append(0)
+        else:
+            return None
+    return min(minimums)
+
+
+def _qualifications(description, native, senior):
+    """Track cumulative requirements and factual academic qualifications."""
+    minimums = []
+    degree = False
+    for text, initial in ((description, ""), (native, "required")):
+        section = initial
+        merged = re.sub(r"\b(or|and/or)\s*\n\s*|\n\s*((?:or|and/or)\b)\s*",
+                        lambda match: f" {match[1] or match[2]} ", text, flags=re.I)
+        for line in merged.splitlines():
+            heading = REQUIRED_SECTION.match(line)
+            if heading:
+                section = "required"
+                line = line[heading.end():]
+            elif PREFERRED.search(line) and line.endswith(":"):
+                section = "preferred"
+            elif line.endswith(":"):
+                section = ""
+            required = section == "required"
+            for clause in re.split(r";|\.\s+(?=[A-Z])", line):
+                optional = PREFERRED.search(clause)
+                if (required and not optional and
+                        DEGREE_CREDENTIAL.search(clause)):
+                    degree = True
+                if section == "preferred" or optional:
+                    first = EXPERIENCE.search(clause)
+                    if not first or not REQUIRED_AFTER.match(
+                            clause[first.end():]):
+                        continue
+                minimum = _requirement_years(clause, required, senior)
+                if minimum is not None:
+                    minimums.append(minimum)
+    return max(minimums, default=None), degree
 
 
 def _parse_date(value, identifier):
@@ -290,10 +344,10 @@ def _parse_date(value, identifier):
     value = value.strip()
     if re.fullmatch(r"\d{4}-\d\d-\d\d", value):
         return date.fromisoformat(value)
-    if "T" in value:
+    if re.match(r"\d{4}-\d\d-\d\dT", value):
         parsed = datetime.fromisoformat(value)
         if parsed.utcoffset() is not None:
-            return parsed.astimezone(timezone.utc)
+            return parsed
     cleaned = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", value, flags=re.I)
     cleaned = cleaned.replace(".", "").replace(",", "")
     try:
@@ -304,21 +358,15 @@ def _parse_date(value, identifier):
 
 
 def _deadline(job, description, identifier):
-    native = {_parse_date(job[field], identifier) for field in DEADLINE_FIELDS
-              if job.get(field) not in (None, "")}
-    if len(native) > 1:
-        raise ValueError(f"Conflicting AMD closing dates for {identifier}")
-    if native:
-        return native.pop()
-    closing = set()
+    dates = [_parse_date(job[field], identifier) for field in DEADLINE_FIELDS
+             if job.get(field) not in (None, "")]
     for value, hour, minute, meridiem, label in DEADLINE.findall(description):
         parsed = _parse_date(value, identifier)
-        if hour and not isinstance(parsed, datetime):
+        if hour and label and not isinstance(parsed, datetime):
             label = label.upper()
-            zone = PUBLISHER_DAY
             if label in FIXED_OFFSETS:
                 zone = timezone(timedelta(hours=FIXED_OFFSETS[label]))
-            elif label:
+            else:
                 zone = ZoneInfo(CLOSING_ZONES[label])
             hour = int(hour)
             if meridiem:
@@ -326,11 +374,14 @@ def _deadline(job, description, identifier):
                     raise ValueError(f"Invalid AMD closing hour for {identifier}")
                 hour = hour % 12 + (12 if meridiem.lower().startswith("p") else 0)
             clock = time(hour, int(minute or 0))
-            parsed = datetime.combine(parsed, clock, zone).astimezone(timezone.utc)
-        closing.add(parsed)
-    if len(closing) > 1:
+            parsed = datetime.combine(parsed, clock, zone)
+        dates.append(parsed)
+    timed = [value for value in dates if isinstance(value, datetime)]
+    days = {value for value in dates if not isinstance(value, datetime)}
+    if len(set(timed)) > 1 or len(days) > 1 or (
+            timed and days and days.isdisjoint(value.date() for value in timed)):
         raise ValueError(f"Multiple AMD application deadlines for {identifier}")
-    return closing.pop() if closing else None
+    return timed[0] if timed else next(iter(days), None)
 
 
 def _record(job, url, kinds, identifier):
@@ -363,13 +414,22 @@ def _record(job, url, kinds, identifier):
     )
     if not student and "graduate" not in kinds:
         return None, "temporary_without_student_scope"
-    if _experienced_only(title, description, qualifications):
+    years, degree = _qualifications(
+        description, qualifications, SENIOR_TITLE.search(title)
+    )
+    if years is not None and years >= 5:
         return None, "experienced_only"
     deadline = _deadline(job, description, identifier)
     posted = job.get("posted_date")
     published = _parse_date(posted, identifier) if posted else None
     inventory = "student and internship" if student else "new-graduate"
     summary = f"AMD lists this US role in its {inventory} inventory."
+    evidence = "student_role" if student else "graduate_filter_only"
+    if not student and (
+            GRADUATE_TITLE.search(title) or GRADUATE_AUDIENCE.search(description)
+            or GRADUATE_AUDIENCE.search(qualifications)
+            or (years is not None and years <= 2) or (degree and years is None)):
+        evidence = "graduate_qualifications"
     if employment:
         summary += f" Employment type listed by AMD: {employment}."
     summary += " Check AMD for application requirements and work authorization."
@@ -380,10 +440,12 @@ def _record(job, url, kinds, identifier):
             "internships" if student else "jobs"
         ), "location": " / ".join(locations), "summary": summary,
         "deadline": _iso_date(deadline), "published_at": _iso_date(published),
-    }, None
+    }, evidence
 
 
 def _iso_date(value):
+    if isinstance(value, datetime):
+        value = value.astimezone(timezone.utc)
     return value.isoformat().replace("+00:00", "Z") if value else None
 
 
@@ -392,6 +454,8 @@ def get_data(client, stats):
     jobs = _inventory(client, stats)
     stats["unique_requisitions"] = len(jobs)
     exclusions = Counter()
+    evidence = Counter()
+    native_only = []
     records = []
     for identifier, entries in jobs.items():
         assessed = [_record(job, url, entries, identifier)
@@ -399,9 +463,15 @@ def get_data(client, stats):
         if any(result != assessed[0] for result in assessed[1:]):
             raise ValueError(f"Conflicting AMD inventory results for {identifier}")
         record, reason = assessed[0]
-        if reason:
+        if record is None:
             exclusions[reason] += 1
         else:
             records.append(record)
+            evidence[reason] += 1
+            if reason == "graduate_filter_only" and len(native_only) < 12:
+                native_only.append(identifier)
     stats["excluded"] = dict(exclusions)
+    stats["scope_evidence"] = dict(evidence)
+    if native_only:
+        stats["graduate_filter_only_sample"] = native_only
     return records
