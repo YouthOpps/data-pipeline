@@ -7,12 +7,19 @@ import time
 from zoneinfo import ZoneInfo
 
 from common import data_source
-from get_data import CLOSED, REOPENED, SOURCE, WEBSITE
+from get_data import CLOSED, REOPENED, SOURCE, URL_TEXT, WEBSITE
 
 PUBLISHER = "Agency for Mobility and EU Programmes"
 ATTRIBUTION = f"Study in Croatia — {PUBLISHER} and the named programme administrators"
 ZAGREB = ZoneInfo("Europe/Zagreb")
 TIMES = {"created_at", "updated_at", "first_seen_at", "last_seen_at", "last_checked_at"}
+# The first migrated refresh displaced these two standing programme identities.
+# Recover timestamps only for identities confirmed by the current native scan.
+RECOVERY_SNAPSHOT = {
+    "head": "cc77bc15b6fffefd0986207fa4b9ac5841b09334",
+    "files": {"data.json": "7edac369dd862f4d5c82735c312266e510812735"},
+}
+RECOVERABLE_IDS = {"2b63b4a9a15f57557649ef1e", "8a365f5803f5c0932090c5e7"}
 MONTH = (
     r"Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
     r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?"
@@ -346,6 +353,27 @@ def _summary(row):
     return f"The official page provides information on {topics}."
 
 
+def _record_id(key):
+    return hashlib.sha256(f"{SOURCE}|{key}".encode()).hexdigest()[:24]
+
+
+def _recover_timestamps(rows, previous):
+    current = {_record_id(row["key"]) for row in rows if row["kind"] == "programme-overview"}
+    missing = (current & RECOVERABLE_IDS) - {item["id"] for item in previous}
+    if not missing:
+        return previous
+    snapshot = data_source.read(SOURCE, RECOVERY_SNAPSHOT, "data.json", [])
+    recovered = {
+        item["id"]: {key: item[key] for key in ("id", "created_at", "first_seen_at")}
+        for item in snapshot if item["id"] in missing and item.get("source") == SOURCE
+        and item.get("kind") == "programme-overview"
+    }
+    if recovered.keys() != missing or any(not item["first_seen_at"] for item in recovered.values()):
+        raise ValueError("The verified Croatia snapshot lacks original timestamps")
+    print(f"Recovered prior timestamps for {len(recovered)} verified programme identities")
+    return [*previous, *recovered.values()]
+
+
 def _records(rows, previous, checked):
     if not isinstance(previous, list):
         raise ValueError("Previous source data is not a record list")
@@ -356,7 +384,7 @@ def _records(rows, previous, checked):
     now = datetime.fromisoformat(checked)
     for row in rows:
         keys = [row["key"], *row.get("alternate_keys", [])]
-        identities = [hashlib.sha256(f"{SOURCE}|{key}".encode()).hexdigest()[:24] for key in keys]
+        identities = [_record_id(key) for key in keys]
         matches = {identity for identity in identities if identity in existing}
         if len(matches) > 1:
             raise ValueError("The resolved opportunity matches more than one previous identity")
@@ -370,7 +398,7 @@ def _records(rows, previous, checked):
         if expired:
             excluded += 1
             continue
-        if not row["title"].strip() or not row["categories"]:
+        if not row["title"].strip() or URL_TEXT.fullmatch(row["title"]) or not row["categories"]:
             raise ValueError("Current programme lacks a title or category")
         method = "publisher-archive" if row["published_at"] else "publisher-programme-page"
         record = {
@@ -405,6 +433,7 @@ def publish(outcome):
     if outcome["state"] == "success":
         try:
             previous = data_source.read(SOURCE, baseline, "data.json", [])
+            previous = _recover_timestamps(outcome["rows"], previous)
             files["data.json"], outcome["stats"]["excluded"] = _records(
                 outcome["rows"], previous, checked
             )

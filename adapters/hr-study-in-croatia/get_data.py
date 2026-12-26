@@ -33,24 +33,35 @@ HIDDEN = frozenset(("script", "style", "template", "noscript"))
 HEADINGS = frozenset(("h2", "h3", "h4", "h5", "h6"))
 LABELS = HEADINGS | {"a", "b", "dt", "strong", "th"}
 BLOCKS = HEADINGS | {"blockquote", "dd", "dt", "li", "p", "tr"}
+CEEPUS_NAME = r"Central European Exchange Program(?:me)? for University Studies"
+RIJEKA_SCHOOL = r"School of Croatian Language\s*,?\s+Culture\s*,?\s+and Civili[sz]ation"
+RIJEKA_ID = "rijeka-croatian-school-standing"
+DIASPORA_NAME = r"scholarships (?:to|for) university students who are Croatians living abroad"
+DIASPORA_ID = "diaspora-scholarships-2025-26"
+DIASPORA_PROVIDER = "hrvatiizvanrh.gov.hr"
+DIASPORA_CALL_PATH = re.compile(
+    r"^/vijesti/javni-natjecaj-za-dodjelu-stipendija-studentima-pripadnicima-hrvatskog-naroda-"
+    r"izvan-republike-hrvatske-za-akademsku-godinu-(20\d\d)-(20\d\d)-(\d+)/\3/?$"
+)
+URL_TEXT = re.compile(r"(?:https?://|www\.)[^\s<>]+", re.I)
 PROGRAMME_NAMES = {
     # Match native entry labels to previously published identities.
     EXCHANGE: (
         (r"Erasmus\s*\+(?:\s*[-–:]?\s*(?:student )?(?:mobility|exchange|program(?:me)?))?",
          "Erasmus-incoming-standing", ["HR"]),
-        (r"CEEPUS(?:\s*[-–:]\s*Central European Exchange Program(?:me)? for University Studies)?",
+        (rf"(?:CEEPUS(?:\s*[-–:]\s*{CEEPUS_NAME})?|{CEEPUS_NAME}(?:\s*\(CEEPUS\))?)",
          "CEEPUS-incoming-standing", ["HR"]),
-        (r"bilateral scholarships(?:\s+program(?:me)?)?", "bilateral-incoming-standing", ["HR"]),
+        (r"(?:bilateral scholarships(?:\s+program(?:me)?)?|"
+         r"bilateral program(?:me)? of mobility in higher education)",
+         "bilateral-incoming-standing", ["HR"]),
     ),
     FUNDING: (
-        (r"scholarships (?:to|for) university students who are Croatians living abroad",
-         "diaspora-scholarships-2025-26", []),
+        (DIASPORA_NAME, DIASPORA_ID, []),
     ),
     LEARNING: (
         (r"e[ -]?learning course of the Croatian language",
          "croatian-beginner-elearning-standing", []),
-        (r"School of Croatian Language,? Culture and Civili[sz]ation",
-         "rijeka-croatian-school-standing", ["HR"]),
+        (RIJEKA_SCHOOL, RIJEKA_ID, ["HR"]),
     ),
 }
 LEGACY_NEWS = {
@@ -143,6 +154,20 @@ EDITION = re.compile(r"\b20\d\d\b")
 DIRECTORY = re.compile(
     r"^(?:higher education institutions?|universit(?:y|ies)|(?:list of |directory of )"
     r"(?:universities|institutions)|(?:the )?University of [\w .’'-]+)[: ]*$", re.I
+)
+GENERIC_PROGRAMME_TEXT = re.compile(
+    r"^(?:some|several|many|various|individual) (?:Croatian )?"
+    r"(?:higher education institutions?|universit(?:y|ies)) (?:offer|provide|organise|organize)\b",
+    re.I,
+)
+RECURRING_EDITORIAL = re.compile(
+    r"^(?:(?P<story>international students['’] stories)\s*:|"
+    r"(?P<fair>meet Croatian higher ed(?:ucation)? institutions near you)\b)", re.I
+)
+EVENT_DATE = re.compile(
+    r"\b\d{1,2}(?:\s*[-–]\s*\d{1,2})?\s+"
+    r"(?:January|February|March|April|May|June|July|August|September|October|November|December)"
+    r"(?:\s+20\d\d)?\b", re.I
 )
 POLICY_LINK = re.compile(
     r"^(?:terms(?: of (?:use|service)| and conditions)?|content disclaimer|"
@@ -609,6 +634,62 @@ def _entry_labels(block):
         yield text, None
 
 
+def _funding_call(title, href, blocks, index, url, standing_title):
+    """Require evidence in the programme article before publishing a linked edition."""
+    reference = urlsplit(urljoin(url, href or title))
+    edition = DIASPORA_CALL_PATH.fullmatch(reference.path)
+    if (reference.scheme != "https" or reference.netloc != DIASPORA_PROVIDER
+            or not edition or int(edition[2]) != int(edition[1]) + 1):
+        return None
+    start = max(0, index - 2)
+    nearby = [URL_TEXT.sub("", block.text()).strip() for block in blocks[start:index + 2]]
+    local = nearby[index - start]
+    year = re.compile(rf"\b{edition[1]}\s*[/–-]\s*(?:20)?{edition[2][-2:]}\b")
+    current = [line for line in nearby if year.search(line) and CALL.search(line)]
+    local_edition = re.search(r"\b20\d\d\s*[/–-]\s*(?:20)?\d\d\b", local)
+    other_edition = local_edition and not year.search(local)
+    confirmed = bool(standing_title and not other_edition and (current or CALL.search(local)))
+    print(f"Diaspora funding link academic year {edition[1]}/{edition[2]}, "
+          f"native call text confirmed {confirmed}", flush=True)
+    if not confirmed:
+        return None
+
+    reference = reference._replace(query="")
+    call_title = f"{standing_title} — {edition[1]}/{edition[2]} call for applications"
+    identity = f"diaspora-scholarships-call-{edition[1]}-{edition[2]}-{edition[3]}"
+    body = "\n".join(current) if current else local
+    row = _row(url, call_title, ["scholarships"], "opportunity", body, identity=identity)
+    row["url"] = reference.geturl()
+    # Match the same link's first production identity without carrying over its URL label.
+    raw = _label(title).replace(" ", "-")
+    row["alternate_keys"] = [f"{url}|{raw}|{edition[1]}|{reference.geturl()}"]
+    return row
+
+
+def _rijeka_school(main, blocks, rows, url, actual):
+    label = re.search(RIJEKA_SCHOOL, main.text(), re.I)
+    provider = any(
+        urlsplit(urljoin(actual, node.attrs.get("href") or "")).hostname == "rks.ffri.hr"
+        for node in main.walk() if node.tag == "a"
+    )
+    location = any(re.search(RIJEKA_SCHOOL, block.text(), re.I)
+                   and re.search(r"\bRijeka\b", block.text(), re.I) for block in blocks)
+    print(f"Croatian language school evidence: native name {bool(label)}, "
+          f"Rijeka provider link {provider}, Rijeka in the named section {location}, "
+          f"native label matched {RIJEKA_ID in rows}", flush=True)
+    if RIJEKA_ID in rows or not (label or provider):
+        return
+    if not label or not (provider or location):
+        raise ValueError("Current Rijeka school evidence could not be resolved")
+    body = next((block.text() for block in blocks if re.search(RIJEKA_SCHOOL, block.text(), re.I)),
+                label[0])
+    title = re.sub(r"\s+,", ",", label[0])
+    row = _row(url, title, ["training"], "programme-overview", body,
+               identity=RIJEKA_ID, hosts=["HR"])
+    row["url"] = actual
+    rows[RIJEKA_ID] = row
+
+
 def _programme_rows(main, path, actual):
     url = urljoin(WEBSITE, path)
     cms = [node for node in main.walk() if _class(node, "CmsTekst")]
@@ -619,6 +700,7 @@ def _programme_rows(main, path, actual):
     rows = {}
     sections = [index for index, block in enumerate(blocks) if block.tag in HEADINGS]
     default = "training" if path == LEARNING else "scholarships"
+    diaspora = re.search(DIASPORA_NAME, main.text(), re.I) if path == FUNDING else None
 
     for index, block in enumerate(blocks):
         section_end = next((position for position in sections if position > index), len(blocks))
@@ -632,6 +714,15 @@ def _programme_rows(main, path, actual):
         for title, href in _entry_labels(block):
             title = title.strip(" :–—")
             if not title or SECTION.fullmatch(title) or RESOURCE_LINK.fullmatch(title):
+                continue
+            if URL_TEXT.fullmatch(title):
+                if path == FUNDING:
+                    name = diaspora[0] if diaspora else ""
+                    row = _funding_call(title, href, blocks, index, url, name)
+                    if row:
+                        _store_programme(rows, row["key"], row, path)
+                continue
+            if GENERIC_PROGRAMME_TEXT.match(title):
                 continue
             stable_label = (block.tag in HEADINGS | {"dt", "li", "th"}
                             or block.text().startswith(title))
@@ -663,13 +754,8 @@ def _programme_rows(main, path, actual):
             if alias:
                 identity, hosts = alias
                 categories = [default]
-                if identity == "diaspora-scholarships-2025-26":
-                    edition = re.search(
-                        r"\bacademic year\s+(20\d\d)\s*[/–-]\s*(?:20)?(\d\d)",
-                        context, re.I
-                    )
-                    if edition:
-                        identity = f"diaspora-scholarships-{edition[1]}-{edition[2]}"
+                if identity == DIASPORA_ID:
+                    scoped_call, dated_call = False, None
             else:
                 identity, hosts = None, []
                 local = block.text()
@@ -716,6 +802,8 @@ def _programme_rows(main, path, actual):
                            identity=call_key, hosts=hosts)
                 row["url"] = actual
                 _store_programme(rows, call_key, row, path)
+    if path == LEARNING:
+        _rijeka_school(main, blocks, rows, url, actual)
     return list(rows.values())
 
 
@@ -790,6 +878,16 @@ def _article(root, url, response_url, card):
         raise ValueError(f"Native card or programme link differs from its article at {path}")
     links = [node for node in body.walk() if node.tag == "a" and node.attrs.get("href")]
     related = _article_links(links, actual)
+    if editorial := RECURRING_EDITORIAL.match(title):
+        explicit_call = any(node.tag in HEADINGS and CALL_LABEL.match(node.text())
+                            for node in body.walk())
+        if explicit_call and not related:
+            raise ValueError(f"Editorial article contains an unresolved separate call at {path}")
+        series = "student testimonial" if editorial["story"] else "education fair listings"
+        dates = list(dict.fromkeys(EVENT_DATE.findall(material)))[:5] if editorial["fair"] else []
+        print(f"Editorial {path}, {series}, publication {published or 'unknown'}, "
+              f"native date mentions {', '.join(dates) or 'not recorded'}", flush=True)
+        return None, related
     categories = _categories(title)
     legacy = LEGACY_NEWS.get(urlsplit(actual).path.strip("/").split("/")[-1])
     previous_legacy = LEGACY_NEWS.get(path.strip("/").split("/")[-1])
