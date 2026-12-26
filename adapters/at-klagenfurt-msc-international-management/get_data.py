@@ -29,10 +29,25 @@ RESTRICTION = re.compile(
     r"(?:strictly\s+)?(?:prohibited|forbidden|not\s+permitted|not\s+allowed)\b",
     re.I,
 )
-CLOSED = re.compile(
-    r"^(?:the\s+)?(?:registration(?: period)?|applications?)\s+"
-    r"(?:(?:is|are|has been|have been)\s+(?:now\s+)?closed|has ended)\b", re.I
+COHORTS = {"general", "non-eu-eea"}
+PEOPLE = r"(?:[-\s]+(?:applicants?|citizens?|students?|nationals?))?"
+EARLY_LABEL = (
+    rf"(?:non[-\s]*EU(?:[-\s]*(?:/|or)\s*(?:non[-\s]*)?EEA)?"
+    rf"|non[-\s]*EEA){PEOPLE}"
 )
+GENERAL_LABEL = rf"(?:general|EU\s*/\s*EEA){PEOPLE}"
+ALL_LABEL = r"(?:all applicants|both (?:applicant groups|groups|cohorts))"
+GROUP_LABEL = rf"(?:{EARLY_LABEL}|{GENERAL_LABEL}|{ALL_LABEL})"
+END = (r"(?:(?:(?:is|are|has been|have been)\s+)?"
+       r"(?:now\s+|currently\s+)?closed|(?:has|have)\s+ended)")
+CLOSED = re.compile(
+    rf"^(?:the\s+)?(?:(?P<prefix>{GROUP_LABEL})\s*:?\s+)?"
+    rf"(?:registration(?: period)?|applications?)"
+    rf"(?:\s+for\s+(?P<subject>{GROUP_LABEL}))?\s+{END}"
+    rf"(?:\s+for\s+(?P<suffix>{GROUP_LABEL}))?[.!]?$", re.I
+)
+LABEL_CLOSED = re.compile(rf"^({GROUP_LABEL})\s*:\s*{END}[.!]?$", re.I)
+BARE_CLOSED = re.compile(rf"^{END}[.!]?$", re.I)
 HIDDEN = {"script", "style", "nav", "footer", "template", "noscript"}
 VOID = {"area", "base", "br", "col", "embed", "hr", "img", "input",
         "link", "meta", "param", "source", "track", "wbr"}
@@ -138,20 +153,27 @@ def _registration_scopes(rows):
         heading = REGISTRATION.search(text)
         if not heading:
             continue
-        scope = [(tag, text[heading.end():].strip(" :"))]
+        prefix = text[:heading.start()].strip(" :")
+        remainder = text[heading.end():].strip(" :")
+        if prefix and prefix.casefold() != "the":
+            remainder = f"{prefix} registration {remainder}" if remainder else prefix
+        scope = [(tag, remainder)]
         level = int(tag[1]) if tag in HEADINGS else 7
         for next_tag, next_text in rows[index + 1:]:
             if REGISTRATION.search(next_text):
                 break
-            if (next_tag in HEADINGS and int(next_tag[1]) <= level
-                    and not RANGE.search(next_text)
-                    and not COHORT.search(next_text)):
-                break
-            if (next_tag in HEADINGS and not RANGE.search(next_text)
-                    and not COHORT.search(next_text)
-                    and not re.search(r"\b(?:general|all applicants|EU/EEA)\b",
-                                      next_text, re.I)):
-                break
+            if next_tag in HEADINGS:
+                related = (
+                    RANGE.search(next_text) or COHORT.search(next_text)
+                    or re.match(DATE, next_text, re.I)
+                    or _label_groups(next_text.rstrip(" :"))
+                    or CLOSED.fullmatch(next_text) or LABEL_CLOSED.fullmatch(next_text)
+                    or BARE_CLOSED.fullmatch(next_text)
+                )
+                general_heading = re.search(r"\b(?:general|all applicants|EU/EEA)\b",
+                                            next_text, re.I)
+                if not related and (int(next_tag[1]) <= level or not general_heading):
+                    break
             scope.append((next_tag, next_text))
         yield scope
 
@@ -167,24 +189,51 @@ def _is_early(label):
     ))
 
 
+def _label_groups(label):
+    label = re.sub(r"\s+registration(?: period)?$", "", label, flags=re.I)
+    if re.fullmatch(EARLY_LABEL, label, re.I):
+        return {"non-eu-eea"}
+    if re.fullmatch(GENERAL_LABEL, label, re.I):
+        return {"general"}
+    if re.fullmatch(ALL_LABEL, label, re.I):
+        return COHORTS
+    return set()
+
+
 def _closed_groups(scope):
     groups = set()
-    for _, text in scope:
-        if CLOSED.search(text.strip()) or re.fullmatch(
-            r"(?:is\s+)?(?:now\s+)?closed[.!]?", text, re.I
-        ):
-            groups.update(
-                {"non-eu-eea"} if COHORT.search(text) else {"general", "non-eu-eea"}
-            )
+    for index, (_, text) in enumerate(scope):
+        # The first row contains the text following the verified registration
+        # heading. A bare status elsewhere needs an immediately associated label.
+        statements = [text, f"registration {text}"] if index == 0 else [text]
+        for statement in statements:
+            closure = CLOSED.fullmatch(statement)
+            if closure:
+                affected = COHORTS.copy()
+                for label in closure.groups():
+                    if label:
+                        affected &= _label_groups(label)
+                groups.update(affected)
+        labeled = LABEL_CLOSED.fullmatch(text)
+        if labeled:
+            groups.update(_label_groups(labeled[1]))
+        if BARE_CLOSED.fullmatch(text):
+            if index == 0 or (index == 1 and not scope[0][1]):
+                groups.update(COHORTS)
+            elif index:
+                groups.update(_label_groups(scope[index - 1][1].rstrip(" :")))
     return groups
 
 
-def _read_scope(scope):
+def _read_scope(scope, closed):
     text = "\n".join(value for _, value in scope)
     matches = list(RANGE.finditer(text))
-    if not matches and re.search(DATE, text):
+    if any(
+        not any(window.start() <= token.start() and token.end() <= window.end()
+                for window in matches)
+        for token in re.finditer(DATE, text, re.I)
+    ):
         raise ValueError("A published registration date presentation was unreadable")
-    closed = _closed_groups(scope)
     last = 0
     for index, match in enumerate(matches):
         opening, deadline = map(_read_date, match.groups())
@@ -225,7 +274,8 @@ def _diagnose(rows, scopes):
         print("Calendar heading:", _safe(text), flush=True)
     for index, scope in enumerate(scopes[:4], 1):
         for _, text in scope[:6]:
-            if re.search(DATE, text) or COHORT.search(text):
+            if (re.search(DATE, text) or COHORT.search(text)
+                    or re.search(r"\b(?:closed|ended)\b", text, re.I)):
                 print(f"Calendar section {index}:", _safe(text), flush=True)
 
 
@@ -261,8 +311,13 @@ def _extract(document):
     scopes = list(_registration_scopes(rows))
     try:
         by_key = {}
+        closed_without_dates = set()
         for scope in scopes:
-            for window in _read_scope(scope):
+            closed = _closed_groups(scope)
+            windows = list(_read_scope(scope, closed))
+            if not windows:
+                closed_without_dates.update(closed)
+            for window in windows:
                 key = (window["year"], window["group"])
                 old = by_key.get(key)
                 if old:
@@ -280,8 +335,11 @@ def _extract(document):
                 else:
                     by_key[key] = window
         years = {year for year, _ in by_key}
-        if not years:
+        if not years and closed_without_dates != COHORTS:
             raise ValueError("No readable special-admission registration windows")
+        if any(group in closed_without_dates and not window["closed"]
+               for (_, group), window in by_key.items()):
+            raise ValueError("Published registration dates and closure presentations disagree")
         for year in years:
             general = by_key.get((year, "general"))
             early = by_key.get((year, "non-eu-eea"))
