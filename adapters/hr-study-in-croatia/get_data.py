@@ -163,7 +163,8 @@ AUTOMATION = (
     r"web crawlers?|scrapers?|robots? or spiders?)"
 )
 RESTRICTION = re.compile(
-    rf"(?:\b{AUTOMATION}\s+(?:(?:is|are)\s+)?(?:not permitted|not allowed|prohibited|forbidden|"
+    rf"(?:\b{AUTOMATION}(?:\s+(?:to|on|within|of)\s+[^.;\n]{{1,100}}?)?"
+    rf"\s+(?:(?:is|are)\s+)?(?:not permitted|not allowed|prohibited|forbidden|"
     rf"requires? (?:prior |written )?(?:consent|permission))\b|"
     rf"\b(?:prohibit(?:s|ed)?|forbid(?:s|den)?|do not allow|does not allow)\s+(?:the use of )?"
     rf"{AUTOMATION}\b|"
@@ -172,6 +173,30 @@ RESTRICTION = re.compile(
     rf"\b(?:must not|may not|shall not|do not)\s+"
     rf"(?:use\s+(?:any |an? |the )?{AUTOMATION}|(?:scrape|crawl)\s+(?:this|the|our)\s+"
     rf"(?:site|website|portal))\b)", re.I
+)
+PRIVATE_POLICY_SCOPE = re.compile(
+    r"\b(?:(?:private|secure|restricted|authenticated|password[- ]protected|applicant[- ]only)"
+    r"\s+(?:(?:admissions?|applications?|enrolment|student|account) )?"
+    r"(?:portal|system|platform|dashboard|area)|"
+    r"(?:admissions?|applications?|enrolment|applicant|login|account) "
+    r"(?:portal|system|platform|dashboard|area))\b", re.I
+)
+PUBLIC_POLICY_SCOPE = re.compile(
+    r"\b(?:this (?:public )?(?:website|site|portal)|public (?:website|site|portal)|"
+    r"www\.studyincroatia\.hr|automated access to all (?:pages|public content))\b", re.I
+)
+COLLECTION_POLICY_SCOPE = re.compile(
+    r"\b(?:news (?:archive|section|articles?)|exchange programmes|"
+    r"tuition (?:fees? )?(?:and|&) scholarships?|learning Croatian)\b|"
+    r"/(?:news|study-in-croatia/(?:exchange-programmes|tuition-fees-and-scholarships)|"
+    r"live-and-work-in-croatia/learning-croatian)/", re.I
+)
+OPTIONAL_POLICY_SCOPE = re.compile(
+    r"\b(?:to|on|of) (?:this |the )?(?:cookie|privacy|disclaimer|policy) "
+    r"(?:page|document|statement)\b", re.I
+)
+STATED_POLICY_SCOPE = re.compile(
+    rf"\b{AUTOMATION}\s+(?:to|on|within)\s+(?P<subject>[^.;\n]{{1,100}})", re.I
 )
 
 
@@ -230,6 +255,10 @@ class Document(HTMLParser):
 class PublisherRestriction(Blocked):
     """Public publisher terms explicitly restrict the intended collection."""
 
+    def __init__(self, path, scope):
+        self.scope = scope
+        super().__init__(f"Publisher prohibits automated collection for {scope} at {path}")
+
 
 class PortalClient(Client):
     """Expose the actual response route and retry an ordinary server failure once."""
@@ -285,15 +314,43 @@ def _canonicals(root, actual):
     }
 
 
-def _document(html, label, *, content=True):
+def _check_restrictions(root, label, observations):
+    for clause in re.split(r"\n+|;\s+|(?<=[.!?])\s+(?=[A-Z])", _article_text(root)):
+        if not RESTRICTION.search(clause):
+            continue
+        subject = re.split(r"\b(?:accessible through|linked from|reached via|accessed through|"
+                           r"available from)\b", clause, maxsplit=1, flags=re.I)[0]
+        stated = STATED_POLICY_SCOPE.search(subject)
+        if stated:
+            subject = stated["subject"]
+        private_scope = PRIVATE_POLICY_SCOPE.search(subject)
+        optional_scope = OPTIONAL_POLICY_SCOPE.search(clause)
+        collection_scope = COLLECTION_POLICY_SCOPE.search(subject)
+        public_scope = PUBLIC_POLICY_SCOPE.search(subject)
+        if collection_scope and (stated or not private_scope):
+            raise PublisherRestriction(label, f"the required collection route {collection_scope[0]}")
+        if public_scope and (stated or not private_scope):
+            raise PublisherRestriction(label, "the public portal")
+        if private_scope:
+            note = f"{label}: restriction concerns a separate admissions or account service"
+        elif optional_scope:
+            note = f"{label}: restriction concerns an optional policy document"
+        elif stated:
+            raise ValueError(f"Automated access restriction has an unidentified scope at {label}")
+        else:
+            raise PublisherRestriction(label, "the public portal")
+        if observations is not None and note not in observations:
+            observations.append(note)
+
+
+def _document(html, label, *, content=True, observations=None):
     root = Document(html).root
     titles = [node.text() for node in root.walk() if node.tag in ("title", "h1")]
     if any(re.match(r"^(?:attention required|access denied|request blocked|"
                     r"checking your browser|verify (?:that )?you are human|"
                     r"just a moment(?:\.{3}|…)?$)", title, re.I) for title in titles):
         raise Blocked(f"Publisher challenge at {label}")
-    if RESTRICTION.search(root.text()):
-        raise PublisherRestriction(f"Publisher prohibits automated collection at {label}")
+    _check_restrictions(root, label, observations)
     if content and not re.search(r"</body\s*>.*?</html\s*>", html, re.I | re.S):
         raise ValueError(f"Incomplete publisher HTML at {label}")
     return root
@@ -303,10 +360,10 @@ def _policy(client, url, observations):
     path = urlsplit(url).path
     try:
         html, _ = client.get(url)
-        root = _document(html, path, content=False)
-    except PublisherRestriction:
+        root = _document(html, path, content=False, observations=observations)
+    except PublisherRestriction as error:
         target = urlsplit(client.response_url).path
-        observations.append(f"{path} → {target}: explicit restriction on automated collection")
+        observations.append(f"{path} → {target}: explicit restriction for {error.scope}")
         raise
     except Blocked as error:
         status = re.match(r"HTTP (401|403|451) at ", str(error))
@@ -612,20 +669,36 @@ def _programme_rows(main, path, actual):
                 identity = _label(f"{scope} {title}").replace(" ", "-")
                 if not identity:
                     raise ValueError(f"Native application call lacks a programme label at {path}")
+                edition = EDITION.search(title) or DATED_APPLICATION.search(section)
+                if edition:
+                    identity += "|" + EDITION.search(edition[0])[0]
+                if href:
+                    reference = urlsplit(urljoin(url, href))
+                    if reference.scheme == "https" and reference.netloc and not reference.username:
+                        identity += "|" + reference._replace(query="").geturl()
             key = identity or _label(title)
-            prior = rows.get(key)
-            if not prior or kind == "opportunity" or len(section) > len(prior["body"]):
-                row = _row(url, title, categories, kind, section, identity=identity, hosts=hosts)
-                row["url"] = actual
-                rows[key] = row
+            row = _row(url, title, categories, kind, section, identity=identity, hosts=hosts)
+            row["url"] = actual
+            _store_programme(rows, key, row, path)
             if alias and dated_call:
                 year = EDITION.search(dated_call[0])[0]
                 call_key = f"{identity}|{year}"
                 row = _row(url, title, categories, "opportunity", section,
                            identity=call_key, hosts=hosts)
                 row["url"] = actual
-                rows[call_key] = row
+                _store_programme(rows, call_key, row, path)
     return list(rows.values())
+
+
+def _store_programme(rows, key, row, path):
+    prior = rows.get(key)
+    if not prior:
+        rows[key] = row
+    elif "opportunity" in (prior["kind"], row["kind"]):
+        if row != prior:
+            raise ValueError(f"Distinct programme notices share an unresolved identity at {path}")
+    elif len(row["body"]) > len(prior["body"]):
+        rows[key] = row
 
 
 def _row(url, title, categories, kind, body, published=None, identity=None, hosts=None):
@@ -759,7 +832,7 @@ def get_data(client, stats, observations):
         url = urljoin(WEBSITE, path)
         html, _ = client.get(url, inventory=True)
         response_url = client.response_url
-        root = _document(html, urlsplit(response_url).path)
+        root = _document(html, urlsplit(response_url).path, observations=observations)
         main, actual = _programme_article(root, path, response_url)
         _policies(client, root, visited_policies, observations)
         if not main.text():
@@ -786,7 +859,7 @@ def get_data(client, stats, observations):
         html, _ = client.get(url, inventory=True)
         if _page_index(client.response_url) != page:
             raise ValueError(f"News archive redirected away from page {page + 1}")
-        root = _document(html, f"news archive page {page + 1}")
+        root = _document(html, f"news archive page {page + 1}", observations=observations)
         _policies(client, root, visited_policies, observations)
         cards, url, numbered = _news_page(root, url)
         advertised.update(numbered)
@@ -807,7 +880,7 @@ def get_data(client, stats, observations):
         card = remaining.pop(target)
         html, _ = client.get(target)
         response_url = client.response_url
-        root = _document(html, urlsplit(response_url).path)
+        root = _document(html, urlsplit(response_url).path, observations=observations)
         _policies(client, root, visited_policies, observations)
         row, related = _article(root, target, response_url, card)
         resolved.add(_article_path(response_url))

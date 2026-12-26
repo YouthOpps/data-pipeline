@@ -52,12 +52,19 @@ WINDOW = re.compile(
     rf"(?P<start>{DATE}|{DAY})\s*(?:\b(?:to|through|until)\b|[–—-])\s*(?P<day>{DATE})\b"
     rf"{CLOCK}", re.I
 )
+ROUTE_DEADLINE = re.compile(
+    r"\b(?:online|remote|in[- ]person|on[- ]?site)\s+"
+    r"(?:(?:applications?|registration|round|route|track|session|window)\s+)?"
+    r"(?P<application_boundary>close(?:s|d)?(?: on)?|end(?:s|ed)?(?: on)?|until|by|before)"
+    rf"\s+(?P<day>{DATE})\b{CLOCK}", re.I
+)
 DEADLINE_LIST = re.compile(
     rf"^(?:the )?{APPLICATION} (?:submission )?(?:deadlines?|closing dates?)"
     r"(?: (?:are|is) (?:as follows|listed below))?\s*:?$", re.I | re.M
 )
 EXTENSION = re.compile(
-    r"\b(?:the )?(?:(?:application|submission|registration) deadline|deadline|application period)"
+    rf"\b(?:the )?(?:(?:application|submission|registration) deadline|deadline|application period)"
+    rf"{APPLICATION_SCOPE}"
     r"\s+(?:(?:has been|is|was) )?extended (?:to|until|through)\s+"
     rf"(?P<day>{DATE})\b{CLOCK}", re.I
 )
@@ -77,6 +84,43 @@ UNKNOWN_CLOSING = re.compile(
     r"published separately|available on (?:the |our )?(?:website|application portal))\b", re.I
 )
 YEAR = re.compile(r"\b(20\d\d)\b")
+ROUTE = re.compile(
+    r"\b(?:(?P<online>online|remote)|(?P<in_person>in[- ]person|on[- ]?site|face[- ]to[- ]face)|"
+    r"(?P<label>(?:round|route|track|session|window) (?:[A-Z]|\d+|one|two|three)|"
+    r"(?:first|second|third) (?:round|route|track|session|window)))\b", re.I
+)
+CLAUSE_BOUNDARY = re.compile(
+    r"[;\n]+|[.!?](?=\s+(?:The|This|Applications|Registration|For|Online|"
+    r"In.person|On.site|Applicants)\b)|,?\s+\b(?:while|whereas|but)\b\s+", re.I
+)
+ROUTE_HEADING = re.compile(
+    r"(?:online|remote|in[- ]person|on[- ]?site|face[- ]to[- ]face)"
+    r"(?: (?:entrance )?(?:exams?|applications?|route|track|session|window))?[: ]*|"
+    r"(?:first|second|third) (?:round|route|track|session|window)[: ]*", re.I
+)
+GLOBAL_HEADING = re.compile(
+    r"(?:general information|application status|important update|update on the call|"
+    r"cancellation|all applications)[: ]*", re.I
+)
+BODY_LINE = re.compile(r"[^\n]+")
+MULTIPLE_WINDOWS = re.compile(
+    r"\b(?:separate|different|individual) (?:application )?(?:deadlines|windows)\b|"
+    r"\b(?:each|both) (?:route|track|round|window)s? (?:has|have) (?:its|their) own deadline\b",
+    re.I,
+)
+SCOPED_CLOSED = re.compile(
+    rf"\b(?:{APPLICATION}|(?:application|registration) (?:window|period)|"
+    r"(?:this|the) (?:call|round|route|track|session|window)|"
+    r"(?:online|remote|in[- ]person|on[- ]?site) (?:entrance )?(?:exams?|"
+    rf"applications?|route|track|session|window)){APPLICATION_SCOPE}\s+"
+    r"(?:(?:is|are|has been|have been|was|were)\s+)?(?:now\s+)?"
+    r"(?:closed|cancelled|canceled|withdrawn|ended|expired|no longer open|"
+    r"no longer accepted)\b(?!\s+(?:on|at|from|in)\b)", re.I
+)
+CALL_WIDE = re.compile(
+    r"\b(?:(?:this|the) (?:entire |whole )?(?:call|competition)|"
+    r"all (?:applications?|application (?:routes|windows)|routes|windows|tracks))\b", re.I
+)
 
 
 def utc_now():
@@ -149,32 +193,116 @@ def _close(match, article_year, exam_dates):
                     int(match["second"] or 0), tzinfo=zone).astimezone(timezone.utc)
 
 
+def _route_labels(text):
+    return frozenset(match["label"].casefold() if match["label"] else match.lastgroup
+                     for match in ROUTE.finditer(text))
+
+
+def _clause(body, match):
+    """Keep the qualifier following a deadline or status in its native clause."""
+    start = 0
+    for boundary in CLAUSE_BOUNDARY.finditer(body):
+        if boundary.end() <= match.start():
+            start = boundary.end()
+        elif boundary.start() >= match.end():
+            break
+    else:
+        boundary = None
+    stop = boundary.start() if boundary else len(body)
+    clause = body[start:stop]
+    routes = _route_labels(clause)
+    if not routes:
+        for line in reversed(body[:start].splitlines()):
+            preceding = line.strip()
+            if GLOBAL_HEADING.fullmatch(preceding):
+                break
+            if ROUTE_HEADING.fullmatch(preceding):
+                routes = _route_labels(preceding)
+                break
+    return clause, routes
+
+
 def _deadline(body, checked):
     years = {match[1] or match[2] for match in SESSION_YEAR.finditer(body)}
     article_year = next(iter(years)) if len(years) == 1 else None
     exam_dates = {exam for match in EXAM_DATE.finditer(body) if (exam := _day(match["day"]))}
-    updated = list(EXTENSION.finditer(body))
-    matches = [match for pattern in (DEADLINE, WINDOW) for match in pattern.finditer(body)]
+    matches = [match for pattern in (DEADLINE, WINDOW, ROUTE_DEADLINE)
+               for match in pattern.finditer(body)]
     for header in DEADLINE_LIST.finditer(body):
-        for line in body[header.end():].splitlines():
-            if not line.strip():
-                continue
-            dates = list(LIST_DATE.finditer(line))
+        for line in BODY_LINE.finditer(body, header.end()):
+            start, end = line.span()
+            dates = list(LIST_DATE.finditer(body, start, end))
             if not dates:
                 break
-            if not DEADLINE.search(line) and not WINDOW.search(line):
+            if not DEADLINE.search(body, start, end) and not WINDOW.search(body, start, end):
                 matches.extend(dates)
-    if updated:
-        matches = updated
-    elif reopening := list(REOPENED.finditer(body)):
-        matches = [match for match in matches if match.end() > reopening[-1].end()]
-    deadlines = {_close(match, article_year, exam_dates) for match in matches}
+    updates = [(match, *_clause(body, match)) for match in EXTENSION.finditer(body)]
+    openings = [(match, *_clause(body, match)) for match in REOPENED.finditer(body)]
+    closures = [(match, *_clause(body, match)) for match in CLOSED.finditer(body)]
+    for match in SCOPED_CLOSED.finditer(body):
+        clause, scope = _clause(body, match)
+        if scope:
+            closures.append((match, clause, scope))
+    dated = [(match, _clause(body, match)[1]) for match in matches
+             if not any(match.start() < update.end() and update.start() < match.end()
+                        for update, _, _ in updates)]
+    routes = set().union(*(scope for _, scope in dated),
+                         *(scope for _, _, scope in updates + openings + closures))
+    for line in body.splitlines():
+        if ROUTE_HEADING.fullmatch(line.strip()):
+            routes.update(_route_labels(line))
+    separate = len(routes) > 1 or bool(MULTIPLE_WINDOWS.search(body))
+    for match, clause, scope in updates:
+        if len(scope) > 1:
+            return None, False
+        if not scope:
+            if CALL_WIDE.search(clause):
+                dated = []
+            elif separate:
+                return None, False
+            elif len({_close(date_match, article_year, exam_dates) for date_match, _ in dated}) > 1:
+                return None, False
+            else:
+                dated = []
+        else:
+            dated = [(date_match, route) for date_match, route in dated if route != scope]
+        dated.append((match, scope))
+    for match, clause, scope in openings:
+        if any(match.start() <= update.end() and update.start() <= match.end()
+               for update, _, _ in updates):
+            continue
+        affected = [(date_match, route) for date_match, route in dated
+                    if route == scope or (not scope and (not separate or CALL_WIDE.search(clause)))]
+        if not any(date_match.end() > match.end() for date_match, _ in affected):
+            return None, False
+        dated = [(date_match, route) for date_match, route in dated
+                 if (date_match, route) not in affected or date_match.end() > match.end()]
+    closed_routes = set()
+    distinct_dates = {_close(match, article_year, exam_dates) for match, _ in dated}
+    multiple = separate or len(distinct_dates) > 1
+    for match, clause, scope in closures:
+        reopened = any(opening.start() > match.start() and (
+            open_scope == scope or (not open_scope and CALL_WIDE.search(open_clause))
+        ) for opening, open_clause, open_scope in openings)
+        if reopened:
+            continue
+        if not scope and (not multiple or CALL_WIDE.search(clause)):
+            return None, True
+        if len(scope) == 1:
+            closed_routes.update(scope)
+    if routes and routes <= closed_routes and all(scope for _, scope in dated):
+        return None, True
+    deadlines = {_close(match, article_year, exam_dates) for match, scope in dated
+                 if not scope or not scope <= closed_routes}
+    unresolved = routes - closed_routes - {route for _, scope in dated for route in scope}
+    if unresolved and separate:
+        return None, False
     if not deadlines or None in deadlines or UNKNOWN_CLOSING.search(body):
         return None, False
     today = checked.astimezone(ZAGREB).date()
     expired = all(closing <= checked if isinstance(closing, datetime) else closing < today
                   for closing in deadlines)
-    if len(deadlines) > 1:
+    if len(deadlines) > 1 or separate:
         return None, expired
     closing = deadlines.pop()
     return closing.isoformat().replace("+00:00", "Z"), expired
@@ -223,15 +351,9 @@ def _records(rows, previous, checked):
             continue
         seen.add(record_id)
         deadline, expired = None, False
-        closed = False
         if row["kind"] == "opportunity":
             deadline, expired = _deadline(row["body"], now)
-            closure = list(CLOSED.finditer(row["body"]))
-            reopening = list(REOPENED.finditer(row["body"]))
-            closed = bool(closure and (
-                not reopening or closure[-1].start() > reopening[-1].start()
-            ))
-        if closed or expired:
+        if expired:
             excluded += 1
             continue
         if not row["title"].strip() or not row["categories"]:

@@ -9,7 +9,7 @@ from urllib.parse import urljoin
 
 from common import data_source
 from common.robots import Blocked
-from get_data import ENTRIES, SOURCE, WEBSITE, PortalClient, get_data
+from get_data import ENTRIES, SOURCE, WEBSITE, PortalClient, PublisherRestriction, get_data
 from publish import publish, utc_now
 
 
@@ -47,9 +47,10 @@ def collect():
         message = " ".join(str(error).split())[:250]
         outcome.update(state="blocked" if blocked else "failed", stage=stage, error=message)
         if blocked and not message.startswith("robots.txt disallows "):
+            scope = error.scope if isinstance(error, PublisherRestriction) else "required request"
             outcome["publisher_refusal"] = refusal or {
                 "state": "active", "reason": message, "observed_at": utc_now(),
-                "run_id": os.environ.get("GITHUB_RUN_ID"),
+                "run_id": os.environ.get("GITHUB_RUN_ID"), "scope": scope,
             }
     if timer.quota_until > time.time():
         timer.retry_at = max(timer.retry_at, timer.quota_until)
