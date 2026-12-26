@@ -14,6 +14,22 @@ from get_data import ENTRIES, SOURCE, WEBSITE, get_data
 from publish import publish, utc_now
 
 
+class PortalClient(Client):
+    """Expose the actual response route and retry a server failure once."""
+
+    def __init__(self, website, retry_at, strikes):
+        super().__init__(website, retry_at=retry_at, strikes=strikes)
+        self.response_url = website
+
+    def _request(self, url, inventory):
+        self.response_url = url
+        response = super()._request(url, inventory)
+        if 500 <= response[0] < 600:
+            print(f"Retrying HTTP {response[0]} at {urlsplit(url).path}", flush=True)
+            response = super()._request(url, inventory)
+        return response
+
+
 def collect():
     """Collect anonymously and record any outcome for the separate publication step."""
     baseline = data_source.snapshot(SOURCE)
@@ -23,8 +39,8 @@ def collect():
         "stats": {"programme_pages": 0, "archive_pages": 0, "archive_cards": 0, "articles": 0,
                   "editorial": 0, "records_read": 0},
     }
-    client = Client(WEBSITE, retry_at=previous.get("retry_at"),
-                    strikes=previous.get("rate_limit_strikes", 0))
+    client = PortalClient(WEBSITE, retry_at=previous.get("retry_at"),
+                          strikes=previous.get("rate_limit_strikes", 0))
     timer = client.limiter
     timer.collect_until = time.monotonic() + 25 * 60
     refusal = previous.get("publisher_refusal")

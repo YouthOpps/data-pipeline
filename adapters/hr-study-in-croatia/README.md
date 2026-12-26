@@ -15,17 +15,20 @@ publisher share a concurrency group.
 2. Apply robots to each actual public URL, including same-origin HTTPS redirect
    targets. Review the portal's public cookie, disclaimer and privacy pages and
    any additional relevant same-origin footer policy. Report policy observations
-   independently in the Actions summary. Applicable access prohibitions and
-   access challenges block collection.
+   independently in the Actions summary. An access refusal specific to an
+   optional policy page is recorded as such. Applicable publisher prohibitions
+   and access challenges on the collection routes block collection.
 3. Read the exchange, tuition and scholarships, and Croatian language
    programme articles. Follow the news archive's native numbered and next-page
-   links to its terminal page. Read the article body for each distinct news
-   card and any news leaf linked from a programme page. Classify programme
-   overviews and actual calls from those bodies. The card date is the publication
-   date. Exclude unrelated editorial articles, explicitly closed notices, and
-   expired deadlines. Interpret a date-only closing through the end of the
-   Europe/Zagreb day, and use an explicit clock or a strictly exclusive
-   deadline when the article supplies one. Leave ambiguous deadlines unknown.
+   links until all advertised pages have been covered. Identify programme
+   entries from the publisher’s labels, lists and links. Read each distinct
+   news article and related native news links. Reconcile each indexed article
+   with its card and resolved route. Exclude unrelated editorial articles and
+   calls that explicitly closed or whose authoritative application windows all
+   ended. The card date is only the publication date. A date-only deadline
+   remains open through the end of the Europe/Zagreb day. When separate
+   deadlines apply, retain the call through any open window without inventing
+   a single closing date. Ambiguous dates stay unknown.
 4. Format and atomically publish `datas/hr-study-in-croatia/data.json` and
    `metadata.json` in the data-source repository. Existing native identities
    retain the legacy ID derivation and first-seen timestamps. Record failures

@@ -20,19 +20,22 @@ MONTH = (
 DAY = r"\d{1,2}(?:st|nd|rd|th)?\.?"
 DATE = (
     rf"(?:20\d\d-\d{{1,2}}-\d{{1,2}}|\d{{1,2}}[./]\d{{1,2}}[./]20\d\d|"
-    rf"{DAY}\s+(?:{MONTH})\.?[,]?\s+20\d\d|(?:{MONTH})\.?\s+{DAY}[,]?\s+20\d\d)"
+    rf"{DAY}\s+(?:{MONTH})\.?(?:[,]?\s+20\d\d)?|"
+    rf"(?:{MONTH})\.?\s+{DAY}(?:[,]?\s+20\d\d)?)"
 )
 CLOCK = (
     r"(?:\s*[,]?\s*(?:at|by)?\s+"
     r"(?P<hour>[01]?\d|2[0-3])[:.]"
     r"(?P<minute>[0-5]\d)(?:[:](?P<second>[0-5]\d))?\s*"
     r"(?P<meridiem>[ap]\.?(?:m)\.?)?\s*"
-    r"(?P<zone>CEST|CET|UTC|GMT|[+-]\d\d:?\d\d)?\b)?"
+    r"(?P<zone>(?:UTC|GMT)?[+-]\d\d:?\d\d|CEST|CET|UTC|GMT)?\b)?"
 )
+APPLICATION = r"(?:applications?|submissions?|registration|enrolment|enrollment)"
+APPLICATION_SCOPE = r"(?:\s+(?:for|to|of)\s+[^.;!?\n]{1,70}?)?"
 DEADLINE = re.compile(
-    r"\b(?:(?:(?:application|submission|enrolment|enrollment|registration) )?"
-    r"deadline(?: for [\w /’'-]{1,60})?\s*(?:is|was|will be|has been extended to|:|–|-)?|"
-    r"(?:applications?|submissions?|registration|enrolment|enrollment)\s+"
+    rf"\b(?:(?<!payment )(?<!exam )(?<!tuition )(?:(?:{APPLICATION}) )?"
+    rf"deadline{APPLICATION_SCOPE}\s*(?:is|was|will be|has been extended (?:to|until)|:|–|-)?|"
+    rf"{APPLICATION}{APPLICATION_SCOPE}\s+"
     r"(?:(?:period|window)\s+)?(?:(?:is|are|were|must be|can be|may be|should be|will be)\s+)?"
     r"(?:(?:open|submitted|accepted|received|due|sent)\s+)?"
     r"(?P<application_boundary>no later than|up to and including|on or before|before|by|until|"
@@ -44,17 +47,38 @@ DEADLINE = re.compile(
     rf"(?P<day>{DATE})\b{CLOCK}", re.I
 )
 WINDOW = re.compile(
-    r"\b(?:application|registration|enrolment|enrollment)(?: period| window| dates?)?"
-    rf"\s*[:–-]?\s+(?:(?:runs|is open|is)\s+)?(?:from\s+)?(?P<start>{DATE})"
-    rf"\s+(?:to|through|until|–|—|-)\s+(?P<day>{DATE})\b{CLOCK}", re.I
+    rf"\b{APPLICATION}(?: period| window| dates?)?{APPLICATION_SCOPE}"
+    r"\s*[:–-]?\s+(?:(?:runs?|(?:is|are|will be) (?:open|accepted)|is|are)\s+)?(?:from\s+)?"
+    rf"(?P<start>{DATE}|{DAY})\s*(?:\b(?:to|through|until)\b|[–—-])\s*(?P<day>{DATE})\b"
+    rf"{CLOCK}", re.I
 )
+DEADLINE_LIST = re.compile(
+    rf"^(?:the )?{APPLICATION} (?:submission )?(?:deadlines?|closing dates?)"
+    r"(?: (?:are|is) (?:as follows|listed below))?\s*:?$", re.I | re.M
+)
+LIST_DATE = re.compile(rf"\b(?P<day>{DATE})\b{CLOCK}", re.I)
+EXAM_DATE = re.compile(
+    r"\bentrance exam(?:ination)?\b[^.!?\n]{0,80}?\b(?:on|for)\s+"
+    rf"(?P<day>{DATE})\b", re.I
+)
+SESSION_YEAR = re.compile(
+    r"\b(?:(20\d\d) (?:calendar year )?(?:admissions?|application|entrance exam) "
+    r"(?:cycle|season|session)|(?:admissions?|application|entrance exam) "
+    r"(?:cycle|season|session) (?:of |for )?(20\d\d))\b(?!\s*[-–/])", re.I
+)
+UNKNOWN_CLOSING = re.compile(
+    rf"\b(?:{APPLICATION} (?:date|deadline)s?|deadline for {APPLICATION})"
+    r"\s+(?:is |are |will be )?(?:to be announced|pending|forthcoming|"
+    r"published separately|available on (?:the |our )?(?:website|application portal))\b", re.I
+)
+YEAR = re.compile(r"\b(20\d\d)\b")
 
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _day(value):
+def _day(value, year=None):
     clean = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", value, flags=re.I)
     if re.fullmatch(r"20\d\d-\d{1,2}-\d{1,2}", clean):
         return date(*(int(part) for part in clean.split("-")))
@@ -64,13 +88,23 @@ def _day(value):
     fields = re.sub(r"[.,]", "", clean).split()
     if not fields[0].isdigit():
         fields[0], fields[1] = fields[1], fields[0]
-    day, month, year = fields
+    day, month, *explicit = fields
+    year = explicit[0] if explicit else year
+    if year is None:
+        return None
     return date(int(year), datetime.strptime(month[:3], "%b").month, int(day))
 
 
-def _close(match):
-    day = _day(match["day"])
+def _close(match, article_year, exam_dates):
     groups = match.groupdict()
+    start = YEAR.search(groups.get("start") or "")
+    day = _day(match["day"], start[1] if start else article_year)
+    if day is None:
+        possible = {_day(match["day"], exam.year) for exam in exam_dates}
+        if len(possible) == 1 and all(next(iter(possible)) <= exam for exam in exam_dates):
+            day = possible.pop()
+    if day is None:
+        return None
     boundary = groups.get("application_boundary") or groups.get("action_boundary")
     exclusive = boundary and boundary.casefold() == "before"
     if not match["hour"]:
@@ -82,6 +116,8 @@ def _close(match):
             raise ValueError("Invalid 12-hour application closing time")
         hour = hour % 12 + (12 if meridiem.casefold().startswith("p") else 0)
     label = (match["zone"] or "").upper()
+    if label.startswith(("UTC+", "UTC-", "GMT+", "GMT-")):
+        label = label[3:]
     if label in ("UTC", "GMT"):
         zone = timezone.utc
     elif label in ("CET", "CEST"):
@@ -97,15 +133,29 @@ def _close(match):
 
 
 def _deadline(body, checked):
-    deadlines = {
-        _close(match) for pattern in (DEADLINE, WINDOW) for match in pattern.finditer(body)
-    }
-    if len(deadlines) != 1:
+    years = {match[1] or match[2] for match in SESSION_YEAR.finditer(body)}
+    article_year = next(iter(years)) if len(years) == 1 else None
+    exam_dates = {exam for match in EXAM_DATE.finditer(body) if (exam := _day(match["day"]))}
+    matches = [match for pattern in (DEADLINE, WINDOW) for match in pattern.finditer(body)]
+    for header in DEADLINE_LIST.finditer(body):
+        for line in body[header.end():].splitlines():
+            if not line.strip():
+                continue
+            dates = list(LIST_DATE.finditer(line))
+            if not dates:
+                break
+            if not DEADLINE.search(line) and not WINDOW.search(line):
+                matches.extend(dates)
+    deadlines = {_close(match, article_year, exam_dates) for match in matches}
+    if not deadlines or None in deadlines or UNKNOWN_CLOSING.search(body):
         return None, False
+    today = checked.astimezone(ZAGREB).date()
+    expired = all(closing <= checked if isinstance(closing, datetime) else closing < today
+                  for closing in deadlines)
+    if len(deadlines) > 1:
+        return None, expired
     closing = deadlines.pop()
-    if isinstance(closing, datetime):
-        return closing.isoformat().replace("+00:00", "Z"), closing <= checked
-    return closing.isoformat(), closing < checked.astimezone(ZAGREB).date()
+    return closing.isoformat().replace("+00:00", "Z"), expired
 
 
 def _summary(row):
@@ -145,8 +195,15 @@ def _records(rows, previous, checked):
         if record_id in seen:
             continue
         seen.add(record_id)
-        deadline, expired = _deadline(row["body"], now)
-        closed = CLOSED.search(row["body"]) and not REOPENED.search(row["body"])
+        deadline, expired = None, False
+        closed = False
+        if row["kind"] == "opportunity":
+            deadline, expired = _deadline(row["body"], now)
+            reopened = REOPENED.search(row["body"])
+            closed = CLOSED.search(row["body"]) and not reopened
+            if reopened and expired:
+                # The parsed date may describe the old window.
+                deadline, expired = None, False
         if closed or expired:
             excluded += 1
             continue
