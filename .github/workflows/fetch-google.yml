@@ -26,12 +26,20 @@ jobs:
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Authenticate data-source publication
+      - name: Check HTTP and robots, then collect Google programmes
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B adapters/google/main.py collect
+      - name: Authenticate source-only publication
         id: token
         uses: actions/create-github-app-token@v2
         with:
@@ -40,35 +48,7 @@ jobs:
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish reviewed source
-        id: collect
-        run: python -B adapters/google/adapter.py --publish
+      - name: Format and publish the Google outcome
         env:
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          GOOGLE_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
-      - name: Preserve inert publisher pacing state
-        id: pacing_upload
-        if: always() && steps.collect.outputs.pacing_ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: google-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
-      - name: Retry failed pacing upload for this attempt
-        if: always() && steps.pacing_upload.outcome == 'failure' && steps.collect.outputs.pacing_ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: google-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
-      - name: Preserve unresolved state for manual review
-        if: failure() && steps.collect.outputs.pending_review_ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: google-pending-review-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/google-pending-review.json
-          if-no-files-found: error
-          retention-days: 90
+        run: python -B adapters/google/main.py publish
