@@ -23,9 +23,11 @@ publisher share a concurrency group.
    links until all advertised pages have been covered. Identify programme
    entries from the publisher’s labels, lists and links. Read each distinct
    news article and related native news links. Reconcile each indexed article
-   with its card and resolved route. Exclude unrelated editorial articles and
-   calls that explicitly closed or whose authoritative application windows all
-   ended. The card date is only the publication date. A date-only deadline
+   with its card and resolved route. Publish one record for equivalent redirects
+   and retain the prior ID when its alias identifies the same article. Exclude
+   unrelated editorial articles and calls that explicitly closed or whose
+   authoritative application windows all ended. The card date is only the
+   publication date. A date-only deadline
    remains open through the end of the Europe/Zagreb day. When separate
    deadlines apply, retain the call through any open window without inventing
    a single closing date. Ambiguous dates stay unknown.

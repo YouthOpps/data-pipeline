@@ -5,6 +5,7 @@ from html.parser import HTMLParser
 import re
 from urllib.parse import urljoin, urlsplit
 
+from common.http_access import Client
 from common.robots import Blocked
 
 SOURCE = "hr-study-in-croatia"
@@ -19,6 +20,12 @@ POLICIES = (
     "/about-us/content-disclaimer/",
     "/about-us/privacy-policy-statement/",
 )
+PROGRAMME_SUBJECTS = {
+    EXCHANGE: r"\b(?:exchange program(?:me)?s?|student exchange)\b",
+    FUNDING: r"\b(?:tuition (?:fees? )?(?:and|&) scholarships?|"
+             r"scholarships? (?:and|&) tuition(?: fees?)?)\b",
+    LEARNING: r"\b(?:learning|learn) Croatian\b|\bCroatian (?:language )?(?:learning|courses?)\b",
+}
 NEWS_ROUTE = re.compile(r"/news/[^/]+/")
 PAGE_NUMBER = re.compile(r"page=(\d+)")
 VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
@@ -90,7 +97,7 @@ CLOSED = re.compile(
     r"(?<!previous )(?<!earlier )\b(?:applications?|(?:this|the) "
     r"(?:call|competition|application period)|registration|enrolment|enrollment)"
     r"(?: for this (?:call|program(?:me)?|opportunity|cycle|round))?\s+"
-    r"(?:(?:is|are|has|have|was|were)\s+)?(?:now\s+)?"
+    r"(?:(?:is|are|has been|have been|has|have|was|were)\s+)?(?:now\s+)?"
     r"(?:closed|cancelled|canceled|withdrawn|ended|expired|no longer open|"
     r"no longer accepted)\b(?!\s+(?:on|at|from|for|in)\b)", re.I
 )
@@ -120,10 +127,35 @@ EDUCATION = re.compile(
     r"enrol\w*|enroll\w*|students?|entrance exam|university|degree|program(?:me)?)\b",
     re.I,
 )
+INLINE_CALL = re.compile(
+    r"\b(?:call for (?:applications?|participants?|proposals?)|"
+    r"applications? (?:are (?:now )?)?(?:open|close|closed|due|invited)|"
+    r"application (?:deadline|closing date|window))\b", re.I
+)
+CALL_LABEL = re.compile(r"^(?:call for (?:applications?|participants?|proposals?)|"
+                        r"applications? for\b[^.!?]{1,100}\b(?:now )?open\b)", re.I)
+DATED_APPLICATION = re.compile(
+    r"\b(?:applications? for (?:the )?(?:academic |school )?year 20\d\d|"
+    r"applications? for (?:the )?20\d\d[–/-]\d{2,4}\s+(?:edition|academic year)|"
+    r"20\d\d[–/-]\d{2,4}\s+(?:admission|application)s? (?:call|deadline|window))\b", re.I
+)
+EDITION = re.compile(r"\b20\d\d\b")
+DIRECTORY = re.compile(
+    r"^(?:higher education institutions?|universit(?:y|ies)|(?:list of |directory of )"
+    r"(?:universities|institutions)|(?:the )?University of [\w .’'-]+)[: ]*$", re.I
+)
 POLICY_LINK = re.compile(
     r"^(?:terms(?: of (?:use|service)| and conditions)?|content disclaimer|"
     r"(?:web(?:site)? |portal )?(?:access|copyright|data re[- ]?use) policy|"
     r"privacy policy statement|cookie statement)$", re.I
+)
+POLICY_SUBJECTS = (
+    ("cookie use", r"\bcookie (?:statement|policy)\b"),
+    ("privacy and personal data", r"\bprivacy (?:policy|statement)\b"),
+    ("content disclaimer", r"\b(?:content )?disclaimer\b"),
+    ("terms of use", r"\bterms (?:of use|of service|and conditions)\b"),
+    ("automated access or reuse policy", r"\b(?:access|data re[- ]?use) policy\b"),
+    ("copyright policy", r"\bcopyright policy\b"),
 )
 AUTOMATION = (
     r"(?:automated (?:means|access|collection|extraction|requests?|scraping|crawling)|"
@@ -134,7 +166,10 @@ RESTRICTION = re.compile(
     rf"(?:\b{AUTOMATION}\s+(?:(?:is|are)\s+)?(?:not permitted|not allowed|prohibited|forbidden|"
     rf"requires? (?:prior |written )?(?:consent|permission))\b|"
     rf"\b(?:prohibit(?:s|ed)?|forbid(?:s|den)?|do not allow|does not allow)\s+(?:the use of )?"
-    rf"{AUTOMATION}\b|\b(?:must not|may not|shall not|do not)\s+"
+    rf"{AUTOMATION}\b|"
+    rf"\b(?:(?:prior(?: written)?|written) )?(?:permission|consent)\s+(?:is\s+)?"
+    rf"required\s+(?:for|before)\s+(?:the use of )?{AUTOMATION}\b|"
+    rf"\b(?:must not|may not|shall not|do not)\s+"
     rf"(?:use\s+(?:any |an? |the )?{AUTOMATION}|(?:scrape|crawl)\s+(?:this|the|our)\s+"
     rf"(?:site|website|portal))\b)", re.I
 )
@@ -196,6 +231,29 @@ class PublisherRestriction(Blocked):
     """Public publisher terms explicitly restrict the intended collection."""
 
 
+class PortalClient(Client):
+    """Expose the actual response route and retry an ordinary server failure once."""
+
+    def __init__(self, website, retry_at, strikes):
+        super().__init__(website, retry_at=retry_at, strikes=strikes)
+        self.response_url = website
+
+    def _request(self, url, inventory):
+        self.response_url = url
+        for attempt in range(2):
+            response = super()._request(url, inventory)
+            status, headers, body = response
+            if not 500 <= status < 600:
+                return response
+            path = urlsplit(url).path
+            if headers.get("cf-mitigated", "").strip().casefold() == "challenge":
+                raise Blocked(f"Publisher challenge at {path}")
+            _document(body.decode("utf-8", errors="replace"), path, content=False)
+            if not attempt:
+                print(f"Retrying HTTP {status} at {path}", flush=True)
+        return response
+
+
 def _class(node, name):
     return name in (node.attrs.get("class") or "").split()
 
@@ -214,9 +272,20 @@ def _publisher_url(value, base=WEBSITE):
     return candidate._replace(fragment="").geturl()
 
 
+def _route(url):
+    parts = urlsplit(url)
+    return parts._replace(path=parts.path.rstrip("/") + "/", query="", fragment="").geturl()
+
+
+def _canonicals(root, actual):
+    return {
+        _publisher_url(node.attrs["href"], actual)
+        for node in root.walk() if node.tag == "link" and node.attrs.get("href")
+        and "canonical" in (node.attrs.get("rel") or "").lower().split()
+    }
+
+
 def _document(html, label, *, content=True):
-    if content and not re.search(r"</body\s*>.*?</html\s*>", html, re.I | re.S):
-        raise ValueError(f"Incomplete publisher HTML at {label}")
     root = Document(html).root
     titles = [node.text() for node in root.walk() if node.tag in ("title", "h1")]
     if any(re.match(r"^(?:attention required|access denied|request blocked|"
@@ -225,6 +294,8 @@ def _document(html, label, *, content=True):
         raise Blocked(f"Publisher challenge at {label}")
     if RESTRICTION.search(root.text()):
         raise PublisherRestriction(f"Publisher prohibits automated collection at {label}")
+    if content and not re.search(r"</body\s*>.*?</html\s*>", html, re.I | re.S):
+        raise ValueError(f"Incomplete publisher HTML at {label}")
     return root
 
 
@@ -234,6 +305,8 @@ def _policy(client, url, observations):
         html, _ = client.get(url)
         root = _document(html, path, content=False)
     except PublisherRestriction:
+        target = urlsplit(client.response_url).path
+        observations.append(f"{path} → {target}: explicit restriction on automated collection")
         raise
     except Blocked as error:
         status = re.match(r"HTTP (401|403|451) at ", str(error))
@@ -260,13 +333,12 @@ def _policy(client, url, observations):
     main = next((node for node in root.walk() if node.tag == "main"), root)
     headings = [node.text() for node in main.walk() if node.tag in HEADINGS | {"h1"}]
     headings.extend(node.text() for node in root.walk() if node.tag == "title")
+    subjects = [subject for subject, pattern in POLICY_SUBJECTS
+                if any(re.search(pattern, title, re.I) for title in headings)]
     if any(re.search(r"page (?:not found|does not exist)|404", title, re.I) for title in headings):
         observations.append(f"{route}: publisher returned a not-found page")
-    elif any(re.search(r"\b(?:cookie (?:statement|policy)|content disclaimer|privacy (?:policy|"
-                       r"statement)|terms (?:of use|of service|and conditions)|"
-                       r"(?:access|copyright|data re[- ]?use) policy)\b", title, re.I)
-             for title in headings) and main.text():
-        observations.append(f"{route}: identifiable public policy read")
+    elif subjects and main.text():
+        observations.append(f"{route}: {', '.join(subjects)}; no applicable restriction found")
     else:
         observations.append(f"{route}: public response lacks an identifiable policy heading")
 
@@ -411,6 +483,24 @@ def _label(text):
     return re.sub(r"[^\w]+", " ", text.casefold()).strip()
 
 
+def _programme_article(root, path, response_url):
+    expected = urljoin(WEBSITE, path)
+    actual = _route(response_url)
+    actual_path = urlsplit(actual).path
+    canonical = _canonicals(root, actual)
+    if None in canonical or any(_route(url) not in {expected, actual} for url in canonical):
+        raise ValueError(f"Native programme canonical conflicts at {path}")
+    main = _one((node for node in root.walk() if node.tag == "main"), "programme article")
+    headings = [node.text() for node in main.walk() if node.tag in {"h1", "h2"}]
+    headings.extend(node.text() for node in root.walk() if node.tag == "title")
+    if not any(re.search(PROGRAMME_SUBJECTS[path], heading, re.I) for heading in headings):
+        raise ValueError(f"Native programme subject is unreadable or conflicts at {path}")
+    if actual != expected and (
+            actual_path in {"/", *ENTRIES} or actual_path.startswith(("/about-us/", ARCHIVE))):
+        raise ValueError(f"Programme redirected to a different catalogue section at {path}")
+    return main, actual
+
+
 def _entry_labels(block):
     """Use authored labels and course links, including list and table entries."""
     text = block.text()
@@ -433,7 +523,7 @@ def _entry_labels(block):
         yield text, None
 
 
-def _programme_rows(main, path):
+def _programme_rows(main, path, actual):
     url = urljoin(WEBSITE, path)
     cms = [node for node in main.walk() if _class(node, "CmsTekst")]
     scopes = cms or [main]
@@ -468,12 +558,22 @@ def _programme_rows(main, path):
                 continue
             named = (block.tag in HEADINGS | {"dt", "th"} or block.text() != title
                      or bool(href) or block.tag == "li")
-            if not alias and not named:
+            call_label = CALL_LABEL.match(title)
+            if not alias and not named and not call_label:
                 continue
             target = _publisher_url(href, url) if href else None
             if target and NEWS_ROUTE.fullmatch(urlsplit(target).path) and not alias:
                 continue
             categories = _categories(title)
+            if not categories and DIRECTORY.fullmatch(title):
+                continue
+            section = context if block.tag in HEADINGS else block.text()
+            scoped_call = bool(call_label or (named and INLINE_CALL.search(title))
+                               or (named and EDITION.search(title)
+                                   and (CALL.search(section) or CLOSED.search(section))))
+            dated_call = not scoped_call and DATED_APPLICATION.search(section)
+            if dated_call and not alias:
+                scoped_call = True
             if alias:
                 identity, hosts = alias
                 categories = [default]
@@ -488,47 +588,65 @@ def _programme_rows(main, path):
                 identity, hosts = None, []
                 local = block.text()
                 action = CALL.search(local or title)
-                named_link = href and (
-                    block.tag in {"a", "li", "dt"} or block.text() == title
-                )
                 list_label = (block.tag == "li" and section_categories
                               and all(word[0].isupper() for word in title.split()
                                       if len(word) > 3))
                 heading_categories = _categories(context) if block.tag in HEADINGS else []
                 labelled_section = (block.tag in HEADINGS | {"dt", "th"}
                                     and (section_categories or heading_categories))
-                if not (categories or action or named_link or list_label or labelled_section):
+                labelled_offer = href and (list_label or labelled_section or scoped_call
+                                           or (action and EDUCATION.search(section)))
+                if not (categories or scoped_call or labelled_offer or list_label
+                        or labelled_section):
+                    if action and named and EDUCATION.search(section):
+                        raise ValueError(f"Native programme entry has unresolved scope at {path}")
                     continue
                 categories = (categories or _categories(local) or heading_categories
                               or section_categories or [default])
-            section = context if block.tag in HEADINGS else block.text()
-            # A persistent overview does not expire with an incidental dated call.
+                if scoped_call and INLINE_CALL.fullmatch(title) and not (
+                        governing or _categories(section) or EDUCATION.search(section)):
+                    raise ValueError(f"Native application call lacks a programme subject at {path}")
+            kind = "opportunity" if scoped_call else "programme-overview"
+            if scoped_call and not identity:
+                scope = governing if INLINE_CALL.fullmatch(title) else ""
+                identity = _label(f"{scope} {title}").replace(" ", "-")
+                if not identity:
+                    raise ValueError(f"Native application call lacks a programme label at {path}")
             key = identity or _label(title)
             prior = rows.get(key)
-            if not prior or len(section) > len(prior["body"]):
-                rows[key] = _row(url, title, categories, "programme-overview", section,
-                                 identity=identity, hosts=hosts)
+            if not prior or kind == "opportunity" or len(section) > len(prior["body"]):
+                row = _row(url, title, categories, kind, section, identity=identity, hosts=hosts)
+                row["url"] = actual
+                rows[key] = row
+            if alias and dated_call:
+                year = EDITION.search(dated_call[0])[0]
+                call_key = f"{identity}|{year}"
+                row = _row(url, title, categories, "opportunity", section,
+                           identity=call_key, hosts=hosts)
+                row["url"] = actual
+                rows[call_key] = row
     return list(rows.values())
 
 
 def _row(url, title, categories, kind, body, published=None, identity=None, hosts=None):
-    if kind == "programme-overview":
-        name = re.sub(r"[^\w]+", "-", title.casefold()).strip("-")
-        key = f"{url}|{identity or name}"
-    else:
-        key = f"{url}|{identity}" if identity else url
     return {
-        "key": key, "title": title, "url": url, "categories": categories, "kind": kind,
+        "key": _identity(url, title, kind, identity),
+        "title": title, "url": url, "categories": categories, "kind": kind,
         "body": body, "published_at": published, "hosts": hosts or [],
     }
 
 
+def _identity(url, title, kind, identity):
+    if not identity and kind == "programme-overview":
+        identity = re.sub(r"[^\w]+", "-", title.casefold()).strip("-")
+    return f"{url}|{identity}" if identity else url
+
+
 def _article_path(url):
-    parts = urlsplit(url)
-    path = parts.path.rstrip("/") + "/"
-    if not NEWS_ROUTE.fullmatch(path):
+    actual = _route(url)
+    if not NEWS_ROUTE.fullmatch(urlsplit(actual).path):
         raise ValueError("News article resolved outside the native article routes")
-    return parts._replace(path=path, query="", fragment="").geturl()
+    return actual
 
 
 def _same_title(left, right):
@@ -563,11 +681,7 @@ def _article(root, url, response_url, card):
     card_title, synopsis, published = card
     actual = _article_path(response_url)
     path = urlsplit(url).path
-    canonical = {
-        _publisher_url(node.attrs.get("href"), actual)
-        for node in root.walk() if node.tag == "link" and node.attrs.get("href")
-        and "canonical" in (node.attrs.get("rel") or "").lower().split()
-    }
+    canonical = _canonicals(root, actual)
     if canonical and (None in canonical or {_article_path(link) for link in canonical} != {actual}):
         raise ValueError(f"Native article canonical conflicts at {path}")
     if (published or url != actual) and not _same_title(card_title, title):
@@ -575,12 +689,14 @@ def _article(root, url, response_url, card):
     links = [node for node in body.walk() if node.tag == "a" and node.attrs.get("href")]
     related = _article_links(links, actual)
     categories = _categories(title)
-    legacy = LEGACY_NEWS.get(path.strip("/").split("/")[-1])
+    legacy = LEGACY_NEWS.get(urlsplit(actual).path.strip("/").split("/")[-1])
+    previous_legacy = LEGACY_NEWS.get(path.strip("/").split("/")[-1])
+    legacy_evidence = legacy or previous_legacy
     if COOPERATION.search(title) and EDUCATION.search(material):
-        hosts = ["HR", "MK"] if legacy == "cooperation-hr-mk-2024-28" else ["HR"]
-        row = _row(url, title, categories or ["scholarships"], "programme-overview",
+        hosts = ["HR", "MK"] if legacy_evidence == "cooperation-hr-mk-2024-28" else ["HR"]
+        row = _row(actual, title, categories or ["scholarships"], "programme-overview",
                    material, published, legacy, hosts)
-        return row, related
+        return _article_alias(row, url, previous_legacy), related
     application_links = [node.text() for node in links if CALL.search(node.text())
                          or re.search(r"\b(?:application|registration) (?:form|portal)\b",
                                       node.text(), re.I)]
@@ -591,18 +707,44 @@ def _article(root, url, response_url, card):
                                     r"visa requirements?|immigration rules)\b", title, re.I):
         return None, related
     if not candidate:
-        if legacy:
+        if legacy_evidence:
             raise ValueError(f"Existing call lacks readable application evidence at {path}")
         return None, related
-    categories = categories or _categories(f"{synopsis}\n{material}")
+    categories = categories or _categories(material) or _categories(synopsis)
     if not categories and EDUCATION.search(evidence):
         categories = ["training"]
     if not categories:
         raise ValueError(f"Native application notice has unresolved scope at {path}")
-    hosts = ["HR"] if legacy or re.search(r"\b(?:in Croatia|University of Zagreb|"
-                                          r"University of Rijeka|University of Split)\b",
-                                          f"{title} {material}", re.I) else []
-    return _row(url, title, categories, "opportunity", material, published, legacy, hosts), related
+    hosts = ["HR"] if legacy_evidence or re.search(
+        r"\b(?:in Croatia|University of Zagreb|University of Rijeka|University of Split)\b",
+        f"{title} {material}", re.I
+    ) else []
+    row = _row(actual, title, categories, "opportunity", material, published, legacy, hosts)
+    return _article_alias(row, url, previous_legacy), related
+
+
+def _article_alias(row, requested, legacy):
+    if row["url"] != requested:
+        row["alternate_keys"] = [_identity(requested, row["title"], row["kind"], legacy)]
+    return row
+
+
+def _merge_article(prior, row):
+    if not prior:
+        return row
+    if (not _same_title(prior["title"], row["title"]) or prior["kind"] != row["kind"]
+            or prior["body"] != row["body"] or (
+                prior["published_at"] and row["published_at"]
+                and prior["published_at"] != row["published_at"]
+            )):
+        path = urlsplit(row["url"]).path
+        raise ValueError(f"Resolved news article has conflicting evidence at {path}")
+    row["published_at"] = row["published_at"] or prior["published_at"]
+    row["alternate_keys"] = sorted(set(
+        prior.get("alternate_keys", []) + row.get("alternate_keys", [])
+    ))
+    row["hosts"] = sorted(set(prior["hosts"] + row["hosts"]))
+    return row
 
 
 def get_data(client, stats, observations):
@@ -616,12 +758,13 @@ def get_data(client, stats, observations):
     for path in ENTRIES[:-1]:
         url = urljoin(WEBSITE, path)
         html, _ = client.get(url, inventory=True)
-        root = _document(html, path)
+        response_url = client.response_url
+        root = _document(html, urlsplit(response_url).path)
+        main, actual = _programme_article(root, path, response_url)
         _policies(client, root, visited_policies, observations)
-        main = _one((node for node in root.walk() if node.tag == "main"), "programme article")
         if not main.text():
             raise ValueError(f"Programme article has no readable content at {path}")
-        programmes = _programme_rows(main, path)
+        programmes = _programme_rows(main, path, actual)
         explicit_empty = re.search(
             r"\b(?:no|currently no) (?:programmes|scholarships|courses)\b", main.text(), re.I
         )
@@ -629,7 +772,7 @@ def get_data(client, stats, observations):
             raise ValueError(f"Programme article has no readable programme entries at {path}")
         rows.extend(programmes)
         stats["programme_pages"] += 1
-        linked.update(_article_links((node for node in main.walk() if node.tag == "a"), url))
+        linked.update(_article_links((node for node in main.walk() if node.tag == "a"), actual))
 
     archive = {}
     visited = set()
@@ -657,6 +800,8 @@ def get_data(client, stats, observations):
 
     remaining = linked | archive
     articles = set(remaining)
+    resolved = set()
+    article_rows = {}
     while remaining:
         target = next(iter(remaining))
         card = remaining.pop(target)
@@ -665,14 +810,15 @@ def get_data(client, stats, observations):
         root = _document(html, urlsplit(response_url).path)
         _policies(client, root, visited_policies, observations)
         row, related = _article(root, target, response_url, card)
+        resolved.add(_article_path(response_url))
         for link, label in related.items():
             if link not in articles:
                 remaining[link] = label
                 articles.add(link)
         stats["articles"] += 1
         if row:
-            rows.append(row)
-        else:
-            stats["editorial"] += 1
+            article_rows[row["url"]] = _merge_article(article_rows.get(row["url"]), row)
 
+    stats["editorial"] = len(resolved - article_rows.keys())
+    rows.extend(article_rows.values())
     return rows

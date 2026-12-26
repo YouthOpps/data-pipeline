@@ -56,6 +56,11 @@ DEADLINE_LIST = re.compile(
     rf"^(?:the )?{APPLICATION} (?:submission )?(?:deadlines?|closing dates?)"
     r"(?: (?:are|is) (?:as follows|listed below))?\s*:?$", re.I | re.M
 )
+EXTENSION = re.compile(
+    r"\b(?:the )?(?:(?:application|submission|registration) deadline|deadline|application period)"
+    r"\s+(?:(?:has been|is|was) )?extended (?:to|until|through)\s+"
+    rf"(?P<day>{DATE})\b{CLOCK}", re.I
+)
 LIST_DATE = re.compile(rf"\b(?P<day>{DATE})\b{CLOCK}", re.I)
 EXAM_DATE = re.compile(
     r"\bentrance exam(?:ination)?\b[^.!?\n]{0,80}?\b(?:on|for)\s+"
@@ -97,8 +102,20 @@ def _day(value, year=None):
 
 def _close(match, article_year, exam_dates):
     groups = match.groupdict()
-    start = YEAR.search(groups.get("start") or "")
-    day = _day(match["day"], start[1] if start else article_year)
+    start_text = groups.get("start") or ""
+    start = _day(start_text) if YEAR.search(start_text) else None
+    day = _day(match["day"])
+    if start:
+        if day is not None and day < start:
+            return None
+        if day is None:
+            month_day = _day(match["day"], 2000)
+            if month_day.month == start.month and month_day.day < start.day:
+                return None
+            closing_year = start.year + (month_day.month < start.month)
+            day = _day(match["day"], closing_year)
+    if day is None:
+        day = _day(match["day"], article_year)
     if day is None:
         possible = {_day(match["day"], exam.year) for exam in exam_dates}
         if len(possible) == 1 and all(next(iter(possible)) <= exam for exam in exam_dates):
@@ -136,6 +153,7 @@ def _deadline(body, checked):
     years = {match[1] or match[2] for match in SESSION_YEAR.finditer(body)}
     article_year = next(iter(years)) if len(years) == 1 else None
     exam_dates = {exam for match in EXAM_DATE.finditer(body) if (exam := _day(match["day"]))}
+    updated = list(EXTENSION.finditer(body))
     matches = [match for pattern in (DEADLINE, WINDOW) for match in pattern.finditer(body)]
     for header in DEADLINE_LIST.finditer(body):
         for line in body[header.end():].splitlines():
@@ -146,6 +164,10 @@ def _deadline(body, checked):
                 break
             if not DEADLINE.search(line) and not WINDOW.search(line):
                 matches.extend(dates)
+    if updated:
+        matches = updated
+    elif reopening := list(REOPENED.finditer(body)):
+        matches = [match for match in matches if match.end() > reopening[-1].end()]
     deadlines = {_close(match, article_year, exam_dates) for match in matches}
     if not deadlines or None in deadlines or UNKNOWN_CLOSING.search(body):
         return None, False
@@ -191,7 +213,12 @@ def _records(rows, previous, checked):
     excluded = 0
     now = datetime.fromisoformat(checked)
     for row in rows:
-        record_id = hashlib.sha256(f"{SOURCE}|{row['key']}".encode()).hexdigest()[:24]
+        keys = [row["key"], *row.get("alternate_keys", [])]
+        identities = [hashlib.sha256(f"{SOURCE}|{key}".encode()).hexdigest()[:24] for key in keys]
+        matches = {identity for identity in identities if identity in existing}
+        if len(matches) > 1:
+            raise ValueError("The resolved opportunity matches more than one previous identity")
+        record_id = next(iter(matches), identities[0])
         if record_id in seen:
             continue
         seen.add(record_id)
@@ -199,11 +226,11 @@ def _records(rows, previous, checked):
         closed = False
         if row["kind"] == "opportunity":
             deadline, expired = _deadline(row["body"], now)
-            reopened = REOPENED.search(row["body"])
-            closed = CLOSED.search(row["body"]) and not reopened
-            if reopened and expired:
-                # The parsed date may describe the old window.
-                deadline, expired = None, False
+            closure = list(CLOSED.finditer(row["body"]))
+            reopening = list(REOPENED.finditer(row["body"]))
+            closed = bool(closure and (
+                not reopening or closure[-1].start() > reopening[-1].start()
+            ))
         if closed or expired:
             excluded += 1
             continue

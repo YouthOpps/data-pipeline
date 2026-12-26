@@ -8,26 +8,9 @@ import time
 from urllib.parse import urljoin
 
 from common import data_source
-from common.http_access import Client
 from common.robots import Blocked
-from get_data import ENTRIES, SOURCE, WEBSITE, get_data
+from get_data import ENTRIES, SOURCE, WEBSITE, PortalClient, get_data
 from publish import publish, utc_now
-
-
-class PortalClient(Client):
-    """Expose the actual response route and retry a server failure once."""
-
-    def __init__(self, website, retry_at, strikes):
-        super().__init__(website, retry_at=retry_at, strikes=strikes)
-        self.response_url = website
-
-    def _request(self, url, inventory):
-        self.response_url = url
-        response = super()._request(url, inventory)
-        if 500 <= response[0] < 600:
-            print(f"Retrying HTTP {response[0]} at {urlsplit(url).path}", flush=True)
-            response = super()._request(url, inventory)
-        return response
 
 
 def collect():
