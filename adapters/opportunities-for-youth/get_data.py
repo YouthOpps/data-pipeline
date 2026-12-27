@@ -7,6 +7,8 @@ import re
 import urllib.parse
 from collections import Counter
 
+from common.robots import Blocked
+
 SOURCE = "opportunities-for-youth"
 WEBSITE = "https://opportunitiesforyouth.org/"
 API = WEBSITE + "wp-json/wp/v2/"
@@ -320,25 +322,8 @@ def material_roundup(title, content):
     )
 
 
-def exclusion_reason(title, content):
-    """Return an evidenced exclusion without requiring outbound links."""
-    if not title or not content.text:
-        return "no-publisher-opportunity-content"
-    if re.search(
-        r"\b(?:applications?|submissions?|registration) (?:are |is )?"
-        r"(?:now |officially )?closed\b",
-        title,
-        re.I,
-    ) or any(
-        re.fullmatch(
-            r"(?:applications?|submissions?|registration) (?:are |is )?"
-            r"(?:now |officially )?closed[.!]?",
-            text,
-            re.I,
-        )
-        for _, text, _ in content.blocks
-    ):
-        return "explicitly-closed"
+def editorial_guidance(title, text):
+    """Distinguish advice about applying from a call to participate."""
     guidance = re.search(
         r"\b(?:tips?|how to (?:write|structure|prepare)|"
         r"steps to a winning|winning research proposal)\b",
@@ -346,13 +331,29 @@ def exclusion_reason(title, content):
         re.I,
     )
     actual_call = re.search(
-        r"\b(?:applications? (?:are |is )?(?:now )?open|apply (?:now|here)|"
-        r"who can apply|eligibility criteria)\b|"
+        r"\b(?:applications? (?:are |is )?(?:now |currently )?open"
+        r"(?!\s+on\b)|apply (?:now|here)|who can apply)\b|"
         r"\bapplication deadline\s*:",
-        content.text,
+        text,
         re.I,
     )
-    if guidance and not actual_call:
+    return bool(guidance and not actual_call)
+
+
+def exclusion_reason(title, content):
+    """Return an evidenced exclusion without requiring outbound links."""
+    if not title or not content.text:
+        return "no-publisher-opportunity-content"
+    closed = (
+        r"\b(?:applications?|submissions?|registrations?) "
+        r"(?:are |is |has |have )?(?:now |officially )?closed\b"
+    )
+    if re.search(closed, title, re.I) or any(
+        re.fullmatch(closed + r"[.!]?", text, re.I)
+        for _, text, _ in content.blocks
+    ):
+        return "explicitly-closed"
+    if editorial_guidance(title, content.text):
         return "editorial-guidance"
     if material_roundup(title, content):
         return "multi-opportunity-roundup"
@@ -362,28 +363,41 @@ def exclusion_reason(title, content):
 
 
 def _inventory(client, endpoint, **fields):
-    """Check page boundaries, stable totals and native IDs before filtering."""
+    """Check page boundaries, reported totals and native IDs."""
     query = urllib.parse.urlencode({"per_page": PAGE_SIZE, **fields})
     page = 1
-    expected = None
+    previous_total = 0
     seen = set()
+    missing = []
     while True:
         url = f"{endpoint}?{query}&page={page}"
-        text, headers = client.get(url, inventory=True)
+        try:
+            text, headers = client.get(url, inventory=True)
+        except Blocked:
+            raise
+        except RuntimeError as error:
+            if not re.search(r"failed with |^HTTP 5[0-9]{2} at ", str(error)):
+                raise
+            if not previous_total:
+                raise
+            missing.append(page)
+            print(f"Page {page} unavailable: {error}", flush=True)
+            if page * PAGE_SIZE >= previous_total:
+                break
+            page += 1
+            continue
         entries = json.loads(text)
         total = int(headers["X-WP-Total"])
         pages = int(headers["X-WP-TotalPages"])
-        bounds = total, pages
-        if expected is None:
-            expected = bounds
         if (
             total < 0
             or pages != (total + PAGE_SIZE - 1) // PAGE_SIZE
-            or bounds != expected
+            or total < previous_total
             or not isinstance(entries, list)
-            or len(entries) != min(PAGE_SIZE, total - len(seen))
+            or len(entries) != min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE)
         ):
             raise ValueError("Incomplete or changed WordPress inventory")
+        previous_total = total
         for entry in entries:
             native = entry["id"]
             if type(native) is not int or native <= 0 or native in seen:
@@ -396,10 +410,12 @@ def _inventory(client, endpoint, **fields):
             flush=True,
         )
         if page >= pages:
-            if len(seen) != total:
-                raise ValueError("Incomplete WordPress archive")
-            return
+            break
         page += 1
+    if missing:
+        raise RuntimeError(f"Incomplete WordPress pages: {missing}")
+    if len(seen) != total:
+        raise ValueError("Incomplete WordPress archive")
 
 
 def _article(client, entry):
@@ -408,7 +424,7 @@ def _article(client, entry):
     if parts.scheme != "https" or parts.netloc != "opportunitiesforyouth.org":
         raise ValueError("Unexpected publisher article URL")
     rendered = entry["content"]["rendered"]
-    if not isinstance(rendered, str) or entry["content"].get("protected"):
+    if not isinstance(rendered, str):
         raise ValueError("Unreadable WordPress post body")
     content = Content(rendered)
     if content.text:
@@ -447,7 +463,8 @@ def get_data(client):
         taxonomy[entry["id"]] = name
 
     rows = []
-    exclusions = Counter()
+    exclusions = {}
+    missing = []
     last_id = 0
     posts = _inventory(
         client,
@@ -460,6 +477,9 @@ def get_data(client):
         if entry["id"] <= last_id:
             raise ValueError("WordPress posts are out of order")
         last_id = entry["id"]
+        if entry["content"].get("protected"):
+            exclusions[last_id] = "protected-post"
+            continue
         title = " ".join(
             html.unescape(
                 re.sub(r"<[^>]*>", " ", entry["title"]["rendered"])
@@ -473,10 +493,19 @@ def get_data(client):
         ):
             raise ValueError("Invalid WordPress category references")
         tags = [taxonomy[value] for value in ids]
-        content = _article(client, entry)
+        try:
+            content = _article(client, entry)
+        except Blocked:
+            raise
+        except RuntimeError as error:
+            if not re.search(r"failed with |^HTTP 5[0-9]{2} at ", str(error)):
+                raise
+            missing.append(last_id)
+            print(f"Post {last_id} unavailable: {error}", flush=True)
+            continue
         reason = exclusion_reason(title, content)
         if reason:
-            exclusions[reason] += 1
+            exclusions[last_id] = reason
             continue
         rows.append(
             {
@@ -489,9 +518,11 @@ def get_data(client):
                 "text": content.text,
             }
         )
+    if missing:
+        raise RuntimeError(f"Incomplete WordPress articles: {missing}")
     print(
-        f"Read {len(rows) + sum(exclusions.values())} posts. "
-        f"Editorial exclusions: {dict(exclusions)}",
+        f"Read {len(rows) + len(exclusions)} posts. "
+        f"Exclusions: {dict(Counter(exclusions.values()))}",
         flush=True,
     )
-    return rows
+    return rows, exclusions

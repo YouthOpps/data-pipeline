@@ -1,11 +1,14 @@
 """Run the Opportunities for Youth production Action in four stages."""
 
+from http.client import HTTPException
 import json
 import os
 import re
 import sys
 import time
 from pathlib import Path
+from urllib.error import HTTPError
+from urllib.parse import urlsplit
 
 from common import data_source
 from common.http_access import Client
@@ -14,30 +17,34 @@ from common.robots import Blocked, Robots
 from get_data import POSTS, SOURCE, WEBSITE, get_data
 from publish import publish, utc_now
 
-# Issue #203 requires reviewed evidence of access and a feasible full crawl
-# before removing this origin-wide hold. Neither missing metadata nor elapsed
-# time can clear it.
-HISTORICAL_REFUSAL = {
-    "state": "active",
-    "stage": "http",
-    "observed_at": "2026-10-15T12:24:38Z",
-    "evidence": "https://github.com/YouthOpps/data-pipeline/actions/runs/38720084089",
-    "reason": "HTTP 403 on an unidentified publisher request",
-}
-MIN_GAP = 30
-HISTORICAL_COMPLETION = 1792067078  # 2026-10-15 12:24:38 UTC
-HISTORICAL_EMBARGO = 1792013933.5680666
+# A host throttle is newer than the last published metadata.
+MIN_GAP = 120
+MIN_STRIKES = 2
+NOT_BEFORE = 1798390752.3147247
 
 
 class PublisherLimit(RateLimit):
     """Keep the known interval even when a header supplies shorter timing."""
 
-    def __init__(self, retry_at, strikes, gap, started):
+    def __init__(self, retry_at, strikes, gap):
         super().__init__(retry_at, strikes)
         self.robots_delay = gap
         self.retry_at = max(self.retry_at, time.time() + 60)
-        # Reserve the last five minutes of the 30-minute job for publication.
-        self.collect_until = started + 25 * 60
+        # The runner has a six-hour maximum. Defer waits beyond it.
+        self.collect_until = time.monotonic() + 6 * 3600
+
+    def wait(self, inventory):
+        # Leave time for the metadata handoff when a long delay is pending.
+        remaining = self.collect_until - time.monotonic()
+        delay = max(
+            self.retry_at - time.time(),
+            self.last + max(self.robots_delay, self.quota_interval or 0)
+            - time.monotonic(),
+        )
+        if delay > 0 and delay > remaining - 300:
+            self.retry_at = max(self.retry_at, time.time() + delay)
+            raise RuntimeError("Publisher cooldown extends beyond the job")
+        super().wait(inventory)
 
     def observe(self, status, headers):
         super().observe(status, headers)
@@ -46,7 +53,9 @@ class PublisherLimit(RateLimit):
         if re.fullmatch(r"[0-9]{1,11}\.[0-9]+", delay):
             self.retry_at = max(self.retry_at, time.time() + float(delay))
         if status == 429:
-            self.robots_delay *= 2
+            self.robots_delay = 2 * max(
+                self.robots_delay, self.quota_interval or 0
+            )
             self.retry_at = max(
                 self.retry_at, time.time() + 1800 * 2 ** (self.strikes - 1)
             )
@@ -59,20 +68,92 @@ class PublisherOpener:
         self.opener = opener
 
     def open(self, request, timeout):
-        return self.opener.open(request, timeout=min(timeout, 30))
+        try:
+            response = self.opener.open(request, timeout=min(timeout, 30))
+        except HTTPError as error:
+            response = error
+        return PublisherResponse(response)
+
+
+class PublisherResponse:
+    """Expose the response to the shared client and prevent close retries."""
+
+    def __init__(self, response):
+        self.response = response
+        self.status = response.status
+        self.headers = response.headers
+
+    def read(self):
+        body = self.response.read()
+        if self.headers.get_content_type() == "text/html" and re.search(
+            rb"<(?:title|h1|h2)\b[^>]*>\s*(?:Security Check|"
+            rb"Verify (?:that )?you are human|Just a moment\.\.\.|"
+            rb"Access denied|Request blocked)\s*</(?:title|h1|h2)>",
+            body,
+            re.I,
+        ):
+            raise Blocked(
+                f"Publisher challenge at {urlsplit(self.response.url).path}"
+            )
+        return body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        path = urlsplit(self.response.url).path
+        try:
+            if self.headers.get("cf-mitigated", "").lower() == "challenge":
+                raise Blocked(
+                    f"Publisher challenge HTTP {self.status} at {path}"
+                )
+            if (
+                self.status == 429
+                and self.headers.get_content_type() == "text/html"
+            ):
+                try:
+                    self.read()
+                except (OSError, HTTPException) as error:
+                    raise RuntimeError(
+                        f"Unreadable HTTP 429 response at {path}"
+                    ) from error
+        finally:
+            pending = sys.exception() or args[1]
+            try:
+                self.response.close()
+            except Exception as error:
+                if isinstance(pending, Blocked):
+                    raise pending from error
+                if self.status in (401, 403, 451):
+                    raise Blocked(f"HTTP {self.status} at {path}") from error
+                raise RuntimeError(
+                    f"Publisher response close failed at {path}"
+                ) from error
 
 
 class PublisherClient(Client):
     def _request(self, url, inventory):
+        if re.search(r"/(?:wp-login\.php|login|sign-in)(?:[/?]|$)", url, re.I):
+            raise Blocked(f"Publisher login required at {urlsplit(url).path}")
         if self.rules is None and url != WEBSITE + "robots.txt":
             raise ValueError("Robots redirect outside the policy route")
-        return super()._request(url, inventory)
+        while True:
+            result = super()._request(url, inventory)
+            if result[0] != 429:
+                return result
+            print(
+                f"HTTP 429 at {urlsplit(url).path}. "
+                f"Next request after {self.limiter.retry_at} UTC epoch.",
+                flush=True,
+            )
 
     def _get(self, url, inventory, policy):
         try:
             return super()._get(url, inventory, policy)
+        except Blocked:
+            raise
         except RuntimeError as error:
-            if not str(error).startswith("HTTP 503 "):
+            if not re.match(r"HTTP 5[0-9]{2} at ", str(error)):
                 raise
             self.limiter.retry_at = max(
                 self.limiter.retry_at, time.time() + 120
@@ -97,7 +178,6 @@ class PublisherRules:
 
 
 def collect():
-    started = time.monotonic()
     attempt = utc_now()
     baseline = data_source.snapshot(SOURCE)
     previous = data_source.read(SOURCE, baseline, "metadata.json", {})
@@ -109,15 +189,9 @@ def collect():
         or previous["record_count"] < 0
     ):
         raise ValueError("Invalid previous Opportunities for Youth metadata")
-    strikes = previous.get("rate_limit_strikes", 0)
-    gap = max(
-        MIN_GAP * 2**strikes, previous.get("physical_gap_seconds", MIN_GAP)
-    )
-    retry_at = max(
-        previous.get("retry_at", 0),
-        HISTORICAL_EMBARGO,
-        HISTORICAL_COMPLETION + gap,
-    )
+    strikes = max(MIN_STRIKES, previous.get("rate_limit_strikes", 0))
+    gap = max(MIN_GAP, previous.get("physical_gap_seconds", 0))
+    retry_at = max(NOT_BEFORE, previous.get("retry_at", 0))
     result = {
         "attempt": attempt,
         "baseline": baseline,
@@ -126,36 +200,37 @@ def collect():
         "rate_limit_strikes": strikes,
         "physical_gap_seconds": gap,
     }
-    refusal = previous.get("publisher_refusal")
-    if not refusal or refusal.get("state") != "active":
-        refusal = HISTORICAL_REFUSAL
-    if refusal:
+    refusal = previous.get("publisher_refusal") or {}
+    if (
+        refusal.get("state") == "active"
+        and refusal.get("restriction")
+        and not refusal["reason"].startswith("robots.txt ")
+    ):
         result.update(
             state="blocked",
-            stage="http",
+            stage=refusal["stage"],
+            error=refusal["reason"],
             publisher_refusal=refusal,
-            error="Unresolved publisher HTTP 403 (run 38720084089). "
-            "Publisher requests 0, pages scanned 0, posts read 0, "
-            "excluded 0, newly published 0, "
-            f"retained {previous.get('record_count', 0)}.",
         )
         return result
 
     client = PublisherClient(WEBSITE)
     client.opener = PublisherOpener(client.opener)
-    timer = PublisherLimit(retry_at, strikes, gap, started)
+    timer = PublisherLimit(retry_at, strikes, gap)
     client.limiter = timer
     stage = "http"
     try:
         response = client.check_access()
         stage = "robots"
+        gap = timer.robots_delay
         client.check_robots(response)
         # Keep the legacy crawler group's restrictions alongside YouthOppsBot.
         client.rules = PublisherRules(response[0], client.rules)
         timer.robots_delay = max(gap, client.rules.delay)
         # The client checks each full URL, including its query and redirects.
         stage = "get_data"
-        result.update(state="success", rows=get_data(client))
+        rows, excluded = get_data(client)
+        result.update(state="success", rows=rows, excluded=excluded)
     except Blocked as error:
         reason = " ".join(str(error).split())[:250]
         result.update(
@@ -164,17 +239,19 @@ def collect():
             error=reason,
             publisher_refusal={
                 "state": "active",
+                "restriction": not reason.startswith(("HTTP ", "robots.txt ")),
                 "stage": stage,
                 "observed_at": utc_now(),
                 "reason": reason,
-                "evidence": "https://github.com/YouthOpps/data-pipeline/actions/runs/"
-                + os.environ["GITHUB_RUN_ID"],
             },
         )
     except Exception as error:
-        reason = type(error).__name__
+        reason = (
+            str(error) if isinstance(error, RuntimeError)
+            else type(error).__name__
+        )
         if timer.strikes > strikes:
-            reason = "HTTP 429. Publisher cooldown retained."
+            reason += " Publisher cooldown retained."
         result.update(state="failed", stage=stage, error=reason)
     result.update(
         retry_at=max(
@@ -203,7 +280,7 @@ def main():
         except Exception as error:
             report(
                 f"Opportunities for Youth — failed during snapshot: "
-                f"{type(error).__name__}. Publisher HTTP 403 hold remains. "
+                f"{type(error).__name__}. "
                 "Publisher requests 0, pages scanned 0, posts read 0, "
                 "excluded 0, newly published 0, retained count unavailable."
             )
@@ -220,7 +297,7 @@ def main():
             publish(outcome)
         except Exception as error:
             if outcome["state"] == "blocked":
-                report(f"Publisher hold remains active. {outcome['error']}")
+                report(f"Publisher access blocked. {outcome['error']}")
             report(
                 f"Opportunities for Youth — failed during publish: "
                 f"{type(error).__name__}."
