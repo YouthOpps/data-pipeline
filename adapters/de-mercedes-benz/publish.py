@@ -4,40 +4,19 @@ from datetime import date, datetime, timedelta, timezone
 import hashlib
 import json
 import re
-import urllib.parse
 
 from common import data_source
-from get_data import CRITERIA, nodes, PublisherHTML, SOURCE_ID, SOURCE_URL
+from get_data import material, SOURCE_ID, SOURCE_URL
 
 WEBSITE_URL = "https://jobs.mercedes-benz.com/"
 LANGUAGE = "multi"
 PUBLISHER_COUNTRY = "DE"
 PUBLISHER_TYPE = "company"
-SOURCE_NAME = "Mercedes-Benz — bounded public youth vacancies"
+SOURCE_NAME = "Mercedes-Benz — public youth vacancies"
 ATTRIBUTION = (
     "Mercedes-Benz official public job portal; original factual summaries and "
     "direct links"
 )
-MATERIAL_FIELDS = [
-    "PositionTitle",
-    "PositionURI",
-    "PublicationLanguage",
-    "CareerLevel",
-    "PositionFormattedDescription",
-    "PositionBenefits",
-    "PositionLocation",
-    "PositionStartDate",
-    "PublicationStartDate",
-    "PublicationEndDate",
-    "PublicationChannel",
-    "PositionSchedule",
-    "PositionOfferingType",
-    "RemunerationDescription",
-    "TargetGroup",
-    "ApplyURI",
-    "OrganizationName",
-    "DepartmentName",
-]
 TIMES = {
     "created_at", "updated_at", "first_seen_at", "last_seen_at",
     "last_checked_at",
@@ -51,10 +30,10 @@ def utc_now():
 
 
 def material_hash(descriptor):
-    material = {key: descriptor.get(key) for key in MATERIAL_FIELDS}
     return hashlib.sha256(
         json.dumps(
-            material, ensure_ascii=False, sort_keys=True, separators=(",", ":")
+            material(descriptor), ensure_ascii=False, sort_keys=True,
+            separators=(",", ":")
         ).encode()
     ).hexdigest()
 
@@ -95,11 +74,14 @@ def _record(variants):
         {str(level["Name"]) for d in variants for level in d["CareerLevel"]}
     )
     label = (title + " " + " ".join(levels)).casefold()
-    working = bool(
-        re.search(r"werkstudent|working.student|holiday|ferien", label)
+    codes = {
+        str(level["Code"]) for row in variants for level in row["CareerLevel"]
+    }
+    working = "25" in codes or bool(
+        re.search(r"werks?student|working.student|holiday|ferien", label)
     )
     internship = bool(re.search(r"praktik|internship|\bintern\b", label))
-    training = bool(
+    training = bool(codes & {"23", "24"}) or bool(
         re.search(r"ausbildung|apprentice|duales? stud|dual stud", label)
     )
     categories = (
@@ -121,8 +103,10 @@ def _record(variants):
         }
     )
     locations = list(dict.fromkeys(
-        x["CityName"].strip() for x in selected["PositionLocation"]
-        if x["CityName"].strip()
+        location["CityName"].strip()
+        for row in variants
+        for location in row["PositionLocation"]
+        if location["CityName"].strip()
     ))
     listing = {
         "jobs": "job",
@@ -154,7 +138,7 @@ def _record(variants):
         evidence.extend(
             [
                 descriptor["PositionURI"],
-                "Complete descriptor SHA256: " + material_hash(descriptor),
+                "Vacancy facts SHA256: " + material_hash(descriptor),
                 "Publisher factual dates: "
                 + json.dumps(
                     {
@@ -169,20 +153,10 @@ def _record(variants):
                 ),
             ]
         )
-        for block in descriptor["PositionFormattedDescription"]:
-            for field in ("Tasks", "Qualifications"):
-                root = PublisherHTML(block[field]).root
-                linked = {
-                    urllib.parse.urljoin(
-                        descriptor["PositionURI"], node.attrs["href"]
-                    )
-                    for node in nodes(root, "a")
-                    if node.attrs.get("href")
-                }
-                evidence.extend(
-                    "Additional publisher entry conditions: " + url
-                    for url in CRITERIA if url in linked
-                )
+        evidence.extend(
+            "Additional publisher entry conditions: " + url
+            for url in material(descriptor)["criteria"]
+        )
     return {
         "id": hashlib.sha256(
             (SOURCE_ID + "|mercedes-public-position|" + position).encode()
@@ -252,15 +226,18 @@ def _records(outcome, previous, checked):
     now = datetime.fromisoformat(checked)
     records = {}
     for variants in outcome["rows"]:
-        record = _record(variants)
+        active = [
+            row for row in variants
+            if row.get("ApplicationClosed") is not True
+            and str(row.get("ApplicationStatus", "")).casefold() != "closed"
+            and not _expired(_deadline([row]), now)
+        ]
+        if not active:
+            continue
+        record = _record(active)
         identity = record["id"]
         if identity in records:
             raise ValueError("Duplicate Mercedes-Benz position")
-        if (any(row.get("ApplicationClosed") is True
-                or str(row.get("ApplicationStatus", "")).casefold() == "closed"
-                for row in variants)
-                or _expired(record["deadline"], now)):
-            continue
         if re.search(r"<[^>]+>|[\x00-\x1f\x7f]", record["summary"]):
             raise ValueError("Invalid factual summary")
         old = previous.get(identity, {})
@@ -321,6 +298,8 @@ def publish(outcome):
         "error": outcome.get("error"),
         **outcome["pacing"],
     }
+    if outcome.get("group_restriction"):
+        metadata["group_restriction"] = outcome["group_restriction"]
     if not success:
         outcome["stats"]["retained"] = count
         metadata["failure_stage"] = outcome["stage"]
