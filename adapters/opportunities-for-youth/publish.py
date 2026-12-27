@@ -309,6 +309,24 @@ def _expired(deadline, checked):
     return checked.astimezone(LATEST_DAY).date() > date.fromisoformat(deadline)
 
 
+def application_facts(text):
+    """Resolve the publisher's evidence before discarding the article body."""
+    is_open = re.search(
+        r"\b(?:applications?|submissions?|registrations?) "
+        r"(?:are |is )?(?:now |currently )?open\b",
+        text,
+        re.I,
+    ) and not re.search(
+        r"\b(?:applications?|submissions?|registrations?) "
+        r"(?:are |is )?(?:not (?:yet )?open|no longer open|"
+        r"(?:now |officially )?closed|will open|opens? on|"
+        r"opening (?:on|soon))\b",
+        text,
+        re.I,
+    )
+    return {"deadlines": _deadlines(text), "open_evidence": bool(is_open)}
+
+
 def _records(rows, previous, checked):
     existing = {}
     for record in previous:
@@ -335,27 +353,14 @@ def _records(rows, previous, checked):
         if published.tzinfo is not None:
             raise ValueError("Unexpected timezone in WordPress date_gmt")
         published = published.isoformat(timespec="milliseconds") + "Z"
-        text = row["title"] + " " + row["text"]
-        deadlines = _deadlines(text)
+        deadlines = row["deadlines"]
         deadline = deadlines[0] if len(deadlines) == 1 else None
+        is_open = deadline and row["open_evidence"]
         record_id = f"{SOURCE}-{native}"
         if deadlines and all(_expired(day, instant) for day in deadlines):
             expired.add(record_id)
             continue
         url = row["url"]
-        is_open = deadline and re.search(
-            r"\b(?:applications?|submissions?|registrations?) "
-            r"(?:are |is )?(?:now |currently )?open\b",
-            text,
-            re.I,
-        ) and not re.search(
-            r"\b(?:applications?|submissions?|registrations?) "
-            r"(?:are |is )?(?:not (?:yet )?open|no longer open|"
-            r"(?:now |officially )?closed|will open|opens? on|"
-            r"opening (?:on|soon))\b",
-            text,
-            re.I,
-        )
         terms = [tag for tag in row["tags"] if tag in _TAXONOMY]
         summary = ", ".join(dict.fromkeys(terms))
         if deadline:

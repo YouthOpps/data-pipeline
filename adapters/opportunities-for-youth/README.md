@@ -11,21 +11,19 @@ The first request is a paced HTTPS GET of robots.txt. A missing file
 query before each content request and redirect. The bot uses
 YouthOppsBot/1.0 (+https://youthopps.org/bot/).
 
-The December 27 host checks received HTTP 429 on posts page 25, then
-on page 41 after the first cooldown. The second response sets two strikes,
-a 120-second minimum gap and a cooldown through 16:11:33.954 UTC on
-December 27, 2026. The same pass resumed on page 41 and completed all
-63 pages. Its final post-response interval ended at 16:59:12.315 UTC.
-A later run uses the stronger of these values and
-the published metadata. The first request also observes a 60-second startup
-interval. The gap applies after every response, including redirects and
-retries. Stronger robots and quota timing takes precedence.
+The December 27 host scan completed after two throttles. The subsequent
+[production run](https://github.com/YouthOpps/data-pipeline/actions/runs/52146356173)
+received another HTTP 429 on page 7 and resumed that page. Its observed
+floor is three strikes and a 240-second gap. Each run uses the strongest
+applicable timing from the source and published metadata. The first request
+of each job observes a 60-second startup interval. The gap applies after
+every response, including redirects and retries.
 
-A normal HTTP 429 doubles the current gap and defers the same URL for at
-least 30 minutes times two to the power of the prior strike count. A longer
-publisher delay wins. The collector retains completed pages and retries
-when the wait fits the GitHub job. Otherwise it preserves the snapshot
-and stores the next allowed time, gap and strikes in metadata.
+A normal HTTP 429 increases the current gap by 120 seconds and defers the
+same URL. The fallback is 30 minutes times two to the power of the prior
+strike count. Longer publisher timing takes precedence. A wait beyond the
+remaining job time can transfer a completed page boundary to the next job.
+A cooldown that cannot fit a fresh job is recorded as a failure.
 
 A current refusal stops the run. A login requirement, challenge or explicit
 publisher restriction remains binding while active. A later authorized run
@@ -41,12 +39,31 @@ made zero publisher requests.
 The publisher advertised its [WordPress API](https://opportunitiesforyouth.org/wp-json/)
 in October 2026. The ten-item RSS feed cannot cover older calls, edits and
 removals.
-The collector reads all categories and all public posts,
-100 per page, with posts ordered by ascending native ID. Both inventories
+The collector reads all categories once and all public posts,
+100 per page, with posts ordered by ascending native ID. Category partitions
+can overlap and omit uncategorized posts. Both inventories
 require complete pages and unique IDs. Appended posts can increase the total
 when strictly increasing IDs reconcile with the terminal count. Missing pages
 or articles invalidate the scan. Edits that preserve counts can occur during
 a crawl.
+
+Up to four serial jobs share one scan. A multi-page inventory transfers
+after its midpoint. Each new job rechecks robots and resumes at the next
+page. If a hosted job must defer an article request, the next job replays
+only the unfinished page. A transient failure after the first page leaves
+a gap for a single paced recovery pass after the remaining pages. An
+unresolved gap prevents publication. A one-day production artifact carries the source
+baseline, taxonomy, verified IDs, exclusions, compact opportunity facts,
+cursor and pacing. The run, attempt, revision and part must match. Article
+text and credentials stay out of the handoff. Before upload, each worker
+reports its timing, refusal state and baseline as a compact job output.
+The writer uses that output for metadata alone if a transfer fails.
+A failed transfer or incomplete
+page cannot authorize publication. A complete empty response requires zero
+posts and zero pages on the initial request. A separate writer evaluates expiry at
+the final check and publishes only a complete inventory. If all jobs are
+exhausted, the writer preserves the previous records and updates failure
+metadata. A later run starts a new inventory using the retained timing.
 
 Protected posts are excluded without requesting their articles. The
 collector requires participation evidence in the rendered post. For an
