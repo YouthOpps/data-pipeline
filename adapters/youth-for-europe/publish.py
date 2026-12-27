@@ -60,9 +60,16 @@ def remove_expired_records(records, checked_at):
 
 def format_records(records, previous):
     prior = {item["id"]: item for item in previous}
+    timestamps = {
+        "created_at", "first_seen_at", "updated_at", "last_seen_at", "last_checked_at",
+    }
     for record in records:
         old = prior.get(record["id"], {})
         for key in ("first_seen_at", "created_at"):
             if old.get(key):
                 record[key] = old[key]
+        if old.get("updated_at") and all(
+                record.get(key) == old.get(key) for key in record.keys() | old.keys()
+                if key not in timestamps):
+            record["updated_at"] = old["updated_at"]
     return remove_expired_records(records, source.utc_now())
