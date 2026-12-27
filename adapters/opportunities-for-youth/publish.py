@@ -30,6 +30,7 @@ CLOSING = (
 DEADLINE = re.compile(
     CLOSING
     + r"\s*[:\u2013-]?\s*(?:is\s+|on\s+|by\s+)?"
+    r"(?:(?:has been |was )?confirmed (?:as|for)\s+)?"
     r"(?:(?P<extension>(?:now |has been |was )?"
     r"(?:extended|postponed|corrected|revised)\s+(?:to|until|as)\s+))?"
     rf"(?:{WEEKDAY},?\s+)?"
@@ -92,10 +93,12 @@ def _deadlines(text):
         flags=re.I,
     )
     dates = {}
+    unresolved_times = set()
     provisional = False
     partial = set()
     if re.search(
-        r"\b(?:until filled|until further notice|no fixed deadline|"
+        r"\b(?:until filled|until further notice|no fixed (?:annual )?deadline|"
+        r"applications? (?:are )?accepted throughout the year|"
         r"rolling (?:admissions?|applications?|deadline)|"
         r"applications? (?:are )?(?:accepted|open) on a rolling basis|"
         r"available on a rolling basis|rolling after training|"
@@ -121,6 +124,16 @@ def _deadlines(text):
         label = DEADLINE.match(text, start)
         if not label:
             tail = text[marker.end() : marker.end() + 60]
+            if re.match(
+                r"\s*[:\u2013-]?\s*(?:is\s+)?(?:pending|unknown|"
+                r"not yet (?:set|confirmed|announced|determined)|"
+                r"(?:will be|to be|(?:has )?yet to be|has not been)\s+"
+                r"(?:announced|confirmed|determined|decided|published|"
+                r"finalized|finalised|set))\b",
+                tail,
+                re.I,
+            ):
+                return ()
             if re.match(r"\s*:\s*\d+\.\s+[A-Za-z]", tail):
                 continue
             if re.match(
@@ -184,13 +197,19 @@ def _deadlines(text):
             re.I,
         ):
             dates.clear()
+            unresolved_times.clear()
         calendar = _calendar(label["day"])
-        prior = dates.get(calendar)
-        if prior and "T" in prior:
-            if "T" in day and prior != day:
-                return ()
-            continue
-        dates[calendar] = day
+        if label["clock"] and not label["zone"]:
+            unresolved_times.add(calendar)
+        # Keep each supported bound when clocks disagree. An unzoned clock
+        # contributes the full local day, unlike a plain repeated date.
+        bounds = dates.setdefault(calendar, set())
+        if "T" in day:
+            if calendar not in unresolved_times:
+                bounds.discard(calendar.isoformat())
+            bounds.add(day)
+        elif calendar in unresolved_times or not bounds:
+            bounds.add(day)
     if partial and (
         len(dates) != 1 or partial != {(d.month, d.day) for d in dates}
     ):
@@ -203,7 +222,7 @@ def _deadlines(text):
         re.I,
     ):
         return ()
-    return tuple(dates.values())
+    return tuple(bound for bounds in dates.values() for bound in sorted(bounds))
 
 
 def _closing_date(label, text):

@@ -66,8 +66,10 @@ explicit zoned instant. Repeated dates agree on one deadline. Conflicting
 tracks stay unknown unless an explicit correction supersedes the earlier date.
 When all evidenced windows have expired and no unresolved window remains,
 the post is excluded without selecting a single deadline. Local times without
-a resolved time zone retain the calendar day. A priority date alone cannot
-close a call. A yearless date requires a matching complete closing date in
+a resolved time zone retain the calendar day. Conflicting clocks keep all
+supported bounds for expiry and leave the displayed deadline unknown.
+A plain repeated date can corroborate an explicit instant. A priority date
+alone cannot close a call. A yearless date requires a matching complete closing date in
 the same article.
 The website's UTC−12 boundary keeps unzoned dates through the last
 possible end of that day. Unclear deadlines stay unknown. Publication age
