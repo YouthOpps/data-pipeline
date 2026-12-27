@@ -17,7 +17,13 @@ The Action runs daily at 16:46 UTC, on scoped main pushes and on dispatch.
 The Unina queue serializes runs. Each starts with robots and respects current
 access restrictions, rate headers, five requests per minute and minimum gaps
 of 12.2 seconds after responses and 30 seconds between inventory requests.
-Metadata carries the next permitted time and throttling count. Failed runs
+Each 429 doubles both floors up to 64 times their initial values. Explicit
+publisher waits take precedence when longer. Missing or invalid 429 delays
+start at 30 minutes and double on every strike until the latest safe UTC
+deadline. The Action saves only the next permitted time,
+strike count and quota interval and expiry in a main-workflow timing artifact
+before requesting the write token. The next run combines it with metadata
+even after publication fails. Missing history permits a fresh start. Failed runs
 retain the previous records and success timestamp. A complete scan can publish
 zero eligible records. The production Action passes the outcome through a
 temporary runner file and obtains its publication token only after collection.

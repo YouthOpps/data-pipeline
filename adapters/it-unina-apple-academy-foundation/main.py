@@ -10,13 +10,15 @@ from common import data_source
 from common.robots import Blocked
 from get_data import AcademyClient, WEBSITE, get_data
 from publish import SOURCE_ID, format_records, publish
+import timing
 
 
 def collect():
     baseline = data_source.snapshot(SOURCE_ID)
     previous = data_source.read(SOURCE_ID, baseline, 'metadata.json', {})
     old = data_source.read(SOURCE_ID, baseline, 'data.json', [])
-    client = AcademyClient(WEBSITE, previous.get('retry_at'), previous.get('strikes'))
+    client = AcademyClient(WEBSITE)
+    timing.apply(client.limiter, previous, timing.restore())
     try:
         calls = get_data(client)
         client.stage = 'formatting'
@@ -31,14 +33,16 @@ def collect():
         message = str(error) if isinstance(error, RuntimeError) else type(error).__name__
     return dict(baseline=baseline, previous=previous, records=records,
                 stamp=checked.isoformat(timespec='milliseconds'), state=state,
-                message=message, stage=client.stage, retry_at=client.limiter.retry_at,
-                strikes=client.limiter.strikes)
+                message=message, stage=client.stage, timing=timing.snapshot(client.limiter))
 
 
 def main():
     handoff = Path(os.environ['RUNNER_TEMP']) / f'{SOURCE_ID}.json'
     if sys.argv[1:] == ['collect']:
-        handoff.write_text(json.dumps(collect()), encoding='utf-8')
+        outcome = collect()
+        handoff.with_name('unina-timing.json').write_text(
+            json.dumps(outcome['timing']), encoding='utf-8')
+        handoff.write_text(json.dumps(outcome), encoding='utf-8')
     elif sys.argv[1:] == ['publish']:
         try:
             outcome = json.loads(handoff.read_text(encoding='utf-8'))

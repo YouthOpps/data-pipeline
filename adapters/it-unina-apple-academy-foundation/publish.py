@@ -58,13 +58,13 @@ def format_records(calls, previous, checked):
     return sorted(records, key=lambda row: row['id'])
 
 
-def publish(baseline, previous, records, stamp, retry_at, strikes, state, message, stage=None):
+def publish(baseline, previous, records, stamp, timing, state, message, stage=None):
     if records is None and not baseline['files']:
         return
     metadata = dict(previous)
+    metadata.update(timing)
     metadata.update(status='success' if state == 'success' else 'fail', state=state,
-                    last_attempt_at=stamp, message=message, retry_at=retry_at,
-                    strikes=strikes)
+                    last_attempt_at=stamp, message=message)
     files = {'metadata.json': metadata}
     if records is None:
         metadata.update(failure_stage=stage, error=message)

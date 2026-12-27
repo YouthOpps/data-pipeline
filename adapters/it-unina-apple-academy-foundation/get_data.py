@@ -1,6 +1,6 @@
 """Read the university's Academy notices."""
 
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 import gzip
 from html.parser import HTMLParser
 from http.client import HTTPException
@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 
 from common.http_access import Client, USER_AGENT
+from common.rate_limit import RateLimit, _retry_delay
 from common.robots import Blocked
 
 WEBSITE = "https://www.unina.it/"
@@ -31,11 +32,22 @@ APPROVAL = re.compile(
     r'(?:[^()]*\((?:pubbl\. (?:il )?)(\d{2}/\d{2}/\d{4})\))?', re.I)
 
 
+class AcademyRateLimit(RateLimit):
+    def wait(self, inventory):
+        # Windows fromtimestamp cannot format every valid UTC deadline.
+        if self.retry_at - time() > self.collect_until - monotonic():
+            epoch = datetime(1970, 1, 1, tzinfo=timezone.utc)
+            until = epoch + timedelta(seconds=self.retry_at)
+            raise RuntimeError(f'Publisher requests deferred until {until.isoformat()}')
+        super().wait(inventory)
+
+
 class AcademyClient(Client):
     """Keep the publisher floors even when a quota header allows faster access."""
 
     def __init__(self, website, retry_at=None, strikes=0):
         super().__init__(website, retry_at, strikes)
+        self.limiter = AcademyRateLimit(retry_at, strikes)
         # Shared wait logic defers waits that exceed the Actions job window.
         self.limiter.collect_until = monotonic() + 6 * 3600
 
@@ -63,7 +75,7 @@ class AcademyClient(Client):
                 with response:
                     path = urlsplit(url).path
                     print(f'HTTP {response.status} {path}')
-                    limiter.observe(response.status, response.headers)
+                    self.observe(response.status, response.headers)
                     if response.headers.get('cf-mitigated') == 'challenge':
                         raise Blocked(f'HTTP {response.status} challenge at {path}')
                     if response.status in (401, 403, 429, 451):
@@ -86,12 +98,39 @@ class AcademyClient(Client):
                 limiter.complete(inventory)
                 self.retain_timing(inventory)
 
+    def observe(self, status, headers):
+        limiter = self.limiter
+        # Evaluate the new response separately so a weaker but longer window
+        # survives the shared limiter's strongest-window selection.
+        previous_until = limiter.quota_until
+        previous_gap = limiter.quota_interval
+        limiter.quota_interval = None
+        limiter.quota_until = 0
+        limiter.observe(status, headers)
+        if status == 429 and _retry_delay(headers.get('Retry-After')) is None:
+            # Leave one second below the shared timestamp ceiling for rounding.
+            now = time()
+            latest = 253402300798
+            exponent = limiter.strikes - 1
+            remaining = int((latest - now) // 1800)
+            deadline = latest
+            if exponent < remaining.bit_length():
+                deadline = min(latest, now + (1800 << exponent))
+            limiter.retry_at = max(limiter.retry_at, deadline)
+        # A stronger short window must not erase a longer active quota.
+        if previous_gap and previous_until > time():
+            limiter.quota_interval = max(previous_gap, limiter.quota_interval or 0)
+            limiter.quota_until = max(previous_until, limiter.quota_until)
+
     def retain_timing(self, inventory):
         limiter = self.limiter
-        gap = max(30 if inventory else 12.2, limiter.robots_delay)
-        if limiter.quota_until > time():
-            gap = max(gap, min(limiter.quota_interval, limiter.quota_until - time()))
-        limiter.retry_at = max(limiter.retry_at, time() + gap)
+        # Bound learned spacing independently of the cooldown deadline.
+        floor = (30 if inventory else 12.2) * 2 ** min(limiter.strikes, 6)
+        gap = max(floor, limiter.robots_delay)
+        now = time()
+        if limiter.quota_until > now:
+            gap = max(gap, min(limiter.quota_interval, limiter.quota_until - now))
+        limiter.retry_at = max(limiter.retry_at, now + gap)
 
 
 def read_inventory(client):
