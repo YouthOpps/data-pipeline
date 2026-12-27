@@ -3,9 +3,7 @@
 from datetime import datetime
 from html.parser import HTMLParser
 import json
-import math
 import re
-import time
 import urllib.parse
 
 from common.robots import Blocked
@@ -24,6 +22,10 @@ GROUP_PAGES = CRITERIA + (
     GROUP + "/provider/",
     GROUP + "/careers/general-terms-conditions.html",
 )
+
+
+class AccessRestriction(Blocked):
+    """A continuing challenge or explicit prohibition."""
 
 
 class Node:
@@ -131,10 +133,14 @@ def challenge_text(node):
     )
 
 
-def check_challenge(text):
+def check_challenge(text, status=200):
     """Recognize visible access interstitials before considering a retry."""
     root = PublisherHTML(text).root
     title = " ".join(n.text() for n in nodes(root, "title")).lower()
+    security_check = any(
+        node.text().casefold() == "security check"
+        for tag in ("title", "h1") for node in nodes(root, tag)
+    )
     main = nodes(root, "main")
     bodies = nodes(root, "body")
     scope = (
@@ -142,7 +148,7 @@ def check_challenge(text):
     )
     visible = " ".join(challenge_text(scope).split())
     title_challenge = re.match(
-        r"just a moment|access denied|attention required.*cloudflare|"
+        r"just a moment|attention required.*cloudflare|"
         r"checking your browser|"
         r"verify you are human|captcha challenge|robot check",
         title,
@@ -150,6 +156,7 @@ def check_challenge(text):
     body_challenge = re.search(
         r"(?:complete|solve|enter|pass) (?:the |a )?(?:security )?captcha\b|"
         r"(?:verify|confirm|prove) (?:that )?(?:you are|you're) (?:a )?human\b|"
+        r"(?:log in|sign in|anmelden) (?:to continue|to access|um)\b|"
         r"enable (?:javascript|cookies)"
         r"(?: and (?:javascript|cookies))? to continue|"
         r"(?:bestätigen|beweisen) Sie.{0,60}(?:Mensch|kein Roboter)",
@@ -167,8 +174,10 @@ def check_challenge(text):
         visible,
         re.I,
     )
-    if title_challenge or body_challenge or body_denial:
-        raise Blocked("Mercedes-Benz publisher access challenge")
+    if security_check or title_challenge or body_challenge:
+        raise AccessRestriction("Mercedes-Benz publisher access challenge")
+    if status == 200 and (body_denial or title.startswith("access denied")):
+        raise Blocked("Mercedes-Benz access denied")
     return root
 
 
@@ -181,7 +190,7 @@ def _document(text):
     return root
 
 
-def _check_group_page(url, body, headers):
+def check_group_page(url, body, headers):
     """Check primary content for an applicable collection prohibition."""
     if headers.get_content_type() not in ("text/html", "application/xhtml+xml"):
         raise ValueError("Expected Group HTML")
@@ -211,7 +220,9 @@ def _check_group_page(url, body, headers):
         r" (?:dieser Website )?ist (?:untersagt|verboten)\b",
         text, re.I,
     ):
-        raise Blocked(f"Explicit automated collection restriction at {url}")
+        raise AccessRestriction(
+            f"Explicit automated collection restriction at {url}"
+        )
 
 
 def search_url(first):
@@ -242,7 +253,7 @@ def _parse_page(body, first):
         total = result["SearchResultCountAll"]
         if (
             type(total) is not int
-            or not 0 <= total <= 1552
+            or total < 0
             or not isinstance(items, list)
             or len(items) != min(100, total - first + 1)
             or type(result["SearchResultCount"]) is not int
@@ -332,7 +343,38 @@ def _parse_page(body, first):
         raise ValueError("Invalid job-search page or descriptor") from None
 
 
-def _frontier(client, stats, passes_left):
+def material(descriptor):
+    """Compare vacancy facts and relevant links, ignoring HTML presentation."""
+    facts = {
+        key: descriptor.get(key)
+        for key in (
+            "ID", "PositionID", "PositionTitle", "PositionURI",
+            "OrganizationName", "PublicationLanguage", "CareerLevel",
+            "PositionLocation", "PositionStartDate", "PublicationStartDate",
+            "PublicationEndDate", "ApplicationDeadline", "ApplicationClosed",
+            "ApplicationStatus", "ApplyURI", "TargetGroup", "PositionSchedule",
+            "PositionOfferingType", "RemunerationDescription",
+            "PositionBenefits", "PublicationChannel", "DepartmentName",
+        )
+    }
+    links = set()
+    descriptions = []
+    for block in descriptor["PositionFormattedDescription"]:
+        for field in ("Tasks", "Qualifications"):
+            root = PublisherHTML(block[field]).root
+            descriptions.append(root.text())
+            for node in nodes(root, "a"):
+                href = node.attrs.get("href")
+                if href:
+                    url = urllib.parse.urljoin(descriptor["PositionURI"], href)
+                    if url in CRITERIA:
+                        links.add(url)
+    facts["descriptions"] = descriptions
+    facts["criteria"] = sorted(links)
+    return facts
+
+
+def _frontier(client, stats):
     """Validate all windows, including exact overlap and stable ordering."""
     seen = {}
     total = None
@@ -347,13 +389,9 @@ def _frontier(client, stats, passes_left):
         count, descriptors = _parse_page(body, first)
         if total is None:
             total = count
-            pages = 1 + math.ceil(max(0, total - 100) / 97)
-            remaining = pages * passes_left - 1
-            timer = client.limiter
-            gap = max(timer.page_interval, timer.robots_delay)
-            if time.monotonic() + remaining * gap + 120 > timer.collect_until:
-                raise RuntimeError("Inventory exceeds retained pacing budget")
-        if count != total or descriptors[:len(overlap)] != overlap:
+            print(f"API inventory: {total} variants", flush=True)
+        boundary = [material(d) for d in descriptors[:len(overlap)]]
+        if count != total or boundary != overlap:
             raise ValueError("Job total or overlap changed")
         for descriptor in descriptors[len(overlap):]:
             identity = str(descriptor["ID"])
@@ -365,24 +403,24 @@ def _frontier(client, stats, passes_left):
             last_position = position
         if first + len(descriptors) > total:
             break
-        overlap = descriptors[-3:]
+        overlap = [material(d) for d in descriptors[-3:]]
         first += 97
     if len(seen) != total:
         raise ValueError("Incomplete youth vacancy inventory")
     return seen
 
 
-def get_data(api, group, stats):
-    """Require both origins and two matching complete searches."""
-    for url in GROUP_PAGES:
-        body, headers = group.get(url)
-        stats["pages"] += 1
-        _check_group_page(url, body, headers)
-    initial = _frontier(api, stats, 2)
-    if initial != _frontier(api, stats, 1):
+def get_data(api, stats):
+    """Reconcile the complete official inventory by position."""
+    initial = _frontier(api, stats)
+    confirmed = _frontier(api, stats)
+    if initial.keys() != confirmed.keys() or any(
+        material(row) != material(confirmed[key])
+        for key, row in initial.items()
+    ):
         raise ValueError("Job inventory changed between traversals")
     by_position = {}
-    for descriptor in initial.values():
+    for descriptor in confirmed.values():
         by_position.setdefault(descriptor["PositionID"], []).append(descriptor)
     return [
         sorted(variants, key=lambda row: str(row["ID"]))

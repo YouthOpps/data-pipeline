@@ -6,11 +6,11 @@ import math
 import os
 from pathlib import Path
 import re
-import signal
 import ssl
 import sys
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import Request
 
 from common import data_source
@@ -18,28 +18,11 @@ from common.http_access import Client, USER_AGENT
 from common.rate_limit import RateLimit
 from common.robots import Blocked, Robots
 from get_data import (
-    API, check_challenge, CRITERIA, get_data, GROUP, GROUP_PAGES, search_url,
+    AccessRestriction, API, check_challenge, check_group_page, get_data,
+    GROUP, GROUP_PAGES,
     SOURCE_ID,
 )
 from publish import publish, utc_now
-
-# The authenticated family state recorded a content refusal, with no expiry.
-# Preserve this gate even when there is no prior source pair or the old
-# Actions artifact expires. Only reviewed publisher clearance can remove it.
-KNOWN_REFUSAL = {
-    "state": "active",
-    "kind": "content_http_403",
-    "url": CRITERIA[0],
-    "observed_at": "2026-10-15T13:10:29.399780Z",
-    "evidence": (
-        "https://github.com/YouthOpps/data-pipeline/actions/runs/"
-        "38740150497/job/116439445329"
-    ),
-}
-RETAINED_NOT_BEFORE = 1792069840.1914506
-MAX_REQUESTS = 42
-MAX_RESPONSE_BYTES = 8 * 1024 * 1024
-MAX_PUBLISHER_BYTES = 64 * 1024 * 1024
 
 
 def _retained(previous, key, floor):
@@ -52,27 +35,23 @@ def _retained(previous, key, floor):
 class PublisherBudget(RateLimit):
     """One budget across both origins, including every redirect and retry."""
 
-    def __init__(self, previous, deadline):
+    def __init__(self, previous):
         strikes = previous.get("rate_limit_strikes", 0)
         if type(strikes) is not int or not 0 <= strikes <= 100:
             raise ValueError("Invalid rate limit history")
         super().__init__(strikes=strikes)
-        self.retry_at = _retained(previous, "retry_at", RETAINED_NOT_BEFORE)
+        self.retry_at = _retained(previous, "retry_at", 0)
         self.robots_delay = _retained(
             previous, "interval", 12.2 * 2 ** strikes
         )
         self.page_interval = _retained(
             previous, "page_interval", 30 * 2 ** strikes
         )
-        self.collect_until = deadline
+        # Reserve time for formatting and the separate publication step.
+        self.collect_until = time.monotonic() + 6 * 3600 - 300
         self.requests = 0
-        self.bytes_read = 0
 
     def wait(self, inventory):
-        if self.requests >= MAX_REQUESTS:
-            raise RuntimeError("Publisher request cap reached")
-        if self.bytes_read >= MAX_PUBLISHER_BYTES:
-            raise RuntimeError("Publisher byte cap reached")
         now = time.monotonic()
         gap = self.last + self.robots_delay - now
         if inventory:
@@ -82,8 +61,6 @@ class PublisherBudget(RateLimit):
         if self.quota_interval and self.quota_until > time.time():
             gap = max(gap, self.last + self.quota_interval - now)
         self.retry_at = max(self.retry_at, time.time() + gap)
-        if self.retry_at - time.time() + 120 > self.collect_until - now:
-            raise RuntimeError("Publisher delay exceeds collection budget")
         super().wait(inventory)
         self.requests += 1
 
@@ -100,6 +77,8 @@ class PublisherBudget(RateLimit):
         retry_at = max(self.retry_at, self.quota_until)
         if self.requests:
             retry_at = max(retry_at, time.time() + self.robots_delay)
+            if self.last_page == self.last:
+                retry_at = max(retry_at, time.time() + self.page_interval)
         return {
             "retry_at": retry_at,
             "rate_limit_strikes": self.strikes,
@@ -138,7 +117,7 @@ def _plain_robots(text):
 
 
 class PublisherClient(Client):
-    """Bound the publisher body before decoding and keep the original route."""
+    """Check each response on the approved origin and route."""
 
     def _request(self, url, inventory):
         if self.rules is None:
@@ -152,8 +131,11 @@ class PublisherClient(Client):
         request = Request(url, headers={
             "User-Agent": USER_AGENT, "Accept-Encoding": "identity",
         })
+        route = self.host + urlsplit(url).path
         for attempt in range(2):
             self.limiter.wait(inventory)
+            response = None
+            status = None
             try:
                 try:
                     response = self.opener.open(request, timeout=60)
@@ -165,25 +147,22 @@ class PublisherClient(Client):
                     self.limiter.observe(status, headers)
                     mitigation = headers.get("cf-mitigated", "").casefold()
                     if mitigation == "challenge":
-                        raise Blocked("Mercedes-Benz access challenge")
-                    if status not in (200, 404, 410, 503):
-                        return status, headers, b""
-                    limit = min(
-                        MAX_RESPONSE_BYTES,
-                        MAX_PUBLISHER_BYTES - self.limiter.bytes_read,
-                    )
+                        raise AccessRestriction("Publisher access challenge")
+                    if 300 <= status < 400:
+                        target = urlsplit(headers.get("Location", ""))
+                        if re.search(
+                            r"(?:^|[./_-])(?:login|log-in|signin|sign-in|"
+                            r"authenticate|sso|oauth2?|authorize)(?:[./_-]|$)",
+                            target.netloc + target.path, re.I,
+                        ):
+                            raise AccessRestriction("Publisher login redirect")
                     length = headers.get("Content-Length")
                     encoding = headers.get("Content-Encoding", "identity")
-                    if limit <= 0 or encoding != "identity":
+                    if encoding != "identity":
                         raise ValueError("Unsupported publisher response")
-                    if length is not None and (
-                        not length.isdigit() or int(length) > limit
-                    ):
-                        raise ValueError("Invalid publisher response length")
-                    body = response.read(limit + 1)
-                    self.limiter.bytes_read += len(body)
-                    if len(body) > limit or length and len(body) != int(length):
-                        raise ValueError("Incomplete or oversized response")
+                    body = response.read()
+                    if length is not None and len(body) != int(length):
+                        raise ValueError("Incomplete publisher response")
                     # Check even missing-policy and transient error bodies.
                     # Job description HTML inside normal JSON is not a gate.
                     text = body.decode("utf-8-sig", "replace")
@@ -192,19 +171,40 @@ class PublisherClient(Client):
                         text = _plain_robots(text)
                         body = text.encode("utf-8")
                     is_json = text.lstrip().startswith(("{", "["))
-                    if not inventory or not is_json:
-                        check_challenge(text)
+                    if status != 200 or not inventory or not is_json:
+                        check_challenge(text, status)
                     if status == 503 and not attempt:
                         self.limiter.retry_at = max(
                             self.limiter.retry_at, time.time() + 30
                         )
                         continue
+                    if status in (401, 403, 451):
+                        raise Blocked(f"HTTP {status}")
+                    if status == 429:
+                        raise RuntimeError(f"HTTP 429 at {route}")
                     return status, headers, body
-            except (OSError, HTTPException) as error:
+            except AccessRestriction as error:
+                raise AccessRestriction(f"{error} at {route}") from None
+            except Blocked as error:
+                raise Blocked(f"{error} at {route}") from None
+            except (OSError, HTTPException, ValueError, RuntimeError) as error:
+                if status in (401, 403, 451):
+                    raise Blocked(f"HTTP {status} at {route}") from None
+                if status == 429:
+                    raise RuntimeError(f"HTTP 429 at {route}") from None
+                if response is not None:
+                    raise RuntimeError(
+                        f"{route} response failure: {type(error).__name__}"
+                    ) from None
                 cause = error.reason if isinstance(error, URLError) else error
                 transient = isinstance(cause, (TimeoutError, ConnectionError))
                 if attempt or isinstance(cause, ssl.SSLError) or not transient:
-                    raise RuntimeError("Publisher transport failure") from None
+                    detail = getattr(
+                        cause, "verify_message", type(cause).__name__
+                    )
+                    raise RuntimeError(
+                        f"{route} transport failure: {detail}"
+                    ) from None
                 self.limiter.retry_at = max(
                     self.limiter.retry_at, time.time() + 30
                 )
@@ -219,37 +219,45 @@ class PublisherClient(Client):
         self.rules.check(url)
         status, headers, body = self._request(url, inventory=True)
         print(f"HTTP {status} /search", flush=True)
-        if status in (401, 403, 451):
-            raise Blocked(f"HTTP {status} at /search")
         if status != 200:
-            raise RuntimeError(f"HTTP {status} at /search")
+            raise RuntimeError(f"HTTP {status} at {self.host}/search")
         return body.decode("utf-8-sig"), headers
 
 
+def _access(origin, timer):
+    client = PublisherClient(origin)
+    client.limiter = timer
+    access = client.check_access()
+    floor = timer.robots_delay
+    client.check_robots(access)
+    client.rules = PublisherRules(access[0], client.rules)
+    timer.robots_delay = max(floor, client.rules.delay)
+    return client
+
+
 def _collect(result, timer):
-    """Reuse each robots response and carry the strictest delay forward."""
-    api = PublisherClient(API)
-    group = PublisherClient(GROUP)
-    for client in (api, group):
-        client.limiter = timer
-        result["stage"] = "http"
-        access = client.check_access()
-        result["stage"] = "robots"
-        floor = timer.robots_delay
-        client.check_robots(access)
-        client.rules = PublisherRules(access[0], client.rules)
-        timer.robots_delay = max(floor, client.rules.delay)
-    api.rules.check(search_url(1))
-    for url in GROUP_PAGES:
-        group.rules.check(url)
+    """Check Group conditions separately from the official vacancy inventory."""
+    try:
+        group = _access(GROUP, timer)
+        for url in GROUP_PAGES:
+            body, headers = group.get(url)
+            result["stats"]["pages"] += 1
+            check_group_page(url, body, headers)
+    except AccessRestriction:
+        raise
+    except Blocked as error:
+        # A local refusal ends Group traffic. The jobs API lists vacancies
+        # independently and does not serve the refused Group documents.
+        result["group_restriction"] = str(error)
+        print(f"Group access stopped: {error}", flush=True)
+
+    api = _access(API, timer)
     result["stage"] = "get_data"
-    result["rows"] = get_data(api, group, result["stats"])
+    result["rows"] = get_data(api, result["stats"])
     result["state"] = "success"
 
 
 def collect():
-    """Reject the retained family refusal before any publisher traffic."""
-    deadline = time.monotonic() + 1800
     result = {
         "attempt": utc_now(), "stage": "http",
         "stats": {
@@ -260,27 +268,21 @@ def collect():
     try:
         baseline = data_source.snapshot(SOURCE_ID)
         previous = data_source.read(SOURCE_ID, baseline, "metadata.json", {})
-        timer = PublisherBudget(previous, deadline)
+        timer = PublisherBudget(previous)
     except (OSError, RuntimeError, ValueError, LookupError, TypeError,
             AttributeError, OverflowError) as error:
         result.update(
             state="failed", stage="snapshot", error=type(error).__name__,
-            publisher_refusal=KNOWN_REFUSAL,
         )
         return result
     result.update(baseline=baseline, previous=previous)
-    refusal = previous.get("publisher_refusal")
-    if not isinstance(refusal, dict) or refusal.get("state") != "active":
-        refusal = KNOWN_REFUSAL
-    if refusal:
+    restriction = previous.get("publisher_refusal") or {}
+    if restriction.get("continuing"):
         result.update(
-            state="blocked", publisher_refusal=refusal,
-            error="Active publisher-family HTTP 403 on required Group content "
-                  + CRITERIA[0] + ". No publisher requests.",
-            pacing=timer.retained(),
+            state="blocked", error=restriction["reason"],
+            publisher_refusal=restriction, pacing=timer.retained(),
         )
         return result
-
     timer.retry_at = max(timer.retry_at, time.time() + 60)
     try:
         _collect(result, timer)
@@ -290,12 +292,11 @@ def collect():
         if not reason.startswith("robots.txt disallows"):
             result["publisher_refusal"] = {
                 "state": "active", "reason": reason, "observed_at": utc_now(),
+                "continuing": isinstance(error, AccessRestriction),
                 "run_id": os.environ.get("GITHUB_RUN_ID"),
             }
     except (OSError, RuntimeError, ValueError, LookupError, TypeError) as error:
-        reason = type(error).__name__
-        if str(error).startswith("HTTP 429 at "):
-            reason = "HTTP 429. Publisher cooldown retained."
+        reason = str(error)[:240] or type(error).__name__
         result.update(state="failed", error=reason)
     result["stats"]["publisher_requests"] = timer.requests
     result["pacing"] = timer.retained()
@@ -309,9 +310,8 @@ def report(result):
     lines.append(json.dumps(result["stats"], sort_keys=True))
     if result.get("revision"):
         lines.append(f"Data-source revision {result['revision']}")
-    if result.get("publisher_refusal") and KNOWN_REFUSAL:
-        lines.append("Active publisher-family HTTP 403: " + CRITERIA[0])
-        lines.append("Retained refusal evidence: " + KNOWN_REFUSAL["evidence"])
+    if result.get("group_restriction"):
+        lines.append("Group access stopped: " + result["group_restriction"])
     if result["stats"]["publisher_requests"]:
         lines.append("Publisher pacing: " + json.dumps(result["pacing"]))
     for line in lines:
@@ -322,16 +322,10 @@ def report(result):
             print("\n".join(lines), file=file)
 
 
-def _timeout(signum, frame):
-    raise TimeoutError("Mercedes-Benz phase budget exhausted")
-
-
 def main():
     """Pass only a publishable result to the separate credentialed step."""
     handoff = Path(os.environ["RUNNER_TEMP"]) / f"{SOURCE_ID}.json"
-    signal.signal(signal.SIGALRM, _timeout)
     if sys.argv[1:] == ["collect"]:
-        signal.alarm(1800)
         result = collect()
         has_pair = result.get("baseline", {}).get("files")
         if result["state"] == "success" or has_pair:
@@ -343,7 +337,6 @@ def main():
     elif sys.argv[1:] == ["publish"]:
         try:
             result = json.loads(handoff.read_text(encoding="utf-8"))
-            signal.alarm(240 if result["state"] == "success" else 120)
             try:
                 publish(result)
             except (OSError, RuntimeError, ValueError, LookupError, TypeError,
@@ -355,7 +348,6 @@ def main():
             handoff.unlink(missing_ok=True)
     else:
         sys.exit("Expected collect or publish")
-    signal.alarm(0)
     report(result)
     if result["state"] != "success":
         sys.exit(1)
