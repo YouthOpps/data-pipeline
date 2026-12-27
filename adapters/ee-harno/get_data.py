@@ -4,6 +4,7 @@ from collections import deque
 from datetime import datetime, timezone
 import hashlib
 from html.parser import HTMLParser
+import posixpath
 import re
 import urllib.parse
 from zoneinfo import ZoneInfo
@@ -123,7 +124,7 @@ MONTHS = {
             "september sept september septemberi septembri",
             "october oktober oktoober oktoobri oktoobrist",
             "november novemberi novembri novembrini",
-            "december decemberi detsember detsembri",
+            "december decemberi detsember detsembri detsembriks",
         ),
         1,
     )
@@ -309,6 +310,7 @@ def fact_evidence(sections):
             )
             for clause in re.split(r"(?<=[.!?])\s+(?=[A-ZÕÄÖÜŠŽ])|;\s*", text):
                 if not re.search(
+                    r"\d{1,2}\.\s*\w+\s+kuni\s+\d|"
                     r"eligib|applican|appl(?:y|ied|ication)|deadline|"
                     r"funding|EUR|DKK|euros?|must|required|exclud|citizen|"
                     r"residen|"
@@ -858,10 +860,30 @@ HOST_NAMES = {
 }
 
 
+REFUSED_PATH = (
+    "/stipendiumid-ja-toetused/stipendiumid-oppimiseks-eestis/"
+    "ustus-aguri-stipendium"
+)
+
+
+def normalized_path(url):
+    path = urllib.parse.urlsplit(url).path
+    while "%" in path:
+        decoded = urllib.parse.unquote(path)
+        if decoded == path:
+            raise ValueError("Invalid Harno URL encoding")
+        path = decoded
+    return posixpath.normpath("/" + path.lstrip("/")).lower()
+
+
 def excluded_path(url):
-    """Keep municipal, youth-service and unrelated news routes out of scope."""
-    path = urllib.parse.unquote(urllib.parse.urlsplit(url).path).lower()
+    """Keep the refused detail and unrelated navigation out of scope."""
+    path = normalized_path(url)
+    if path in (REFUSED_PATH, "/en/node/145", "/node/12"):
+        return True
     return bool(re.search(
+        r"(?:^|/)(?:search|otsing|kupsised|cookies)(?:/|$)|"
+        r"/processing-personal-data(?:/|$)|"
         r"/muud-toetusmeetmed(?:/|$)|/noortevaldkonna-toetused(?:/|$)|"
         r"/huvihariduse-|/noorte-tervistav|"
         r"/formaal-ja-mitteformaaloppe-loimingu-rakendamise-toetus(?:/|$)|"
@@ -904,14 +926,27 @@ def article(root):
     return one(nodes(root, "main"), "Harno main content")
 
 
-def discovery_links(root, url):
+def discovery_links(root, url, advertised):
     """Follow current funding navigation, detail links and HTML pagination."""
     for link in nodes(root, "a"):
-        target = own_url(link.attrs.get("href", ""), url)
+        href = link.attrs.get("href", "")
+        label = link.text()
+        absolute = urllib.parse.urljoin(url, href)
+        if urllib.parse.urlsplit(absolute).hostname not in (
+            "www.harno.ee", "harno.ee"
+        ):
+            continue
+        path = normalized_path(absolute)
+        if page_identity(url) == "agur" and label == "EST":
+            continue
+        if path == REFUSED_PATH or re.search(r"ustus\s+agur", label, re.I):
+            advertised.add("agur")
+            if not path.startswith("/en/") or "/node/" in path:
+                continue
+        target = own_url(href, url)
         if not target:
             continue
         path = urllib.parse.urlsplit(target).path
-        label = link.text()
         if path in ("/en", "/en/Youth-field-digital-leap"):
             continue
         if path.endswith("/summer-and-winter-schools"):
@@ -925,12 +960,6 @@ def discovery_links(root, url):
         elif label in ("EST", "ENG"):
             yield target
         elif urllib.parse.urlsplit(target).query:
-            yield target
-        elif re.search(
-            r"Processing of personal data|Cookies|Isikuandmete|Küpsised",
-            label,
-            re.I,
-        ):
             yield target
 
 
@@ -976,12 +1005,25 @@ def read_pages(client, stats):
     visited = set()
     continuations = {}
     cursors = set()
+    failures = []
+    advertised = set()
     while pending:
         url = pending.popleft()
         if url in visited:
             continue
         inventory = is_inventory_url(url) or url in cursors
-        document, _ = client.get(url, inventory=inventory)
+        try:
+            document, _ = client.get(url, inventory=inventory)
+        except Blocked:
+            raise
+        except RuntimeError as error:
+            if str(error).startswith(
+                ("HTTP 429", "Publisher requests deferred")
+            ):
+                raise
+            failures.append(str(error))
+            visited.add(url)
+            continue
         stats["pages"] += 1
         root = PublisherHTML(document).root
         check_access(root)
@@ -1003,7 +1045,7 @@ def read_pages(client, stats):
             raise ValueError("Conflicting Harno canonical pages")
         pages[canonical] = root
 
-        links = list(discovery_links(root, url))
+        links = list(discovery_links(root, url, advertised))
         following = next_page(root, url)
         if following:
             if following in visited or following in cursors:
@@ -1020,13 +1062,20 @@ def read_pages(client, stats):
         for target in links:
             if target not in visited and target not in pending:
                 pending.append(target)
-        if len(visited) + len(pending) > 180:
-            raise ValueError("Harno funding discovery exceeds reviewed scope")
+    if failures:
+        raise RuntimeError(f"Incomplete Harno inventory: {failures[0]}")
+    if "agur" in advertised and not any(
+        normalized_path(url).startswith("/en/")
+        and any(re.search(r"ustus\s+agur", n.text(), re.I)
+                for n in nodes(article(root), "h1"))
+        for url, root in pages.items()
+    ):
+        raise ValueError("Missing English Ustus Agur award detail")
     return pages
 
 
 def page_identity(url):
-    path = urllib.parse.urlsplit(url).path
+    path = normalized_path(url)
     if re.search(r"estophil", path):
         return "estophilus"
     if re.search(
@@ -1232,11 +1281,13 @@ def foreign_sections(root):
         anchor = node.attrs.get("id", "")
         if not anchor.startswith("accordion--"):
             continue
+        if not node.attrs.get("aria-labelledby"):
+            continue
         labels = [
             n.text()
             for n in root.walk()
             if n.attrs.get("id")
-            == anchor.replace("accordion--", "accordion-title--")
+            == node.attrs["aria-labelledby"]
         ]
         country = one(labels, "foreign scholarship panel heading")
         blocks = content_blocks(node)
@@ -1426,7 +1477,8 @@ def application_windows(blocks):
         return own_windows or application_windows(
             [("p", text) for tag, text in blocks if tag == "shared"]
         )
-    round_year = None
+    round_years = []
+    round_ranges = []
     statements = []
     for tag, text in blocks:
         context = False
@@ -1440,11 +1492,31 @@ def application_windows(blocks):
             ):
                 clause = "Taotlustähtaeg: " + clause
             statements.append((tag, clause))
-    for tag, text in statements:
+    for tag, text in statements + [("", "")]:
+        if round_years and re.search(r"\d{1,2}\.\s*\w+\s+kuni\s+\d", text):
+            round_ranges.append(text)
+            continue
+        if round_ranges:
+            clock = re.search(
+                r"taotlusi.*?kuni.*?lõppkuupäevani kell\s+(\d{1,2})[.:](\d{2})",
+                text, re.I,
+            )
+            for period in round_ranges:
+                years = re.findall(r"20\d{2}", period) or round_years
+                for year in dict.fromkeys(years):
+                    dates = dated_values(period, year)
+                    if len(dates) != 2:
+                        raise ValueError("Incomplete Harno application period")
+                    opening, deadline = dates[0][2], dates[1][2]
+                    if clock:
+                        deadline = local_closing_time(deadline, clock)
+                    result.append((opening, deadline))
+            round_ranges = []
+        round_years = []
         if re.search(
             r"20\d{2}\. aasta taotlusvoorud", text, re.I
         ) and not DATE_PATTERN.search(text):
-            round_year = re.search(r"20\d{2}", text)[0]
+            round_years = re.findall(r"20\d{2}", text)
             continue
         is_application = bool(
             re.search(
@@ -1455,7 +1527,7 @@ def application_windows(blocks):
                 r"taotlusvoor.{0,50}(?:avatud|toimub|avaneb|täht)|taotlustäht|"
                 r"taotlus(?:te|e|\b).*?(?:täht|esita)|taotlemis.{0,20}tähta|"
                 r"kandideerimis.{0,20}tähtaeg|taotlusi.{0,60}hiljemalt|"
-                r"taotluse.{0,60}hiljemalt|taotluse.{0,80}hiljemalt|"
+                r"taotluse.{0,80}hiljemalt|taotlus tuleb saata.*?hiljemalt|"
                 r"dokumentide.{0,100}hiljemalt",
                 text,
                 re.I,
@@ -1464,16 +1536,8 @@ def application_windows(blocks):
         call_year = re.search(
             r"\b(20\d{2})\.\s*aasta\s+.{0,80}?taotlusvoor", text, re.I
         )
-        inherited_year = call_year[1] if call_year else None
-        if (
-            round_year
-            and tag in ("li", "tr", "p")
-            and re.search(r"\d{1,2}\.\s*\w+\s+kuni\s+\d", text)
-        ):
-            is_application = True
-            inherited_year = round_year
-        elif round_year and dated_values(text) and not is_application:
-            round_year = None
+        years = set(re.findall(r"20\d{2}", text))
+        inherited_year = call_year[1] if call_year and len(years) == 1 else None
         if not is_application or re.search(
             r"after.{0,30}deadline|45 days|45 päeva|aruand|report|decision|"
             r"projektid peavad lõppema|määratakse stipendiume perioodiks",
@@ -1532,29 +1596,35 @@ def application_windows(blocks):
                     re.I,
                 )
             if clock:
-                moment = datetime.fromisoformat(deadline).replace(
-                    hour=int(clock[1]),
-                    minute=int(clock[2]),
-                    tzinfo=TALLINN,
-                )
-                deadline = (
-                    moment.astimezone(timezone.utc)
-                    .isoformat(timespec="seconds")
-                    .replace("+00:00", "Z")
-                )
+                deadline = local_closing_time(deadline, clock)
         value = (opening, deadline)
         if value not in result:
             result.append(value)
     # Combine repeated descriptions of the same closing day.
     combined = {}
     for opening, deadline in result:
-        day = deadline[:10]
+        day = closing_day(deadline)
         before = combined.get(day, (None, deadline))
         combined[day] = (
             opening or before[0],
             deadline if "T" in deadline else before[1],
         )
     return sorted(combined.values(), key=lambda item: item[1])
+
+
+def closing_day(deadline):
+    if "T" not in deadline:
+        return deadline
+    local = datetime.fromisoformat(deadline).astimezone(TALLINN)
+    return local.date().isoformat()
+
+
+def local_closing_time(day, clock):
+    moment = datetime.fromisoformat(day).replace(
+        hour=int(clock[1]), minute=int(clock[2]), tzinfo=TALLINN,
+    )
+    utc = moment.astimezone(timezone.utc).isoformat(timespec="seconds")
+    return utc.replace("+00:00", "Z")
 
 
 def eligible_countries(blocks):
@@ -1607,6 +1677,8 @@ def parse_inventory(pages):
     for url, root in pages.items():
         identity = page_identity(url)
         title = next((n.text() for n in nodes(article(root), "h1")), "")
+        if re.search(r"ustus\s+agur", title, re.I):
+            identity = "agur"
         if (
             FUNDING_WORDS.search(title)
             or identity in LEGACY_IDS
@@ -1645,9 +1717,24 @@ def parse_inventory(pages):
             if identity == "expatriate":
                 closed = closed or bool(re.search(
                     r"no application rounds|alates 20\d{2}.{0,80}"
-                    r"(?:ei toimu|lõpet)", text, re.I,
+                    r"(?:ei toimu|lõpet)|acceptance of applications "
+                    r"for scholarship.{0,80}has ended", text, re.I,
                 ))
             windows = application_windows(blocks)
+            if identity == "kristjan" and anchor == "valisopingute_stipendium":
+                clock = re.search(
+                    r"tähtpäev on .*?kell (\d{1,2})[.:](\d{2})", text
+                )
+                if clock and len(windows) == 1:
+                    start, end = windows[0]
+                    windows = [(start, local_closing_time(end, clock))]
+            if identity == "agur":
+                if not (
+                    re.search(r"doctoral|PhD", text, re.I)
+                    and re.search(r"applicant|eligible|eligibility", text, re.I)
+                    and (windows or closed)
+                ):
+                    raise ValueError("Incomplete English Ustus Agur detail")
             source_anchor = anchor.split(":", 1)[0]
             record_url = url + (
                 "#" + source_anchor
@@ -1716,11 +1803,12 @@ def parse_inventory(pages):
                             ("2026-03-02", "2026-05-31", "2026-10-31"), aliases
                         )
                     )
+                    day = closing_day(deadline) if deadline else None
                     record["id"] = (
-                        previous_calls.get(deadline)
+                        previous_calls.get(day)
                         or hashlib.sha256(
                             (
-                                SOURCE_ID + "|" + anchor + "|" + str(deadline)
+                                SOURCE_ID + "|" + anchor + "|" + str(day)
                             ).encode()
                         ).hexdigest()[:24]
                     )
