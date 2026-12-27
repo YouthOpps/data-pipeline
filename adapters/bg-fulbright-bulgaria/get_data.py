@@ -761,17 +761,49 @@ def expired(deadline, now):
     return now.astimezone(UNKNOWN_ZONE).date() > calendar_day(deadline)
 
 
+_CLOSED = re.compile(
+    r"\b(?:competition|call|applications?|registration|application period)"
+    r"(?:\s+for\s+[^.!?]{1,70})?\s+(?:is|are|has|have)\s+"
+    r"(?:(?:now|currently|been|already)\s+)*(?:closed|ended|expired)\b"
+    r"|(?:no longer|not(?: currently| now| be)?) accepting applications"
+    r"|applications? closed\b"
+    r"|(?:конкурсът|приемът)\s+е\s+(?:затворен|приключил)"
+    r"|кандидатстването\s+приключи",
+    re.I,
+)
+
+_OPEN = re.compile(
+    r"\b(?:applications?|competition|call|registration)\s+(?:are|is)\s+"
+    r"(?:(?:now|currently)\s+)?(?:open|reopened)\b(?!\s+to\b)|"
+    r"\b(?:applications?|competition|call)\s+(?:has|have)\s+reopened\b"
+    r"|\baccepting applications\b|отворен конкурс|приемът е отворен отново",
+    re.I,
+)
+
+
 def explicit_closure(text):
-    return re.search(
-        r"(?:competition|call|applications?|registration|application period)"
-        r"(?:\s+for\s+[^.!?]{1,70})?\s+(?:is|are|has|have)\s+"
-        r"(?:(?:now|currently|been|already)\s+)*(?:closed|ended|expired)\b"
-        r"|(?:no longer|not (?:currently )?) accepting applications"
-        r"|applications? closed\b"
-        r"|(?:конкурсът|приемът)\s+е\s+(?:затворен|приключил)"
-        r"|кандидатстването\s+приключи",
-        text, re.I,
-    )
+    return _CLOSED.search(text)
+
+
+def latest_notice(text):
+    """Resolve announcements in source order within one applicant scope."""
+    state = None
+    for notice in re.finditer(f"{_CLOSED.pattern}|{_OPEN.pattern}", text, re.I):
+        if _CLOSED.fullmatch(notice[0]):
+            state = "closed"
+            continue
+        before = text[:notice.start()]
+        after = text[notice.end():]
+        if re.search(r"\b(?:not|never|no longer|will (?:start|begin)|"
+                     r"soon|before|when|if|once|whether|proposes? to|"
+                     r"plans? to|expects? to)\s+(?:\w+\s+){0,3}$",
+                     before, re.I):
+            continue
+        if re.match(rf"\s+(?:soon|next (?:year|month|week)|starting)\b"
+                    rf"|\s+(?:from|on)\s+(?:{_DATE})", after, re.I):
+            continue
+        state = "open"
+    return state
 
 
 def closed_programme(root, text, deadline, now):
@@ -783,17 +815,8 @@ def closed_programme(root, text, deadline, now):
 
 
 def currently_closed(banner, text):
-    """Distinguish a current reopening from an invitation to future rounds."""
-    closure = explicit_closure(banner)
-    if not closure:
-        return False
-    reopening = re.search(
-        r"(?:applications?|competition|call)\s+(?:is|are)\s+"
-        r"(?:now\s+)?(?:reopened|open again)\b|"
-        r"(?:applications?|competition|call)\s+(?:has|have)\s+reopened\b"
-        r"|приемът е отворен отново", text, re.I,
-    )
-    return not reopening or bool(explicit_closure(text[reopening.end():]))
+    """A closure in the leading notice can be superseded within its scope."""
+    return bool(explicit_closure(banner)) and latest_notice(text) == "closed"
 
 
 def programme_year(text):
@@ -1753,19 +1776,12 @@ def row(profile, url, summary, deadline, countries, text):
         year = re.search(r"\b(20\d{2})\s+Opportunity Funds\b", text, re.I)
         if year:
             title += " " + year[1]
-    opened = re.search(
-        r"(?:applications?|competition|registration)\s+(?:are|is)\s+"
-        r"(?:now\s+)?(?:open|reopened)\b|accepting applications|"
-        r"отворен конкурс",
-        text, re.I,
-    )
     return {
         "track": profile["track"], "url": url, "title": title,
         "summary": summary, "deadline": deadline, "eligible": countries,
         "categories": profile["categories"], "hosts": profile["hosts"],
         "kind": profile["kind"], "language": profile["language"],
-        "status": "open" if opened and not currently_closed(text, text)
-        else "unknown",
+        "status": "open" if latest_notice(text) == "open" else "unknown",
     }
 
 
