@@ -14,13 +14,17 @@ from common import data_source
 from common.http_access import Client
 from common.rate_limit import RateLimit
 from common.robots import Blocked, Robots
-from get_data import POSTS, SOURCE, WEBSITE, get_data
+from get_data import PAGE_SIZE, POSTS, SOURCE, WEBSITE, get_data
 from publish import publish, utc_now
 
-# A host throttle is newer than the last published metadata.
-MIN_GAP = 120
-MIN_STRIKES = 2
-NOT_BEFORE = 1798390752.3147247
+# Production observed a stronger floor than the last successful snapshot.
+MIN_GAP = 240
+MIN_STRIKES = 3
+NOT_BEFORE = 1798401352.851647
+
+
+class Deferred(RuntimeError):
+    """The next request needs a fresh hosted job."""
 
 
 class PublisherLimit(RateLimit):
@@ -41,9 +45,9 @@ class PublisherLimit(RateLimit):
             self.last + max(self.robots_delay, self.quota_interval or 0)
             - time.monotonic(),
         )
-        if delay > 0 and delay > remaining - 300:
+        if delay > remaining - 300:
             self.retry_at = max(self.retry_at, time.time() + delay)
-            raise RuntimeError("Publisher cooldown extends beyond the job")
+            raise Deferred("Publisher wait exceeds this job's remaining time")
         super().wait(inventory)
 
     def observe(self, status, headers):
@@ -53,9 +57,9 @@ class PublisherLimit(RateLimit):
         if re.fullmatch(r"[0-9]{1,11}\.[0-9]+", delay):
             self.retry_at = max(self.retry_at, time.time() + float(delay))
         if status == 429:
-            self.robots_delay = 2 * max(
+            self.robots_delay = max(
                 self.robots_delay, self.quota_interval or 0
-            )
+            ) + 120
             self.retry_at = max(
                 self.retry_at, time.time() + 1800 * 2 ** (self.strikes - 1)
             )
@@ -177,7 +181,7 @@ class PublisherRules:
             group.check(url)
 
 
-def collect():
+def initial_state():
     attempt = utc_now()
     baseline = data_source.snapshot(SOURCE)
     previous = data_source.read(SOURCE, baseline, "metadata.json", {})
@@ -199,7 +203,74 @@ def collect():
         "retry_at": retry_at,
         "rate_limit_strikes": strikes,
         "physical_gap_seconds": gap,
+        "taxonomy": None,
+        "rows": [],
+        "excluded": {},
+        "ids": [],
+        "gaps": [],
+        "split": False,
+        "next_page": 1,
+        "total": 0,
+        "last_id": 0,
     }
+    return result
+
+
+def verify_inventory(scan, complete=False):
+    """Reject missing, duplicated or out-of-order checkpoint records."""
+    ids = scan["ids"]
+    rows = scan["rows"]
+    excluded = scan["excluded"]
+    total = scan["total"]
+    page = scan["next_page"]
+    covered = [r["native"] for r in rows] + [int(i) for i in excluded]
+    known = [native for native in ids if native is not None]
+    gaps = scan["gaps"]
+    covered_pages = max(1, (len(ids) + PAGE_SIZE - 1) // PAGE_SIZE)
+    if (
+        page < 1
+        or total < 0
+        or known != sorted(set(known))
+        or any(type(i) is not int or i <= 0 for i in known)
+        or scan["last_id"] != (known[-1] if known else 0)
+        or gaps != sorted(set(gaps))
+        or any(type(gap) is not int or not 1 < gap < page for gap in gaps)
+        or any(
+            (native is None) != (index // PAGE_SIZE + 1 in gaps)
+            for index, native in enumerate(ids)
+        )
+        or len(ids) != min(total, (page - 1) * PAGE_SIZE)
+        or (page > 1 and scan["taxonomy"] is None)
+        or (page == 1 and total != 0)
+        or (page > 1 and page != 1 + covered_pages)
+        or scan["physical_gap_seconds"] < MIN_GAP
+        or scan["rate_limit_strikes"] < MIN_STRIKES
+        or scan["retry_at"] < NOT_BEFORE
+        or sorted(covered) != known
+        or any(
+            set(r) != {
+                "native", "title", "url", "date_gmt", "tags", "categories",
+                "deadlines", "open_evidence",
+            }
+            for r in rows
+        )
+        or (complete and (gaps or len(ids) != total or page == 1))
+        or (not complete and page > 1 and len(ids) >= total and not gaps)
+    ):
+        raise ValueError("Incomplete WordPress checkpoint")
+
+
+def collect(result=None):
+    if result is None:
+        result = initial_state()
+    else:
+        verify_inventory(result)
+        if result["state"] != "continue":
+            raise ValueError("Expected a resumable checkpoint")
+    previous = result["previous"]
+    strikes = result["rate_limit_strikes"]
+    retry_at = result["retry_at"]
+    gap = result["physical_gap_seconds"]
     refusal = previous.get("publisher_refusal") or {}
     if (
         refusal.get("state") == "active"
@@ -229,8 +300,11 @@ def collect():
         timer.robots_delay = max(gap, client.rules.delay)
         # The client checks each full URL, including its query and redirects.
         stage = "get_data"
-        rows, excluded = get_data(client)
-        result.update(state="success", rows=rows, excluded=excluded)
+        complete = get_data(client, result)
+        verify_inventory(result, complete=complete)
+        result.update(
+            state="success" if complete else "continue", stage=stage, error=None
+        )
     except Blocked as error:
         reason = " ".join(str(error).split())[:250]
         result.update(
@@ -245,6 +319,18 @@ def collect():
                 "reason": reason,
             },
         )
+    except Deferred as error:
+        try:
+            verify_inventory(result)
+        except ValueError:
+            result.update(
+                state="failed", stage=stage, error="Incomplete page at handoff"
+            )
+        else:
+            # A delay longer than an entire fresh job cannot be resumed here.
+            fits = timer.retry_at - time.time() <= 6 * 3600 - 300
+            state = "continue" if fits else "failed"
+            result.update(state=state, stage=stage, error=str(error))
     except Exception as error:
         reason = (
             str(error) if isinstance(error, RuntimeError)
@@ -260,6 +346,9 @@ def collect():
         rate_limit_strikes=timer.strikes,
         physical_gap_seconds=timer.robots_delay,
     )
+    if result["state"] in ("failed", "blocked"):
+        for key in ("rows", "excluded", "ids", "taxonomy"):
+            result.pop(key, None)
     return result
 
 
@@ -272,37 +361,118 @@ def report(line):
             print(line, file=summary)
 
 
+def checkpoint_identity():
+    return [
+        os.environ[key]
+        for key in ("GITHUB_RUN_ID", "GITHUB_RUN_ATTEMPT", "GITHUB_SHA")
+    ]
+
+
+def verify_identity(outcome, part):
+    if outcome["identity"] != checkpoint_identity() or outcome["part"] != part:
+        raise ValueError("Unexpected WordPress checkpoint identity")
+    if outcome["state"] not in ("continue", "success", "failed", "blocked"):
+        raise ValueError("Unexpected WordPress checkpoint state")
+
+
+def read_checkpoint(path, part):
+    outcome = json.loads(path.read_text(encoding="utf-8"))
+    verify_identity(outcome, part)
+    return outcome
+
+
+def fallback_state(outcome):
+    """Carry timing and the publication baseline without inventory data."""
+    keys = (
+        "identity", "part", "state", "stage", "attempt", "baseline",
+        "retry_at", "rate_limit_strikes", "physical_gap_seconds",
+        "publisher_refusal",
+    )
+    fallback = {key: outcome[key] for key in keys if key in outcome}
+    previous = outcome["previous"]
+    fallback["previous"] = {
+        key: previous[key]
+        for key in ("record_count", "last_success_at", "last_checked_at")
+        if key in previous
+    }
+    return fallback
+
+
+def writer_outcome(path, part, fallback, restored):
+    """Only a successful transfer of a complete inventory can replace data."""
+    if fallback:
+        outcome = json.loads(fallback)
+        verify_identity(outcome, part)
+    elif part:
+        raise ValueError("Missing worker timing and publication baseline")
+    else:
+        outcome = initial_state()
+        refusal = outcome["previous"].get("publisher_refusal")
+        if refusal and refusal.get("restriction"):
+            outcome.update(state="blocked", publisher_refusal=refusal)
+
+    if restored:
+        try:
+            checkpoint = read_checkpoint(path, part)
+            if fallback_state(checkpoint) != outcome:
+                raise ValueError("Worker output and checkpoint disagree")
+            if checkpoint["state"] == "success":
+                verify_inventory(checkpoint, complete=True)
+            if checkpoint["state"] != "continue":
+                return checkpoint
+            outcome.update(
+                state="failed", error="Collection needs another job"
+            )
+            return outcome
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            report(f"Invalid terminal checkpoint: {type(error).__name__}")
+
+    if outcome.get("state") == "blocked":
+        refusal = outcome["publisher_refusal"]
+        outcome.update(stage=refusal["stage"], error=refusal["reason"])
+    else:
+        outcome.update(
+            state="failed", stage="handoff",
+            error="Worker failed or inventory transfer was incomplete",
+        )
+    return outcome
+
+
 def main():
     handoff = Path(os.environ["RUNNER_TEMP"]) / f"{SOURCE}.json"
+    part = int(os.environ["PART"])
     if sys.argv[1:] == ["collect"]:
-        try:
-            outcome = collect()
-        except Exception as error:
-            report(
-                f"Opportunities for Youth — failed during snapshot: "
-                f"{type(error).__name__}. "
-                "Publisher requests 0, pages scanned 0, posts read 0, "
-                "excluded 0, newly published 0, retained count unavailable."
-            )
-            sys.exit(1)
+        previous = read_checkpoint(handoff, part - 1) if part > 1 else None
+        outcome = collect(previous)
+        outcome.update(identity=checkpoint_identity(), part=part)
+        fallback = json.dumps(fallback_state(outcome), separators=(",", ":"))
+        with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+            print(f"fallback={fallback}", file=output)
+            print(f"part={part}", file=output)
+            print(f"state={outcome['state']}", file=output)
         handoff.write_text(
             json.dumps(outcome, ensure_ascii=False), encoding="utf-8"
+        )
+        pages = outcome["next_page"] - 1 - len(outcome["gaps"])
+        report(
+            f"Part {part}: {outcome['state']}, {pages} pages, "
+            f"next allowed {outcome['retry_at']}, "
+            f"gap {outcome['physical_gap_seconds']}, "
+            f"strikes {outcome['rate_limit_strikes']}."
         )
         return
     if sys.argv[1:] != ["publish"]:
         sys.exit("Expected collect or publish")
     try:
-        outcome = json.loads(handoff.read_text(encoding="utf-8"))
+        outcome = writer_outcome(
+            handoff, part, os.environ.get("FALLBACK"),
+            os.environ.get("RESTORE_RESULT") == "success",
+        )
         try:
             publish(outcome)
         except Exception as error:
-            if outcome["state"] == "blocked":
-                report(f"Publisher access blocked. {outcome['error']}")
-            report(
-                f"Opportunities for Youth — failed during publish: "
-                f"{type(error).__name__}."
-            )
-            sys.exit(1)
+            report(f"Publication failed: {type(error).__name__}")
+            raise
         line = f"Opportunities for Youth — {outcome['state']}"
         if outcome["state"] != "success":
             line += f" during {outcome['stage']}: {outcome['error']}"

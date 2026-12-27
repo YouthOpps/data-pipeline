@@ -15,11 +15,85 @@ concurrency:
   queue: max
   cancel-in-progress: false
 jobs:
-  collect:
+  part1:
     if: github.repository == 'YouthOpps/data-pipeline' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
       PYTHONPATH: ${{ github.workspace }}
+      PART: 1
+    outputs: &outputs
+      state: ${{ steps.collect.outputs.state }}
+      part: ${{ steps.collect.outputs.part }}
+      fallback: ${{ steps.collect.outputs.fallback }}
+    steps: &collect
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore preceding page boundary
+        if: env.PART != '1'
+        uses: actions/download-artifact@v4
+        with:
+          name: ofy-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.PREVIOUS }}
+          path: ${{ runner.temp }}
+      - name: Collect paced WordPress pages
+        id: collect
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B adapters/opportunities-for-youth/main.py collect
+      - name: Transfer the completed inventory or page boundary
+        uses: actions/upload-artifact@v4
+        with:
+          name: ofy-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.PART }}
+          path: ${{ runner.temp }}/opportunities-for-youth.json
+          if-no-files-found: error
+          retention-days: 1
+
+  part2:
+    needs: part1
+    if: needs.part1.outputs.state == 'continue'
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      PART: 2
+      PREVIOUS: 1
+    outputs: *outputs
+    steps: *collect
+
+  part3:
+    needs: part2
+    if: needs.part2.outputs.state == 'continue'
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      PART: 3
+      PREVIOUS: 2
+    outputs: *outputs
+    steps: *collect
+
+  part4:
+    needs: part3
+    if: needs.part3.outputs.state == 'continue'
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      PART: 4
+      PREVIOUS: 3
+    outputs: *outputs
+    steps: *collect
+
+  publish:
+    needs: [part1, part2, part3, part4]
+    if: >-
+      always() && !cancelled() &&
+      github.repository == 'YouthOpps/data-pipeline' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      PART: ${{ needs.part4.outputs.part || needs.part3.outputs.part || needs.part2.outputs.part || needs.part1.outputs.part || '0' }}
+      FALLBACK: ${{ needs.part4.outputs.fallback || needs.part3.outputs.fallback || needs.part2.outputs.fallback || needs.part1.outputs.fallback }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,10 +101,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Check publisher access before collection
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: python -B adapters/opportunities-for-youth/main.py collect
+      - name: Restore the terminal outcome
+        id: restore
+        if: env.PART != '0' && !contains(needs.*.result, 'failure')
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          name: ofy-${{ github.run_id }}-${{ github.run_attempt }}-${{ env.PART }}
+          path: ${{ runner.temp }}
       - name: Create data-source publication token
         id: data-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
@@ -43,4 +121,5 @@ jobs:
       - name: Publish the source outcome
         env:
           DATA_SOURCE_TOKEN: ${{ steps.data-token.outputs.token }}
+          RESTORE_RESULT: ${{ steps.restore.outcome }}
         run: python -B adapters/opportunities-for-youth/main.py publish

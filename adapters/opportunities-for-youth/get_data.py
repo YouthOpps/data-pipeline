@@ -362,60 +362,46 @@ def exclusion_reason(title, content):
     return None
 
 
-def _inventory(client, endpoint, **fields):
-    """Check page boundaries, reported totals and native IDs."""
+def _page(client, endpoint, page, previous_total, **fields):
+    """Check the advertised boundaries before processing a page."""
     query = urllib.parse.urlencode({"per_page": PAGE_SIZE, **fields})
+    url = f"{endpoint}?{query}&page={page}"
+    text, headers = client.get(url, inventory=True)
+    entries = json.loads(text)
+    total = int(headers["X-WP-Total"])
+    pages = int(headers["X-WP-TotalPages"])
+    if (
+        total < previous_total
+        or pages != (total + PAGE_SIZE - 1) // PAGE_SIZE
+        or not isinstance(entries, list)
+        or len(entries) != min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE)
+    ):
+        raise ValueError("Incomplete or changed WordPress inventory")
+    print(
+        f"{endpoint.rsplit('/', 1)[-1]} page {page}/{pages}: "
+        f"{len(entries)} of {total} entries",
+        flush=True,
+    )
+    return entries, total, pages
+
+
+def _taxonomy(client):
+    taxonomy = {}
     page = 1
-    previous_total = 0
-    seen = set()
-    missing = []
+    total = 0
     while True:
-        url = f"{endpoint}?{query}&page={page}"
-        try:
-            text, headers = client.get(url, inventory=True)
-        except Blocked:
-            raise
-        except RuntimeError as error:
-            if not re.search(r"failed with |^HTTP 5[0-9]{2} at ", str(error)):
-                raise
-            if not previous_total:
-                raise
-            missing.append(page)
-            print(f"Page {page} unavailable: {error}", flush=True)
-            if page * PAGE_SIZE >= previous_total:
-                break
-            page += 1
-            continue
-        entries = json.loads(text)
-        total = int(headers["X-WP-Total"])
-        pages = int(headers["X-WP-TotalPages"])
-        if (
-            total < 0
-            or pages != (total + PAGE_SIZE - 1) // PAGE_SIZE
-            or total < previous_total
-            or not isinstance(entries, list)
-            or len(entries) != min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE)
-        ):
-            raise ValueError("Incomplete or changed WordPress inventory")
-        previous_total = total
+        entries, total, pages = _page(client, CATEGORIES, page, total)
         for entry in entries:
             native = entry["id"]
-            if type(native) is not int or native <= 0 or native in seen:
-                raise ValueError("Invalid or duplicate WordPress ID")
-            seen.add(native)
-            yield entry
-        print(
-            f"{endpoint.rsplit('/', 1)[-1]} page {page}/{pages}: "
-            f"{len(seen)}/{total} entries",
-            flush=True,
-        )
+            name = html.unescape(entry["name"])
+            if type(native) is not int or native <= 0 or native in taxonomy:
+                raise ValueError("Invalid or duplicate WordPress category")
+            if not name.strip():
+                raise ValueError("Missing WordPress category name")
+            taxonomy[native] = name
         if page >= pages:
-            break
+            return taxonomy
         page += 1
-    if missing:
-        raise RuntimeError(f"Incomplete WordPress pages: {missing}")
-    if len(seen) != total:
-        raise ValueError("Incomplete WordPress archive")
 
 
 def _article(client, entry):
@@ -453,28 +439,15 @@ def _categories(tags, text):
     return categories or ["other"]
 
 
-def get_data(client):
-    """Read both complete inventories, retaining only supported calls."""
-    taxonomy = {}
-    for entry in _inventory(client, CATEGORIES):
-        name = html.unescape(entry["name"])
-        if not name.strip():
-            raise ValueError("Missing WordPress category name")
-        taxonomy[entry["id"]] = name
+def _post_facts(client, entries, taxonomy):
+    """Keep the current page private until every article is resolved."""
+    from publish import application_facts
 
     rows = []
     exclusions = {}
-    missing = []
     last_id = 0
-    posts = _inventory(
-        client,
-        POSTS,
-        orderby="id",
-        order="asc",
-        _fields="id,date_gmt,link,title,content,categories",
-    )
-    for entry in posts:
-        if entry["id"] <= last_id:
+    for entry in entries:
+        if type(entry["id"]) is not int or entry["id"] <= last_id:
             raise ValueError("WordPress posts are out of order")
         last_id = entry["id"]
         if entry["content"].get("protected"):
@@ -493,16 +466,7 @@ def get_data(client):
         ):
             raise ValueError("Invalid WordPress category references")
         tags = [taxonomy[value] for value in ids]
-        try:
-            content = _article(client, entry)
-        except Blocked:
-            raise
-        except RuntimeError as error:
-            if not re.search(r"failed with |^HTTP 5[0-9]{2} at ", str(error)):
-                raise
-            missing.append(last_id)
-            print(f"Post {last_id} unavailable: {error}", flush=True)
-            continue
+        content = _article(client, entry)
         reason = exclusion_reason(title, content)
         if reason:
             exclusions[last_id] = reason
@@ -515,14 +479,65 @@ def get_data(client):
                 "date_gmt": entry["date_gmt"],
                 "tags": tags,
                 "categories": _categories(tags, content.text),
-                "text": content.text,
+                **application_facts(title + " " + content.text),
             }
         )
-    if missing:
-        raise RuntimeError(f"Incomplete WordPress articles: {missing}")
+    return rows, exclusions
+
+
+def get_data(client, scan):
+    """Read contiguous pages, then retry gaps once before accepting coverage."""
+    if scan["taxonomy"] is None:
+        scan["taxonomy"] = _taxonomy(client)
+    taxonomy = {int(key): name for key, name in scan["taxonomy"].items()}
+    pages = (scan["total"] + PAGE_SIZE - 1) // PAGE_SIZE
+    while scan["next_page"] <= max(pages, 1) or scan["gaps"]:
+        recovering = scan["next_page"] > max(pages, 1)
+        page = scan["gaps"][0] if recovering else scan["next_page"]
+        try:
+            entries, total, pages = _page(
+                client, POSTS, page, scan["total"],
+                orderby="id", order="asc",
+                _fields="id,date_gmt,link,title,content,categories",
+            )
+            rows, excluded = _post_facts(client, entries, taxonomy)
+        except Blocked:
+            raise
+        except RuntimeError as error:
+            if recovering or page == 1 or not re.search(
+                r"failed with |^HTTP 5[0-9]{2} at ", str(error)
+            ):
+                raise
+            print(f"Page {page} pending recovery: {error}", flush=True)
+            scan["gaps"].append(page)
+            scan["ids"].extend(
+                [None] * min(PAGE_SIZE, scan["total"] - (page - 1) * PAGE_SIZE)
+            )
+            scan["next_page"] += 1
+            continue
+
+        offset = (page - 1) * PAGE_SIZE
+        ids = [entry["id"] for entry in entries]
+        if recovering:
+            scan["gaps"].pop(0)
+            scan["ids"][offset : offset + len(ids)] = ids
+        else:
+            scan["ids"].extend(ids)
+            scan["next_page"] += 1
+        scan["rows"].extend(rows)
+        scan["excluded"].update(excluded)
+        scan["total"] = total
+        scan["last_id"] = max(scan["last_id"], ids[-1] if ids else 0)
+        if (
+            not recovering and not scan["split"]
+            and page < pages and page == (pages + 1) // 2
+        ):
+            scan["split"] = True
+            return False
+
     print(
-        f"Read {len(rows) + len(exclusions)} posts. "
-        f"Exclusions: {dict(Counter(exclusions.values()))}",
+        f"Read {len(scan['ids'])} posts. "
+        f"Exclusions: {dict(Counter(scan['excluded'].values()))}",
         flush=True,
     )
-    return rows, exclusions
+    return True
