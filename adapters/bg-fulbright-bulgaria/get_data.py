@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 import json
 from html.parser import HTMLParser
 import re
+import time
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
@@ -86,7 +87,7 @@ PAGES = {
     "specialist": "https://www.fulbright.bg/en/fulbright-specialist-program/",
     "thanks": "https://www.fulbright.bg/en/thanks-to-scandinavia/",
     "opportunity-funds": (
-        "https://www.fulbright.bg/en/opportunity-fund-bulgaria/"
+        "https://www.fulbright.bg/en/opportunity-program-bulgaria/"
     ),
     "group-advising": (
         "https://www.fulbright.bg/en/"
@@ -1287,7 +1288,7 @@ def pages_from(root, url, key):
         if node.tag not in {"a", "link"}:
             continue
         rel = node.attrs.get("rel", "").lower().split()
-        heading = node.text().strip()
+        heading = node.text().strip(" «»‹›←→")
         if ("prev" in rel or node.has("prev") or node.has("previous")
                 or re.fullmatch(r"newer (?:entries|posts)|previous page|"
                                 r"предишна страница", heading, re.I)):
@@ -1446,6 +1447,77 @@ def read_page(client, url, inventory, stats):
     return root
 
 
+def api_programme(client, api, url, stats):
+    """Use a published page only when the advertised API confirms its URL."""
+    if api not in {WEBSITE_URL + "wp-json/", WEBSITE_URL + "en/wp-json/"}:
+        return None
+    slug = urlsplit(url).path.strip("/").split("/")[-1]
+    endpoint = api + "wp/v2/pages?slug=" + slug
+    for target in (api, endpoint):
+        try:
+            client.rules.check(target)
+        except Blocked:
+            return None
+        try:
+            text, headers = client.get(target, inventory=target == api)
+        except RuntimeError as error:
+            if str(error).startswith(("HTTP 404 at ", "HTTP 410 at ")):
+                return None
+            raise
+        if headers.get_content_type() != "application/json":
+            return None
+        data = json.loads(text)
+        if target == api:
+            stats["inventory_pages"] += 1
+            if not isinstance(data, dict) or not isinstance(data.get("routes"), dict):
+                raise AdapterError("Invalid WordPress route index")
+            route = data["routes"].get("/wp/v2/pages", {})
+            if not isinstance(route, dict) or not isinstance(
+                    route.get("endpoints", []), list):
+                raise AdapterError("Invalid WordPress page endpoints")
+            endpoints = route.get("endpoints", [])
+            if any(not isinstance(item, dict)
+                   or not isinstance(item.get("args", {}), dict)
+                   or not isinstance(item.get("methods", []), list)
+                   for item in endpoints):
+                raise AdapterError("Invalid WordPress route arguments")
+            if not any("slug" in item.get("args", {}) and
+                       "GET" in item.get("methods", [])
+                       for item in endpoints):
+                return None
+    stats["detail_pages"] += 1
+    if not isinstance(data, list) or len(data) != 1:
+        return None
+    page = data[0]
+    if not isinstance(page, dict) or not isinstance(page.get("link"), str):
+        raise AdapterError("Invalid WordPress page")
+    if (page.get("status") != "publish" or page.get("slug") != slug
+            or canonical_link(url, page.get("link", "")) != url):
+        return None
+    content = page.get("content", {})
+    if not isinstance(content, dict) or not isinstance(
+            content.get("rendered"), str):
+        raise AdapterError("Invalid WordPress page content")
+    if content.get("protected") or not content.get("rendered"):
+        return None
+    root = PublisherHTML("<main>" + content["rendered"] + "</main>").root
+    check_policy(root, urlsplit(url).path)
+    text = primary(root)
+    if "[et_pb_" in text:
+        clean = re.sub(r"\[/?et_pb_\w+\b[^\]]*\]", " ", content["rendered"])
+        root = PublisherHTML("<main>" + clean + "</main>").root
+        text = primary(root)
+    if (not text or "[et_pb_" in text or not PROPOSAL.search(text)
+            or not (CALL.search(text) or explicit_closure(text)
+                    or re.search(_CLOSING, text, re.I))):
+        return None
+    if (url == PAGES["leaders"] and not re.search(
+            r"Bulgarian Leaders|graduate study|graduate degree", text, re.I)):
+        return None
+    print("WordPress programme", urlsplit(url).path, flush=True)
+    return root
+
+
 def read_inventory(client, stats, prior):
     """Traverse all listing pages and follow distinct programme leaves once."""
     pending = deque((PAGES[key], key) for key in INVENTORIES)
@@ -1454,9 +1526,13 @@ def read_inventory(client, stats, prior):
     bad = set()
     cursors = {(key, 1) for key in INVENTORIES}
     listing_cards = {}
+    api = None
     while pending:
         url, key = pending.popleft()
         root = read_page(client, url, True, stats)
+        if key == "home":
+            api = next((node.attrs.get("href") for node in nodes(root, "link")
+                        if "https://api.w.org/" in node.attrs.get("rel", "")), None)
         try:
             article(root)
             routes = set(links_from(root, url, key))
@@ -1490,17 +1566,44 @@ def read_inventory(client, stats, prior):
     queued = discovered | direct
     pending = deque(sorted(queued))
     removed = set()
-    while pending:
+    deferred = {}
+    while pending or deferred:
+        if not pending:
+            target = next(iter(deferred))
+            client.limiter.retry_at = max(client.limiter.retry_at,
+                                          deferred[target])
+            pending.append(target)
         url = pending.popleft()
+        client.deferred_retry = url in deferred
         key = CATALOGUE.get(urlsplit(url).path, "dynamic")
         try:
-            root = read_page(client, url, False, stats)
+            root = None
+            if key == "leaders" and url in discovered and url not in deferred:
+                root = api_programme(client, api, url, stats)
+            if root is None:
+                root = read_page(client, url, False, stats)
         except RuntimeError as error:
-            if (url not in discovered and str(error).startswith(
+            if str(error).startswith(("HTTP 500 at ", "HTTP 502 at ",
+                                      "HTTP 503 at ", "HTTP 504 at ")):
+                if url not in deferred:
+                    deferred[url] = time.time() + 120
+                    print("Deferred detail", urlsplit(url).path, flush=True)
+                    continue
+                del deferred[url]
+                root = (api_programme(client, api, url, stats)
+                        if key != "leaders" else None)
+                if root is None:
+                    bad.add(url)
+                    print("Unresolved detail", str(error), flush=True)
+                    continue
+            elif (url not in discovered and str(error).startswith(
                     ("HTTP 404 at ", "HTTP 410 at "))):
                 removed.add(url)
+                deferred.pop(url, None)
                 continue
-            raise
+            else:
+                raise
+        deferred.pop(url, None)
         try:
             article(root)
             pages[url] = root
@@ -1526,6 +1629,8 @@ def course_schedule_end(card):
                       card, re.I)
     if not match:
         return None
+    if not match:
+        return None
     schedule = match[1]
     years = re.findall(r"\b20\d{2}\b", schedule)
     if len(years) != 1:
@@ -1535,6 +1640,10 @@ def course_schedule_end(card):
     months = {**_MONTHS, "sept": 9}
     months.update({key[:3]: value for key, value in _MONTHS.items()})
     names = "|".join(sorted(months, key=len, reverse=True))
+    # A month-only edition remains eligible throughout its stated month.
+    if re.fullmatch(names, body, re.I):
+        month = months[body.lower()]
+        return (year, month), match[0]
     dates = []
     rest = body
     for part in list(
@@ -1594,19 +1703,23 @@ def course_rows(key, url, root, now):
         end, period = schedule
         month = re.search(_MONTH, period, re.I)[0].lower()
         month = datetime(2000, _MONTHS[month], 1).strftime("%B").lower()
-        identity = f"{key}-course-{end.year}-{month}"
+        year = end[0] if isinstance(end, tuple) else end.year
+        identity = f"{key}-course-{year}-{month}"
         title = "PMP/CAPM" if key == "pmp" else "PMI-ACP"
         profile = next((p for p in TRACKS if p["track"] == identity), None)
         if not profile:
             profile = {
                 "track": identity, "key": key,
-                "title": f"{title} training — {month.title()} {end.year}",
+                "title": f"{title} training — {month.title()} {year}",
                 "categories": ["training"], "hosts": ["BG"],
                 "kind": "opportunity", "language": "en",
             }
         following = items[index + 1].text() if index + 1 < len(items) else ""
         label = following.strip(" .!")
-        if (end < now.astimezone(SOFIA).date()
+        today = now.astimezone(SOFIA).date()
+        ended = (end < (today.year, today.month) if isinstance(end, tuple)
+                 else end < today)
+        if (ended
                 or currently_closed(text, text)
                 or re.search(r"\b(?:fully booked|sold out|cancelled)\b|"
                              r"(?:course|edition|training) (?:is |was |"

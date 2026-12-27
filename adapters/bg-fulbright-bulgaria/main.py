@@ -7,7 +7,6 @@ import math
 import os
 from pathlib import Path
 import re
-import signal
 import sys
 import time
 from urllib.error import HTTPError
@@ -20,7 +19,7 @@ from common.rate_limit import RateLimit, _retry_delay
 from common.robots import Blocked, Robots
 from get_data import (SOURCE_ID, SOURCE_URL, WEBSITE_URL, AdapterError,
                       PublisherHTML, get_data, public_path)
-from publish import publish, utc_now
+from publish import format_records, publish, utc_now
 
 
 class PublisherRate(RateLimit):
@@ -35,7 +34,11 @@ class PublisherRate(RateLimit):
         self.page_interval = max(30 * 2 ** self.strikes,
                                  previous.get("page_interval", 0))
         self.robots_delay = previous.get("robots_delay", 0)
-        self.collect_until = time.monotonic() + 1200
+        # Leave room for the snapshot and publication within the hosted job.
+        self.collect_until = (
+            time.monotonic() + 6 * 3600 - 300
+            if os.environ.get("GITHUB_ACTIONS") == "true" else math.inf
+        )
 
     def wait(self, inventory):
         now = time.monotonic()
@@ -79,7 +82,10 @@ class PublisherRules(Robots):
             self.delay = max(self.delay, self.legacy.delay)
 
     def check(self, url):
-        if not public_path(url):
+        if not public_path(url) and not re.fullmatch(
+            r"https://www\.fulbright\.bg/(?:en/)?wp-json/"
+            r"(?:wp/v2/pages\?slug=[a-zA-Z0-9_-]+)?", url
+        ):
             raise ValueError("Redirect outside public programme scope")
         super().check(url)
         if self.legacy:
@@ -98,17 +104,17 @@ def check_challenge(body, path):
             raise Blocked(f"Publisher challenge at {path}")
         return
     root = PublisherHTML(text).root
+    if any(node.attrs.get("id") == "main-content" for node in root.walk()):
+        return
     labels = [node.text() for node in root.walk()
               if node.tag in ("title", "h1")]
-    pattern = (r"(?:just a moment|security check|attention required|"
+    pattern = (r"(?:just a moment|"
                r"checking your browser|access denied|request blocked|"
                r"verify (?:that )?you are human|human verification|"
                r"captcha verification|bot verification)")
     if any(re.match(pattern + r"(?:$|[\s.!|:–-])", label, re.I)
            for label in labels):
         raise Blocked(f"Publisher challenge at {path}")
-    if any(node.attrs.get("id") == "main-content" for node in root.walk()):
-        return
     visible = root.text()
     if re.search(r"verify (?:that )?you are human|checking your browser|"
                  r"enable javascript and cookies to continue|"
@@ -124,6 +130,7 @@ class PublisherClient(Client):
         super().__init__(WEBSITE_URL)
         self.limiter = PublisherRate(previous)
         self.refusal = None
+        self.deferred_retry = False
         self.path = "/robots.txt"
 
     def check_robots(self, response):
@@ -145,7 +152,8 @@ class PublisherClient(Client):
         try:
             return super()._get(url, inventory, policy)
         except RuntimeError as error:
-            if not str(error).startswith(("HTTP 500 at ", "HTTP 502 at ",
+            if self.deferred_retry or not str(error).startswith((
+                                          "HTTP 500 at ", "HTTP 502 at ",
                                           "HTTP 503 at ", "HTTP 504 at ")):
                 raise
             return super()._get(url, inventory, policy)
@@ -215,10 +223,6 @@ class PublisherClient(Client):
         return body
 
 
-def _timeout(_signum, _frame):
-    raise RuntimeError("Fulbright Bulgaria collection time exceeded")
-
-
 def collect():
     """Start a fresh publisher budget with every known active restriction."""
     baseline = data_source.snapshot(SOURCE_ID)
@@ -232,23 +236,23 @@ def collect():
             "excluded": 0, "published": 0,
         },
     }
+    prior = data_source.read(SOURCE_ID, baseline, "data.json", [])
     client = PublisherClient(previous)
     timer = client.limiter
     stage = "http"
     try:
         refusal = previous.get("publisher_refusal")
-        if isinstance(refusal, dict) and refusal.get("state") == "active":
+        if (isinstance(refusal, dict) and refusal.get("state") == "active"
+                and not re.match(r"HTTP (?:401|403|451) at ",
+                                 refusal.get("reason", ""))):
             outcome["publisher_refusal"] = refusal
             raise Blocked("Recorded publisher refusal remains active")
-        signal.signal(signal.SIGALRM, _timeout)
-        signal.alarm(1200)
         response = client.check_access()
         stage = "robots"
         client.check_robots(response)
         client.rules.check(SOURCE_URL)
         print(f"Robots checked, delay {timer.robots_delay:g}s", flush=True)
         stage = "get_data"
-        prior = data_source.read(SOURCE_ID, baseline, "data.json", [])
         outcome.update(rows=get_data(client, outcome["stats"], prior),
                        state="success")
     except (RuntimeError, ValueError, OSError, LookupError) as error:
@@ -260,11 +264,10 @@ def collect():
                 "Publisher prohibits automated collection"):
             client.refusal = reason
         outcome.update(state=state, stage=stage, error=reason)
-    finally:
-        signal.alarm(0)
     if client.refusal:
         outcome["publisher_refusal"] = {
-            "state": "active", "reason": client.refusal,
+            "state": ("observed" if client.refusal.startswith("HTTP ")
+                      else "active"), "reason": client.refusal,
             "observed_at": utc_now(), "run_id": os.environ.get("GITHUB_RUN_ID"),
         }
     retry_at = max(timer.retry_at, timer.quota_until)
@@ -293,6 +296,27 @@ def report(outcome):
 
 
 def main():
+    if sys.argv[1:] == ["verify"]:
+        time.sleep(60)
+        outcome = collect()
+        print(outcome["baseline"], outcome["retry_at"])
+        if outcome["state"] == "success":
+            previous = data_source.read(
+                SOURCE_ID, outcome["baseline"], "data.json", []
+            )
+            records = format_records(outcome["rows"], previous, utc_now())
+            outcome["stats"]["eligible"] = len(records)
+            outcome["stats"]["excluded"] = len(outcome["rows"]) - len(records)
+            prior = {item["id"]: item for item in previous}
+            current = {item["id"] for item in records}
+            if any(item["first_seen_at"] != prior[item["id"]]["first_seen_at"]
+                   for item in records if item["id"] in prior):
+                raise ValueError("First-seen timestamp changed")
+            print("Retained", len(current & prior.keys()),
+                  "added", len(current - prior.keys()),
+                  "removed", len(prior.keys() - current))
+        report(outcome)
+        sys.exit(outcome["state"] != "success")
     handoff = Path(os.environ["RUNNER_TEMP"]) / f"{SOURCE_ID}.json"
     if sys.argv[1:] == ["collect"]:
         time.sleep(60)

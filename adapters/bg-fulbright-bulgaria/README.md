@@ -5,8 +5,13 @@ applicant programmes and training in English and Bulgarian. The source starts
 from its [research grants directory](https://www.fulbright.bg/en/research-grants-for-bulgarians/).
 The [production workflow](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-bg-fulbright-bulgaria.yml)
 runs daily at 02:56 UTC, on relevant pushes to main and by manual dispatch.
-The publisher queue serializes runs. Each job has 30 minutes, including a
-60-second startup delay and up to 1,200 seconds for publisher collection.
+The publisher queue serializes runs. Collection starts after a 60-second
+delay. Publisher requests use a 30-second socket timeout. Waits beyond the
+GitHub-hosted job window are deferred using the next permitted request time.
+The Windows host check uses the same collection and formatting functions.
+From the repository root, set PYTHONPATH to that root and run
+`python -B adapters/bg-fulbright-bulgaria/main.py verify` without credentials.
+This mode keeps the snapshot and formatted records in memory.
 
 ## Collection
 
@@ -17,11 +22,17 @@ The publisher queue serializes runs. Each job has 30 minutes, including a
    application forms, private paths and unrelated destinations.
 3. Read the English homepage, research directory, Bulgarian and US applicant
    directories, other programmes, conference listings and news. Follow
-   pagination and programme links in HTML and Divi's inert
+   pagination, including Divi's arrow-prefixed Older Entries links, and
+   programme links in HTML and Divi's inert
    `et_link_options_data` JSON. Retain the known Bulgarian programme leaves
    and the Opportunity Funds alias. Revisit prior public programme routes
    and check pagination separately for each listing. Verify news calls on
-   their own detail pages. General announcements, grantee stories, reports,
+   their own detail pages. The homepage advertises the WordPress API.
+   For Bulgarian Leaders, use its public page by slug when the API index
+   advertises that query. Check the published status and canonical link,
+   strip Divi markup without executing it and read the programme facts.
+   Missing optional API routes fall back to permitted programme HTML.
+   General announcements, grantee stories, reports,
    orientation and advising services without a structured programme are
    outside scope. The historical research covered 39 tracks. Current results
    come from the pages retrieved on each run.
@@ -39,7 +50,9 @@ request. A 429 stops collection before reading the body. Both spacing floors
 double, and the next request waits for the longest applicable cooldown,
 including an escalating minimum of 30 minutes. Known restrictions survive
 in source metadata. A refusal or genuine verification challenge blocks the
-run. A transport or parsing failure leaves the prior dataset intact.
+run. A detail page still returning a server error after one retry moves
+to the end of the queue for one final attempt at least two minutes later.
+An unresolved transport or parsing failure leaves the prior dataset intact.
 
 ## Records
 
@@ -61,7 +74,9 @@ Only application closings become deadlines. A known closing instant retains
 its offset. A date without a documented timezone remains eligible through
 the end of that day at UTC−12. A missing or yearless deadline stays unknown.
 Explicitly closed calls, expired deadlines and demonstrably past editions
-are excluded. Local course schedules use Europe/Sofia. A complete inventory
+are excluded. Local course schedules use Europe/Sofia. A month-only course
+remains eligible through its stated month without inventing a day or
+application deadline. A complete inventory
 may yield zero current opportunities.
 
 ## Migration evidence
@@ -78,3 +93,10 @@ known restrictions. Standard HTTP decoding handles a single chunked body.
 Ambiguous framing, incomplete bodies and failed response closure stop the
 scan. The production summary reports the result, page and record counts,
 exclusions, publication revision and any retained count.
+
+On 27 December 2026 the linked Bulgarian Leaders HTML page returned HTTP
+500. The advertised WordPress page lookup returned a single published
+record with the same canonical URL and the closed 2026–27 round. The
+homepage advertised no RSS or Atom feed. Robots advertised a sitemap
+index. The grant directories and listing archives supply the inventory,
+including calls that do not appear in recent news.
