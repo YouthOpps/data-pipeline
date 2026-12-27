@@ -776,7 +776,8 @@ _OPEN = re.compile(
     r"\b(?:applications?|competition|call|registration)\s+(?:are|is)\s+"
     r"(?:(?:now|currently)\s+)?(?:open|reopened)\b(?!\s+to\b)|"
     r"\b(?:applications?|competition|call)\s+(?:has|have)\s+reopened\b"
-    r"|\baccepting applications\b|отворен конкурс|приемът е отворен отново",
+    r"|\b(?:are|is)\s+(?:(?:now|currently)\s+)?accepting applications\b"
+    r"|отворен конкурс|приемът е отворен отново",
     re.I,
 )
 
@@ -785,8 +786,10 @@ def explicit_closure(text):
     return _CLOSED.search(text)
 
 
-def latest_notice(text):
+def latest_notice(text, today=None):
     """Resolve announcements in source order within one applicant scope."""
+    if today is None:
+        today = datetime.now(SOFIA).date()
     state = None
     for notice in re.finditer(f"{_CLOSED.pattern}|{_OPEN.pattern}", text, re.I):
         if _CLOSED.fullmatch(notice[0]):
@@ -794,14 +797,22 @@ def latest_notice(text):
             continue
         before = text[:notice.start()]
         after = text[notice.end():]
-        if re.search(r"\b(?:not|never|no longer|will (?:start|begin)|"
-                     r"soon|before|when|if|once|whether|proposes? to|"
-                     r"plans? to|expects? to)\s+(?:\w+\s+){0,3}$",
+        if re.search(r"\b(?:not|never|no longer|before|when|if|once|whether)"
+                     r"\s+(?:\w+\s+){0,3}$",
                      before, re.I):
             continue
-        if re.match(rf"\s+(?:soon|next (?:year|month|week)|starting)\b"
-                    rf"|\s+(?:from|on)\s+(?:{_DATE})", after, re.I):
+        if re.match(r"\s+(?:soon|next (?:year|month|week))\b", after, re.I):
             continue
+        start = re.match(
+            rf"\s+(?:starting|from|on|as of|in)\s+"
+            rf"(?:({_DATE})|({_MONTH})\.?\s+(20\d{{2}})\b)", after, re.I
+        )
+        if start:
+            if start[1] and calendar_day(start[1]) > today:
+                continue
+            if start[2] and (int(start[3]), _MONTHS[start[2].lower()]) > (
+                    today.year, today.month):
+                continue
         state = "open"
     return state
 
@@ -811,12 +822,13 @@ def closed_programme(root, text, deadline, now):
     if expired(deadline, now):
         return "deadline"
     leading = " ".join(item.text() for item in modules(root)[:5])
-    return "closed" if currently_closed(leading or text[:650], text) else None
+    today = now.astimezone(SOFIA).date()
+    return "closed" if currently_closed(leading or text[:650], text, today) else None
 
 
-def currently_closed(banner, text):
+def currently_closed(banner, text, today=None):
     """A closure in the leading notice can be superseded within its scope."""
-    return bool(explicit_closure(banner)) and latest_notice(text) == "closed"
+    return bool(explicit_closure(banner)) and latest_notice(text, today) == "closed"
 
 
 def programme_year(text):
@@ -1743,7 +1755,7 @@ def course_rows(key, url, root, now):
         ended = (end < (today.year, today.month) if isinstance(end, tuple)
                  else end < today)
         if (ended
-                or currently_closed(text, text)
+                or currently_closed(text, text, today)
                 or re.search(r"\b(?:fully booked|sold out|cancelled)\b|"
                              r"(?:course|edition|training) (?:is |was |"
                              r"has been )?completed\b", text, re.I)
@@ -1764,10 +1776,10 @@ def course_rows(key, url, root, now):
                 facts.append("VAT is included.")
             elif re.search(r"VAT excl|excluding VAT", text, re.I):
                 facts.append("VAT is additional.")
-        yield row(profile, url, " ".join(facts), deadline, [], text)
+        yield row(profile, url, " ".join(facts), deadline, [], text, today)
 
 
-def row(profile, url, summary, deadline, countries, text):
+def row(profile, url, summary, deadline, countries, text, today=None):
     title = profile["title"]
     year = programme_year(text)
     if year and year not in title:
@@ -1781,7 +1793,7 @@ def row(profile, url, summary, deadline, countries, text):
         "summary": summary, "deadline": deadline, "eligible": countries,
         "categories": profile["categories"], "hosts": profile["hosts"],
         "kind": profile["kind"], "language": profile["language"],
-        "status": "open" if latest_notice(text) == "open" else "unknown",
+        "status": "open" if latest_notice(text, today) == "open" else "unknown",
     }
 
 
@@ -1908,8 +1920,9 @@ def known_rows(key, url, root, now):
         if not common_deadline:
             common_deadline = deadline_for(key, section(root, r"^deadline:?$"))
     reason = closed_programme(root, shared, common_deadline, now)
+    today = now.astimezone(SOFIA).date()
     if scopes:
-        reason = "closed" if currently_closed(shared[:650], shared) else None
+        reason = "closed" if currently_closed(shared[:650], shared, today) else None
     if key.startswith("fis") and seminar_ended(root, text, now):
         reason = "past seminar"
     for profile in profiles:
@@ -1926,14 +1939,14 @@ def known_rows(key, url, root, now):
         deadline = own_deadline or common_deadline
         reason_for_track = reason
         if reason == "closed" and own and not currently_closed(
-                shared[:650], shared + " " + own):
+                shared[:650], shared + " " + own, today):
             reason_for_track = None
             if not own_deadline and expired(deadline, now):
                 deadline = None
         if expired(deadline, now):
             yield {"track": track, "excluded": "deadline"}
             continue
-        if reason_for_track or currently_closed(own, own):
+        if reason_for_track or currently_closed(own, own, today):
             yield {"track": track,
                    "excluded": reason_for_track or "track closure"}
             continue
@@ -1944,7 +1957,7 @@ def known_rows(key, url, root, now):
         else:
             summary = summary_for(profile, root, own, text)
         countries = applicant_countries(key, track, own, shared + " " + own)
-        yield row(profile, url, summary, deadline, countries, own or shared)
+        yield row(profile, url, summary, deadline, countries, own or shared, today)
 
 
 def dynamic_row(url, root, now):
@@ -1992,7 +2005,8 @@ def dynamic_row(url, root, now):
         facts.append("The announcement addresses students.")
     if re.search(r"researchers?|изследователи", text[:600], re.I):
         facts.append("The announcement addresses researchers.")
-    return row(profile, url, " ".join(facts), deadline, [], text)
+    return row(profile, url, " ".join(facts), deadline, [], text,
+               now.astimezone(SOFIA).date())
 
 
 def get_data(client, stats, prior):
