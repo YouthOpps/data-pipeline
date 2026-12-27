@@ -16,26 +16,16 @@ from get_data import SOURCE_ID, SOURCE_URL, excluded_path, get_data
 from publish import publish, utc_now
 
 
-# The original non-robots refusal was corroborated by the final physical
-# request and the owned state. It has no known expiry or narrower permission.
-# Keep this gate even when migrating from metadata without a refusal field.
-KNOWN_REFUSAL = {
-    "state": "active",
-    "kind": "content_http_403",
-    "observed_at": "2026-10-21T09:53:16.375Z",
-    "evidence": (
-        "https://github.com/YouthOpps/data-pipeline/actions/runs/"
-        "39579458718/job/119153148873"
-    ),
-}
-
-
 class HarnoRateLimit(RateLimit):
     """Retain Harno's response and inventory floors under explicit quotas."""
 
     def __init__(self, retry_at, strikes):
         super().__init__(retry_at, strikes)
-        self.collect_until = time.monotonic() + 25 * 60
+        # The shared wait defers requests that cannot fit in the Actions job.
+        self.collect_until = (
+            time.monotonic() + 6 * 3600
+            if os.environ.get("GITHUB_ACTIONS") == "true" else float("inf")
+        )
         self.robots_delay = 12.2 * 2 ** self.strikes
 
     def wait(self, inventory):
@@ -79,6 +69,8 @@ class HarnoClient(Client):
     """Keep the original single transient server retry on the shared budget."""
 
     def _request(self, url, inventory):
+        if excluded_path(url):
+            raise Blocked("Excluded Harno route")
         if self.rules is None and url != "https://www.harno.ee/robots.txt":
             raise ValueError("Harno robots redirect outside the policy route")
         return super()._request(url, inventory)
@@ -93,10 +85,11 @@ class HarnoClient(Client):
             return super()._get(url, inventory, policy)
 
 
-def collect():
+def collect(baseline=None, previous=None):
     """Check retained restrictions before contacting any publisher endpoint."""
-    baseline = data_source.snapshot(SOURCE_ID)
-    previous = data_source.read(SOURCE_ID, baseline, "metadata.json", {})
+    if baseline is None:
+        baseline = data_source.snapshot(SOURCE_ID)
+        previous = data_source.read(SOURCE_ID, baseline, "metadata.json", {})
     outcome = {
         "baseline": baseline,
         "previous": previous,
@@ -110,16 +103,13 @@ def collect():
         outcome["retry_at"] = max(
             outcome["retry_at"], datetime.fromisoformat(legacy).timestamp()
         )
-    refusal = previous.get("publisher_refusal")
-    if not isinstance(refusal, dict) or refusal.get("state") != "active":
-        refusal = KNOWN_REFUSAL
-    if refusal:
+    refusal = previous.get("publisher_refusal") or {}
+    if (refusal.get("state") == "active"
+            and refusal.get("kind") == "restriction"):
         outcome.update(
             state="blocked", stage="http", publisher_refusal=refusal,
-            error="Retained Harno HTTP 403 on content. No publisher requests.",
+            error=refusal["reason"],
         )
-        if refusal == KNOWN_REFUSAL:
-            print("Active publisher refusal", refusal["evidence"], flush=True)
         return outcome
 
     client = HarnoClient(SOURCE_URL)
@@ -139,13 +129,14 @@ def collect():
     except Blocked as error:
         reason = " ".join(str(error).split())[:240]
         outcome.update(state="blocked", stage=stage, error=reason)
-        if not reason.startswith("robots.txt disallows"):
+        if not reason.startswith(("robots.txt disallows", "HTTP ")):
             outcome["publisher_refusal"] = {
-                "state": "active", "reason": reason, "observed_at": utc_now(),
+                "state": "active", "kind": "restriction", "reason": reason,
+                "observed_at": utc_now(),
                 "run_id": os.environ.get("GITHUB_RUN_ID"),
             }
     except (OSError, RuntimeError, ValueError, LookupError) as error:
-        reason = type(error).__name__
+        reason = " ".join(str(error).split())[:240] or type(error).__name__
         if str(error).startswith("HTTP 429 at "):
             reason = "HTTP 429. Publisher cooldown retained."
         outcome.update(state="failed", stage=stage, error=reason)

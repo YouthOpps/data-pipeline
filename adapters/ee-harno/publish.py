@@ -12,6 +12,23 @@ TIMES = {
     "last_checked_at",
 }
 
+# First sightings for IDs absent from the current pair. The source history
+# at 98eb83ef and c07de516 records identical creation and first-seen times.
+RETURNING_IDS = {
+    **dict.fromkeys((
+        "9c335c7274ade4d27fe84718", "a3910f205b2a01d3aa8ff239",
+        "b83cfbb0dfd31c22d7214ed5", "c5ed1ee0fa27835265cbd090",
+        "faa8ba066a793bec8fa3c705",
+    ), "2026-10-08T23:43:59.883Z"),
+    **dict.fromkeys((
+        "0125d235db215f8fd86b5539", "0db33048f47332b392f8a26a",
+        "382655c774ccc96a507e6b59", "48ba2cfb53dcf5a61acf5c58",
+        "55a9c36a9d1186dda64e3731", "9bc31221862d2d5a40627625",
+        "bc4d14caae0ff752cec68d0f", "d8a8870f2b15e721cd8b8a9e",
+        "f64e096a77c5cfeb1d9e4bef",
+    ), "2026-10-14T21:06:55.286Z"),
+}
+
 
 def utc_now():
     """Return a timestamp in the existing source's UTC format."""
@@ -92,9 +109,10 @@ def _records(rows, previous, checked):
         old = existing.get(record_id, {})
         before = {key: value for key, value in old.items() if key not in TIMES}
         updated = old.get("updated_at") if before == record else checked
+        first_seen = RETURNING_IDS.get(record_id, checked)
         record.update(
-            created_at=old.get("created_at") or checked,
-            first_seen_at=old.get("first_seen_at") or checked,
+            created_at=old.get("created_at") or first_seen,
+            first_seen_at=old.get("first_seen_at") or first_seen,
             updated_at=updated or checked,
             last_seen_at=checked,
             last_checked_at=checked,
