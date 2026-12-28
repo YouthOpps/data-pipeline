@@ -218,7 +218,13 @@ def parse_detail(text, card, now):
     if re.search(
             r"\b(?:this |the )?(?:exact )?(?:role|position|job) "
             r"(?:may not be|is not) (?:currently )?open\b|"
-            r"\b(?:future|potential) opportunities only\b",
+            r"\b(?:future|potential) opportunities only\b|"
+            r"^potential job opportunities\b|"
+            r"\bthis (?:posting|listing|advertisement) "
+            r"(?:is (?:to advertise|for|about)|advertises) "
+            r"potential job opportunities\b|"
+            r"^(?:join|register for) (?:our |the )?talent "
+            r"(?:community|pool)\b",
             plain, re.I):
         return None, "potential-only-registration"
     apply = urlsplit(current.get("applyUrl", ""))
