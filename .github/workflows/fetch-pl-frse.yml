@@ -25,12 +25,25 @@ jobs:
       github.repository == 'YouthOpps/data-pipeline' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 55
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Collect and format FRSE records
+        run: python -B -m adapters.pl-frse.main
+        env:
+          FRSE_STEP: collect
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Preserve publisher timing
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pl-frse-timing
+          path: ${{ runner.temp }}/timing.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 90
       - name: Authenticate data-source publication
         id: token
         uses: actions/create-github-app-token@v2
@@ -40,17 +53,8 @@ jobs:
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish reviewed source
-        run: python -B adapters/pl-frse/adapter.py --publish
+      - name: Publish FRSE result
+        run: python -B -m adapters.pl-frse.main
         env:
+          FRSE_STEP: publish
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          FRSE_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
-      - name: Preserve inert publisher pacing state
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: frse-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
