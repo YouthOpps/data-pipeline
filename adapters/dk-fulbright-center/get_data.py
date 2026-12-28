@@ -802,6 +802,25 @@ def parse_programme(url, root, pages, checked):
                 pieces.append(heading + ": " + excerpt(value, 170))
         if relevant_deadlines:
             pieces.append("Deadline: " + excerpt(relevant_deadlines, 130))
+        if slug == "fulbright-for-students":
+            # The audience precedes the general selection criteria.
+            audience = re.match(r"U\.S\.\s+students\b", eligibility, re.I)
+            if audience:
+                eligibility = audience[0]
+                if re.search(r"graduate and PhD-students", fields.get(
+                    "Eligibility", ""
+                ), re.I):
+                    eligibility = "U.S. graduate and PhD students"
+        if slug == "fulbright-grants-for-danish-students":
+            eligibility = eligibility.removeprefix("Purpose ").strip()
+            degree = re.search(
+                r"study at (Master or Ph\.D\. level)", eligibility, re.I
+            )
+            if degree and "DK Citizens" in title:
+                eligibility = (
+                    "Danish citizenship required. Applicants must plan to "
+                    f"study at {degree[1]}."
+                )
         eligibility = re.sub(
             r"\s*\(see (?:eligibility )?below\)|\s*\(see eligibility\)",
             "", eligibility, flags=re.I,
@@ -847,10 +866,14 @@ def excerpt(text, size):
     text = text.strip().rstrip(".")
     if len(text) > size:
         text = text[:size].rsplit(" ", 1)[0].rstrip(",;:") + "…"
-    if re.search(r"\b(?:for|to|and|or|the|of|with|in|may)…$", text, re.I):
-        sentence, stop, _ = text.rpartition(". ")
-        if stop:
-            return sentence + "."
+    if re.search(
+        r"\b(?:for|to|and|or|the|of|with|in|may|cannot)…$", text, re.I
+    ):
+        # Keep the last complete sentence, skipping initials and abbreviations.
+        boundaries = re.finditer(r"(?<!\b[A-Za-z])[.!?]\s+", text)
+        end = max((match.start() for match in boundaries), default=-1)
+        if end >= 0:
+            return text[:end + 1]
     return text if text.endswith(("…", "!", "?")) else text + "."
 
 
