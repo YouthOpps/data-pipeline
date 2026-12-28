@@ -158,6 +158,11 @@ class CalendarClient(http_access.Client):
                     response = error
                 except (OSError, HTTPException) as error:
                     reason = getattr(error, "reason", error)
+                    if isinstance(reason, (ConnectionError, TimeoutError)):
+                        # Learn even on the last attempt for the next run.
+                        gap = max(60, min(300, 2 * limiter.physical_gap))
+                        limiter.physical_gap = max(limiter.physical_gap, gap)
+                        print(f"Physical gap: {limiter.physical_gap}s")
                     if attempt or isinstance(reason, ssl.SSLError):
                         raise RuntimeError(
                             f"{path}: {type(reason).__name__}"
