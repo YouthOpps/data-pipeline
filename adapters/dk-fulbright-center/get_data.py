@@ -199,8 +199,11 @@ class PublisherHTML(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.root = Node()
         self.stack = [self.root]
+        self.article_closed = False
         self.feed(document)
         self.close()
+        if not self.article_closed:
+            raise ValueError("Incomplete publisher article")
 
     def handle_starttag(self, tag, attrs):
         node = Node(tag, attrs)
@@ -225,11 +228,14 @@ class PublisherHTML(HTMLParser):
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
-        self.handle_endtag(tag)
+        if tag != "article":
+            self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
         for index in range(len(self.stack) - 1, 0, -1):
             if self.stack[index].tag == tag:
+                if tag == "article":
+                    self.article_closed = True
                 del self.stack[index:]
                 break
 
