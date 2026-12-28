@@ -11,7 +11,6 @@ on:
 permissions:
   actions: read
   contents: read
-  issues: read
 concurrency:
   group: youthopps-cern-careers-publisher-v1
   queue: max
@@ -20,7 +19,6 @@ jobs:
   collect:
     if: github.repository == 'YouthOpps/data-pipeline' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,6 +26,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Collect and format CERN calls
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B -m adapters.cern-summer-studentships.main collect
+      - name: Save publisher timing
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cern-summer-studentships-timing-v1
+          path: ${{ runner.temp }}/cern-summer-studentships/timing.json
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 90
       - name: Create data-source publication token
         id: data-token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
@@ -37,18 +48,7 @@ jobs:
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish this source
-        id: collect
+      - name: Publish this source
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          CERN_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
           DATA_SOURCE_TOKEN: ${{ steps.data-token.outputs.token }}
-        run: python -B adapters/cern-summer-studentships/adapter.py --publish
-      - name: Retain owned publisher pacing state
-        if: always() && steps.collect.outputs.pacing_ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: cern-summer-studentships-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
+        run: python -B -m adapters.cern-summer-studentships.main publish

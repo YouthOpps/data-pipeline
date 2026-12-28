@@ -1,25 +1,39 @@
 # CERN Summer Studentship
 
-> **Current execution:** run [fetch-cern-summer-studentships](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-cern-summer-studentships.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+[CERN Careers](https://careers.cern/programmes/summer-studentship/) lists
+the general and computing-focused openlab programmes. The programme page
+supplies the official references, titles and detail links. The details
+supply the application window, eligibility, start date and allowance.
 
+The December 28, 2026 host check found no vacancy items in the advertised
+[RSS feed](https://careers.cern/feed/). The advertised oEmbed endpoints
+describe the page. No complete vacancy API, embedded job dataset or
+incremental change feed was evident. The programme page supplied all
+discipline cards in one response without vacancy pagination. Each refresh
+reads the whole list and checks each distinct detail, including older calls.
 
-This source lists CERN's general Summer Student Programme and its computing-focused openlab Summer Student Programme. It links each record to its official careers page. CERN repeats the same vacancy under multiple disciplines and has reused URL slugs that mention an older year. The adapter uses the official reference and matching title to determine the cycle, collapses identical cards and stops on conflicts or detail URLs outside the two programme-specific official path forms. [Publisher inventory](https://careers.cern/programmes/summer-studentship/)
+The check found 12 general cards and four openlab cards. Both references
+matched the application pages. The [general call](https://careers.cern/jobs/cern-summer-student-programme-2026-member-and-non-member-state/)
+used a 2026 slug for the 2027 cycle. The [openlab call](https://careers.cern/jobs/cern-openlab-summer-student-programme-2027/)
+used its current link. Both gave January 21, 2027 at 23:59 Geneva time.
+The adapter interprets the closing instant in Europe/Zurich and excludes
+closed and expired calls. A missing deadline stays unknown.
 
-The 2027 calls both close January 21 at 23:59 Geneva time. The general call lists June 14 as its ideal start and openlab lists June 21. Both careers pages specify a net allowance of CHF 94 per calendar day, CERN insurance subject to the stated exceptions and possible travel reimbursement depending on circumstances. Candidates must remain enrolled at bachelor's or master's level throughout the placement, have completed six semesters by the start of summer, have good English and meet CERN's restrictions on prior work and programme participation. The general call includes member and non-member states. Openlab separately confirms applicants of all nationalities in its 2027 FAQ. The careers cards' filter labels are unsuitable for inferring citizenship eligibility, so the published records leave individual country codes unspecified. [General 2027 call](https://careers.cern/jobs/cern-summer-student-programme-2026-member-and-non-member-state/) · [Openlab 2027 call](https://careers.cern/jobs/cern-openlab-summer-student-programme-2027/) · [CERN openlab FAQ](https://openlab.cern/faqs-summer-student-programme/)
+The reference determines the ID. Repeated cards collapse to one call.
+The adapter preserves creation and first-seen dates and advances the
+update time only for changed content. CERN Careers is the attribution.
+Discipline filters cannot establish country eligibility. External forms,
+unrelated jobs and other programmes fall outside the source.
 
-The reviewed publisher responses permit the scoped careers paths under the captured robots policy. The publisher's careers privacy page links privacy notices and audiovisual terms. The adapter uses plain factual fields and original summaries and links to the publisher. Application forms, external recruitment systems, site assets and other CERN career programmes are outside the collection frontier. [Publisher privacy and media notices](https://careers.cern/privacy-policy/) · [Programme capture](https://github.com/YouthOpps/ai-workspace/actions/runs/44490215147) · [Detail capture](https://github.com/YouthOpps/ai-workspace/actions/runs/44492847737)
+The [ordinary workflow](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-cern-summer-studentships.yml)
+runs daily at 08:41 UTC in the CERN Careers queue. It checks robots for
+the actual bot and targets, including redirects. Requests wait at least
+12.2 seconds after completion, with 30 seconds between inventory requests.
+Publisher delays and active quotas take precedence. The workflow saves
+timing before acquiring a publication token.
 
-A refresh requests robots, one complete inventory page and both reviewed details. The publisher has no verified incremental signal for this scope. The adapter requires original state continuity across research, native QA and publication. It retains the physical and inventory pacing floors, holds and embargoes and checks current access before each request. A failed response leaves the last good published dataset intact.
-
-The production workflow uses the source's 08:41 UTC slot. On its approved merge, it runs `python -B adapters/cern-summer-studentships/adapter.py --publish` and atomically updates the source's dataset and metadata, removing records after their verified Geneva cutoff. The sole native nonpublishing test runs through the reviewed GitHub Actions scope using `python -B adapters/cern-summer-studentships/test_adapter.py`. Production requires the exact accepted native state. [Integration issue](https://github.com/YouthOpps/data-pipeline/issues/459)
-
-The original hosted test emitted both CERN records. The current website consumer accepted
-the complete output and the expiry-filtered output. The first production run verifies and
-downloads the exact retired native owner's pacing artifact and carries its journal forward.
-Subsequent runs restore the newest authenticated producer attempt. An unresolved state or
-missing artifact stops the next attempt before collection.
-[Native test](https://github.com/YouthOpps/data-pipeline/actions/runs/44506400577/job/135499040343) · [Approved transition](https://github.com/YouthOpps/data-pipeline/issues/459#issuecomment-7006688911)
-
-The December inventory moved the openlab call to its 2027 URL while the general call retained its older URL slug. The adapter now admits exactly the two detail URLs established by the complete current inventory, after matching programme identity and cycle. It reevaluates the actual current robots response against those targets in a durable policy transaction before enabling any detail request. Unknown paths, mixed cycles, conflicting cards and policy failures stop collection. The complete original history and timing constraints from the reviewed inventory observation remain intact. [Repair evidence](https://github.com/YouthOpps/data-pipeline/issues/552) · [Inventory observation](https://github.com/YouthOpps/data-pipeline/actions/runs/47184703137)
-
-The repair native test retrieved both current 2027 calls in four complete responses; the original test and independent full-body replay passed, and the current website consumer accepted both complete and expiry-filtered records. The first repaired normal run transfers the exact retired native owner’s complete pacing artifact only after the previously failed normal owner, with exact job chronology. Later normal attempts restore their own newest artifact, without falling back to this repair seed. [Repair native test](https://github.com/YouthOpps/data-pipeline/actions/runs/47188589169)
+The workflow publishes the source pair atomically on success. A partial
+scan or access refusal preserves the last good records and success time.
+If an earlier successful pair exists, failure updates only its metadata.
+An empty inventory requires explicit closure evidence. The filter's
+generic no-results message also appears alongside active calls.
