@@ -8,7 +8,9 @@ import time
 
 from common import data_source, timing
 from common.robots import Blocked
-from .get_data import AdapterError, Publisher, SOURCE_ID, get_data
+from .get_data import (
+    AdapterError, IsolatedRefusal, Publisher, SOURCE_ID, get_data,
+)
 from .publish import format_records, metadata, utc_now
 
 ARTIFACT = "be-fulbright-belgium-luxembourg-timing"
@@ -22,12 +24,16 @@ def collect(folder):
     previous = timing.restore(385542555, ARTIFACT)
     baseline = data_source.snapshot(SOURCE_ID)
     info = data_source.read(SOURCE_ID, baseline, "metadata.json", {})
-    timing.apply(client.limiter, previous, info, info.get("timing", {}))
+    saved = info.get("timing", {})
+    timing.apply(client.limiter, previous, info, saved)
+    refusal = previous.get("refusal") or saved.get("refusal")
     attempt = utc_now()
     step = "HTTP access"
     state = "failed"
     result = {"baseline": baseline, "attempt": attempt}
     try:
+        if refusal:
+            raise Blocked("Retained publisher restriction: " + refusal)
         response = client.check_access()
         step = "robots"
         client.check_robots(response)
@@ -40,6 +46,8 @@ def collect(folder):
     except Exception as error:
         if isinstance(error, Blocked):
             state = "blocked"
+            if not isinstance(error, IsolatedRefusal):
+                refusal = refusal or str(error)
         message = f"{step}: {type(error).__name__}"
         if isinstance(error, (AdapterError, Blocked)):
             message += f" ({error})"
@@ -47,6 +55,8 @@ def collect(folder):
         print(state, message, flush=True)
     finally:
         backup = timing.snapshot(client.limiter)
+        if refusal:
+            backup["refusal"] = refusal
         (folder / "timing.json").write_text(json.dumps(backup))
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             print("timing=ready", file=out)

@@ -24,8 +24,8 @@ offers remain programme overviews. The commission delegates external catalogues
 and university admission to their respective providers.
 
 The scan retained 31 LL.M. offers, five US-facing programmes and one Belgian
-secondary educator SUSI call. The educator call identifies 8 January 2027 as the closing day and links to
-the 2027 form. Incoming annual windows and rolling
+secondary educator SUSI call. The educator call identifies 8 January 2027 as
+the closing day and links to the 2027 form. Incoming annual windows and rolling
 institutional grants have no year-specific deadline. The adapter excludes
 explicit closures and expired calls, uses exact clocks when stated and keeps
 date-only calls through the Brussels calendar day.
@@ -36,6 +36,10 @@ The shared client checks robots and each route with YouthOppsBot. The source
 keeps at least 12.2 seconds between requests and 30 seconds between inventory
 pages, including retries. The workflow combines current metadata with the last
 trusted timing backup and uploads timing before requesting a publication token.
+A challenge, login requirement or explicit prohibition is retained in both
+timing sources and stops later requests while the restriction applies. An
+unexplained HTTP 401, 403 or 451 stops the run and preserves any publisher
+cooldown.
 
 WordPress IDs, Elementor partner IDs and the two Boas suffixes preserve
 identity. Refreshes retain first-seen and creation times and update modification

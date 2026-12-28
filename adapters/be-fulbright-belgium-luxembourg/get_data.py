@@ -26,6 +26,10 @@ PUBLISHER_TYPE = "commission"
 ATTRIBUTION = "Fulbright Commission for Belgium and Luxembourg"
 
 
+class IsolatedRefusal(Blocked):
+    """An unexplained HTTP refusal stops this run without a permanent lock."""
+
+
 class Publisher(Client):
     """Apply the commission's minimum gaps even with explicit rate headers."""
 
@@ -79,18 +83,41 @@ class Publisher(Client):
                                 limit.strikes - 1
                             )
                         )
+                    if headers.get("WWW-Authenticate"):
+                        raise Blocked(f"Authentication required at {path}")
+                    if headers.get("cf-mitigated") == "challenge":
+                        raise Blocked(f"Publisher challenge at {path}")
                     body = response.read()
                     if body.startswith(b"\x1f\x8b"):
                         body = gzip.decompress(body)
-                    if headers.get("cf-mitigated") == "challenge" or re.search(
-                        rb"<title[^>]*>\s*(?:Just a moment|Access denied|"
-                        rb"Verify you are human|Request blocked)|"
+                    if re.search(
+                        rb"<(?:title|h1)[^>]*>\s*(?:Just a moment|"
+                        rb"Verify you are human|"
+                        rb"Checking your browser)|"
                         rb"cf-challenge|/cdn-cgi/challenge-platform/|"
                         rb"verify (?:that )?you are human|captcha required|"
                         rb"<form[^>]*id=[\x22\x27]loginform",
                         body, re.I,
                     ):
                         raise Blocked(f"Publisher challenge at {path}")
+                    if re.search(
+                        rb"(?:authentication|login|sign[ -]in) "
+                        rb"(?:is )?required|"
+                        rb"(?:please|must) (?:log|sign) in|"
+                        rb"(?:log|sign) in to (?:continue|access|view)",
+                        body, re.I,
+                    ):
+                        raise Blocked(f"Login required at {path}")
+                    if status in (401, 403, 451):
+                        notice = PublicHtml(body.decode("utf-8", "replace"))
+                        check_policy(clean_text(notice.root.text()))
+                        raise IsolatedRefusal(f"HTTP {status} at {path}")
+                    if re.search(
+                        rb"<(?:title|h1)[^>]*>\s*"
+                        rb"(?:Access denied|Request blocked)",
+                        body, re.I,
+                    ):
+                        raise Blocked(f"Publisher refusal at {path}")
                 if status in (301, 302, 303, 307, 308) and re.search(
                     r"/(?:wp-login\.php|login|sign-in)(?:[/?#]|$)",
                     headers.get("Location", ""), re.I,
