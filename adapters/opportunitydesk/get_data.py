@@ -445,8 +445,15 @@ def _past_event(title, blocks, now):
             month, start, end, year = span.groups()
             days = (_day(f"{month} {start} {year}"),
                     _day(f"{month} {end} {year}"))
-            if re.search(r"\d{4}", schedule[span.end():]):
-                return False
+            # A venue may follow the range. Other schedule text is unresolved.
+            remainder = schedule[span.end():]
+            if remainder:
+                venue = re.fullmatch(r",?\s+at\s+[\w .,'’&-]+", remainder, re.I)
+                if not venue or re.search(
+                    rf"\d|{MONTH}|\b(?:session|TBC|TBD|pending)\b",
+                    remainder, re.I
+                ):
+                    return False
         else:
             dates = list(DATE.finditer(schedule))
             if not dates or len(dates) > 2:
