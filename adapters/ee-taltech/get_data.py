@@ -385,8 +385,17 @@ def parse_inventory(page, document):
                 "closed": is_closed,
                 "evidence": [evidence, *links],
             }
-    if not records or count + faq != len(nodes(main, "div", "card")):
+    if count + faq != len(nodes(main, "div", "card")):
         raise ValueError("Incomplete seasonal inventory")
+    if not records:
+        # A published calendar can precede the award accordions.
+        has_awards = any(
+            "paragraph--accordion" in article.attrs.get("class", "").split()
+            and not any(n.text() == "KKK" for n in nodes(article, "h2"))
+            for article in nodes(main, "article")
+        )
+        if not window or has_awards:
+            raise ValueError("Incomplete seasonal inventory")
     print(page, count, "awards,", faq, "FAQs,", len(records), "statutes")
     return list(records.values())
 
