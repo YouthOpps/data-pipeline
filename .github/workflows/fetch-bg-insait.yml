@@ -36,7 +36,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Preserve publisher timing
-        if: always()
+        if: always() && steps.collect.outputs.timing_ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: bg-insait-timing

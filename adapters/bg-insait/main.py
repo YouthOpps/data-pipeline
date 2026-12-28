@@ -20,8 +20,7 @@ def collect(directory):
     error = None
     state = "success"
     records = None
-    baseline = None
-    previous = {}
+    restored = False
     try:
         backup = timing.restore(378390055, "bg-insait-timing")
         timing.apply(publisher.limit, backup)
@@ -30,6 +29,7 @@ def collect(directory):
         previous = data_source.read(SOURCE_ID, baseline, "metadata.json", {})
         timing.apply(publisher.limit, previous.get("timing", {}))
         old = data_source.read(SOURCE_ID, baseline, "data.json", [])
+        restored = True
         stage = "access and robots"
         if publisher.limit.retry_at > time.time():
             raise RuntimeError("Publisher cooldown is still active")
@@ -47,12 +47,15 @@ def collect(directory):
             reason += " " + str(exc).split("?")[0][:160]
         error = f"{stage} {path} {reason}".strip()
         print(error)
-    finally:
-        waits = timing.snapshot(publisher.limit)
-        (directory / "timing.json").write_text(
-            json.dumps(waits), encoding="utf-8"
-        )
-    if baseline is not None and (not error or previous.get("last_success_at")):
+        if not restored:
+            return 1
+    waits = timing.snapshot(publisher.limit)
+    (directory / "timing.json").write_text(
+        json.dumps(waits), encoding="utf-8"
+    )
+    with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+        print("timing_ready=true", file=output)
+    if not error or previous.get("last_success_at"):
         result = dict(
             baseline=baseline, previous=previous, records=records,
             attempt=attempt, timing=waits, error=error, state=state,
