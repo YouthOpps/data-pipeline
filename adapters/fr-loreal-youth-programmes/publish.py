@@ -94,6 +94,8 @@ def check_indexing(page, headers):
                 continue
             if sep:
                 applies = agent.strip() in ('*', 'youthoppsbot', 'youthopps')
+            else:
+                rule = part
             if applies and rule.strip() in ('none', 'noindex'):
                 raise Blocked('Programme page declines indexing')
 
