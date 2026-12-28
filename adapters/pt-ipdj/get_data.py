@@ -1,0 +1,1151 @@
+"""Public IPDJ programmes, news and training sessions."""
+
+from datetime import datetime, timezone
+import gzip
+import hashlib
+import json
+from html.parser import HTMLParser
+from http.client import HTTPException
+import re
+import time
+import unicodedata
+from urllib.error import HTTPError
+import urllib.parse
+from urllib.request import Request
+from zoneinfo import ZoneInfo
+
+from common import http_access, timing
+from common.rate_limit import _retry_delay
+from common.robots import Blocked
+
+SOURCE_ID = "pt-ipdj"
+SOURCE_URL = "https://ipdj.gov.pt/candidaturas"
+WEBSITE_URL = "https://ipdj.gov.pt/"
+LANGUAGE = "pt"
+PUBLISHER_COUNTRY = "PT"
+PUBLISHER_TYPE = "public-body"
+ATTRIBUTION = (
+    "Instituto Português do Desporto e Juventude https://ipdj.gov.pt/ "
+    "and the named programme administrators"
+)
+
+
+class Node:
+    """Minimal HTML tree retaining official links and structural boundaries."""
+
+    def __init__(self, tag="", attrs=()):
+        self.tag = tag
+        self.attrs = dict(attrs)
+        self.children = []
+
+    def text(self):
+        if self.tag in ("script", "style"):
+            return ""
+        parts = []
+        for child in self.children:
+            parts.append(child.text() if not isinstance(child, str) else child)
+        return " ".join(" ".join(parts).split())
+
+    def walk(self):
+        yield self
+        for child in self.children:
+            if not isinstance(child, str):
+                yield from child.walk()
+
+
+class PublisherHTML(HTMLParser):
+    """Small structural parser retaining the publisher's content boundaries."""
+
+    def __init__(self, document):
+        super().__init__(convert_charrefs=True)
+        self.root = Node()
+        self.stack = [self.root]
+        self.feed(document)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        node = Node(tag, attrs)
+        self.stack[-1].children.append(node)
+        if tag not in (
+            "area",
+            "base",
+            "br",
+            "col",
+            "embed",
+            "hr",
+            "img",
+            "input",
+            "link",
+            "meta",
+            "param",
+            "source",
+            "track",
+            "wbr",
+        ):
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, 0, -1):
+            if self.stack[index].tag == tag:
+                del self.stack[index:]
+                break
+
+    def handle_data(self, data):
+        self.stack[-1].children.append(data)
+
+
+def nodes(node, tag=None, class_name=None):
+    return [
+        n
+        for n in node.walk()
+        if (tag is None or n.tag == tag)
+        and (
+            class_name is None or class_name in n.attrs.get("class", "").split()
+        )
+    ]
+
+
+def one(values, description):
+    if len(values) != 1:
+        raise AdapterError("Expected one " + description, "parse")
+    return values[0]
+
+
+class AdapterError(Exception):
+    def __init__(self, message, stage="parse", status=None):
+        super().__init__(message)
+        self.stage, self.status = stage, status
+
+def utc_now():
+    return (
+        datetime.now(timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+def document_root(text, complete=True):
+    if complete and not re.search(
+        r"</body\s*>\s*</html\s*>\s*(?:<!--[\s\S]*?-->\s*)*$", text, re.I
+    ):
+        raise AdapterError("Incomplete public HTML", "parse")
+    root = PublisherHTML(text).root
+    title = " ".join(n.text() for n in nodes(root, "title")).lower()
+    if re.match(
+        r"just a moment|access denied|attention required|"
+        r"checking your browser|verify you are human",
+        title,
+    ):
+        raise Blocked("Publisher access challenge")
+    return root
+
+
+def make_record(
+    title,
+    url,
+    categories,
+    kind="opportunity",
+    published_at=None,
+    tags=None,
+    host_countries=None,
+    method="editorial-review",
+    evidence=None,
+):
+    now = utc_now()
+    return {
+        "id": hashlib.sha256(f"{SOURCE_ID}|{url}".encode()).hexdigest()[:24],
+        "title": title,
+        "url": url,
+        "source": SOURCE_ID,
+        "source_url": SOURCE_URL,
+        "published_at": published_at,
+        "summary": "",
+        "tags": tags or [],
+        "location": None,
+        "deadline": None,
+        "language": LANGUAGE,
+        "category": categories[0],
+        "categories": categories,
+        "kind": kind,
+        "host_countries": host_countries or [],
+        "eligible_countries": [],
+        "publisher_country": PUBLISHER_COUNTRY,
+        "created_at": now,
+        "updated_at": now,
+        "first_seen_at": now,
+        "last_seen_at": now,
+        "last_checked_at": now,
+        "status": "unknown",
+        "classification": {
+            "method": method,
+            "status": "unknown" if categories == ["other"] else "classified",
+            "evidence": evidence or [],
+        },
+    }
+
+
+NEWS_URL = WEBSITE_URL + "noticias"
+PROGRAMMES_URL = WEBSITE_URL + "programas"
+MONTHS = {
+    name: number
+    for number, name in enumerate(
+        (
+            "janeiro",
+            "fevereiro",
+            "marco",
+            "abril",
+            "maio",
+            "junho",
+            "julho",
+            "agosto",
+            "setembro",
+            "outubro",
+            "novembro",
+            "dezembro",
+        ),
+        1,
+    )
+}
+
+
+def folded(text):
+    return "".join(
+        c
+        for c in unicodedata.normalize("NFD", text.lower())
+        if not unicodedata.combining(c)
+    )
+
+
+def public_url(value):
+    """Admit discovered public HTML routes, never forms or delegated hosts."""
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        path = urllib.parse.unquote(parsed.path)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != "ipdj.gov.pt"
+            or parsed.username
+            or parsed.password
+            or parsed.port
+            or parsed.query
+            or ".." in path.split("/")
+            or "\\" in path
+            or not path.startswith("/")
+            or path.startswith(("/c/", "/o/", "/group/", "/web/"))
+            or re.match(r"/(?:login|logout|registo|autentic)", path, re.I)
+        ):
+            raise ValueError()
+    except ValueError:
+        raise AdapterError(
+            "Unsupported official public route", "access"
+        ) from None
+    return urllib.parse.urlunsplit(parsed._replace(fragment=""))
+
+
+def classify(title):
+    value = folded(title)
+    if re.search(
+        r"\b(?:webinares?|seminarios?|conferencias?|cursos?|workshops?|"
+        r"modulo\s+\d)\b",
+        value,
+    ):
+        return "training"
+    for pattern, category in (
+        (r"voluntari|campo.s?.de.trabalho", "volunteering"),
+        (r"estagio|inov contacto|pejene", "internships"),
+        (r"bolsa", "scholarships"),
+        (r"premio|concurso|jovens criadores", "competitions"),
+        (r"apoio|financia|associa-te|arribar|instalacoes|pndpt", "grants"),
+        (
+            r"formacao|formar|curso|oficina|workshop|summit|academia|lideranc|"
+            r"webinar|seminario|conferencia|simposio|capacitacao",
+            "training",
+        ),
+    ):
+        if re.search(pattern, value):
+            return category
+    return "other"
+
+
+def application_dates(text, context_year=None):
+    """Keep dates without an explicit year or unambiguous closing unset."""
+    value = folded(text)
+    closings = set()
+    pattern = (
+        r"(?:(?:candidaturas|inscricoes)\s+"
+        r"(?:(?:estao|encontram-se)\s+)?(?:abertas\s*)?"
+        r"(?:(?:estao a )?decorre[m]?\s+(?:aqui\s+)?|(?:podem|devem) ser "
+        r"(?:apresentadas|formalizadas)\s+)?"
+        r",?\s*(?:ate|terminam(?:\s+em)?|encerram(?:\s+em)?)"
+        r"|candidaturas\s+para atribuicao de bolsas\s+ate"
+        r"|candidaturas\s+podem ser realizadas "
+        r"aqui\s*,\s*de\s+\d{1,2}\s+de\s+[a-z]+\s+a"
+        r"|periodo de "
+        r"candidaturas?\s*(?:\d{4}(?:-\d{4})?)?\s*:\s*decorreu\s+ate"
+        r"|prazo(?:\s+limite)?\s+(?:de|para)\s+(?:candidaturas?|inscric(?:ao|"
+        r"oes))"
+        r"\s+(?:termina(?:\s+em)?|encerra(?:\s+em)?|ate)"
+        r"|(?:candidaturas|inscricoes)\s+(?:decorrem|estao abertas)\s+de\s+"
+        r"\d{1,2}(?:\s+de\s+[a-z]+(?:\s+de\s+\d{4})?)?\s+(?:a|ate))\s+"
+        r"(?:(?:ao\s+)?(?:proximo\s+)?dia\s+)?"
+        r"(?:as\s+\d{1,2}[h:]\d{2}\s+(?:de|do dia)\s+)?"
+        r"(\d{1,2})(?:\s+de\s+|/)([a-z]+|\d{1,2})"
+        r"(?:(?:\s+de\s+|/)(\d{4}))?"
+    )
+    matches = list(re.finditer(pattern, value))
+    # A date range qualifies only when its predicate explicitly opens
+    # applications.
+    reverse = (
+        r"de\s+\d{1,2}(?:\s+de\s+[a-z]+)?\s+a\s+"
+        r"(\d{1,2})\s+de\s+([a-z]+)(?:\s+de\s+(\d{4}))?\s*,\s*"
+        r"(?:(?:estao abertas|decorre o periodo de)\s+)?(?:as\s+)?candidaturas"
+    )
+    matches.extend(re.finditer(reverse, value))
+    date_end = r"(\d{1,2})\s+de\s+([a-z]+)(?:\s+de\s+(\d{4}))?"
+    date_start = r"\d{1,2}(?:\s+de\s+[a-z]+(?:\s+de\s+\d{4})?)?"
+    # Bound qualifiers to the application noun; subordinate event/project
+    # clauses
+    # must not turn their execution dates into application deadlines.
+    qualifier = (
+        r"(?:(?!\b(?:que|execucao|decorrem|decorre|decorrera)\b)"
+        r"[^.!?;]){0,180}?"
+    )
+    matches.extend(
+        re.finditer(
+            r"(?:candidaturas|inscricoes)"
+            + qualifier
+            + r"\s+(?:decorrem|decorre|decorrera)\s+(?:entre|de)\s+"
+            + date_start
+            + r"\s+(?:e|a)\s+"
+            + date_end,
+            value,
+        )
+    )
+    matches.extend(
+        re.finditer(
+            r"(?:periodo de inscricoes)"
+            + qualifier
+            + r", que decorre entre\s+"
+            + date_start
+            + r"\s+e\s+"
+            + date_end,
+            value,
+        )
+    )
+    matches.extend(
+        re.finditer(
+            r"(?:candidaturas|inscricoes)"
+            + qualifier
+            + r"\s+(?:foi|foram) prorrogad[oa]s?\s+ate\s+"
+            + r"(?:(?:ao\s+)?(?:proximo\s+)?dia\s+)?"
+            + date_end,
+            value,
+        )
+    )
+    matches.extend(
+        re.finditer(
+            r"estao abertas,\s+ate\s+(?:(?:ao\s+)?(?:proximo\s+)?dia\s+)?"
+            + date_end
+            + r",\s+as candidaturas",
+            value,
+        )
+    )
+    for match in matches:
+        day, month, year = match.groups()
+        year = year or context_year
+        if not year:
+            continue
+        try:
+            number = int(month) if month.isdigit() else MONTHS[month]
+            closings.add(
+                datetime(int(year), number, int(day)).date().isoformat()
+            )
+        except (ValueError, KeyError):
+            continue
+    return closings
+
+
+def application_deadline(text, context_year=None):
+    closings = application_dates(text, context_year)
+    return next(iter(closings)) if len(closings) == 1 else None
+
+
+def material_facts(text):
+    """Extract funding and entry conditions beyond the introduction."""
+    normalized = folded(text)
+    facts = []
+    patterns = (
+        (
+            "Published funding: ",
+            r"\d[\d., ]*\s*(?:eur\b|€|euros?\b)|financiamento|dotacao",
+        ),
+        (
+            "Published eligibility: ",
+            r"destinatarios|beneficiarios|podem candidatar|idades?\s|ensino "
+            r"basico|requisitos|criterios de selecao|direitos dos|residencia|"
+            r"experiencia|qualquer jovem|independentemente|\d+ (?:a|aos) \d+ "
+            r"anos",
+        ),
+    )
+    for label, pattern in patterns:
+        for match in re.finditer(pattern, normalized):
+            excerpt = text[
+                max(0, match.start() - 100) : match.end() + 180
+            ].strip()
+            fact = label + excerpt
+            if fact not in facts:
+                facts.append(fact)
+    return facts
+
+
+def article_content(root, url):
+    articles = nodes(root, "article")
+    content = articles or nodes(root, "main")
+    main = one(content, f"content at {url}")
+    title = one(nodes(main, "h1"), "article title").text()
+    return title, [main]
+
+
+def parse_detail(root, url, programme=False):
+    canonical = [
+        link.attrs["href"]
+        for link in nodes(root, "link")
+        if "canonical" in link.attrs.get("rel", "").split()
+        and link.attrs.get("href")
+    ]
+    if canonical:
+        url = public_url(
+            urllib.parse.urljoin(url, one(canonical, "canonical URL"))
+        )
+    programme = programme or "/noticias/" not in url
+    title, blocks = article_content(root, url)
+    text = " ".join(block.text() for block in blocks)
+    if not title or not text:
+        raise AdapterError("Incomplete official detail: " + url, "parse")
+    value = folded(text)
+    # Require an applicant/participant offer; a navigation label is
+    # insufficient.
+    if not re.search(
+        r"candidatur|candidatar\b|inscric|inscrev|participar\b|participe\b|"
+        r"destinatari|beneficiari|requerer\b|destina-se|destinam-se|aberto ao "
+        r"publico|sao destinadas|podem usufruir|promove, no proximo|junte-se a "
+        r"nos|podem dirigir as suas sugestoes|aceda aqui ao programa do evento",
+        value,
+    ) and not (
+        programme
+        and re.search(
+            r"apoio formativo|bolsas individuais|apoio ao empreendedorismo|"
+            r"formacao destinado",
+            value,
+        )
+    ):
+        return None
+    category = classify(title)
+    if category == "other":
+        category = classify(
+            " ".join(n.text() for b in blocks for n in nodes(b, "h2"))
+        )
+    kind = "programme-overview" if programme else "opportunity"
+    if category == "grants" and re.search(
+        r"associac|entidades|organizac|municip", value
+    ):
+        kind = "institutional-grant"
+    record = make_record(
+        title,
+        url,
+        [category],
+        kind=kind,
+        method="publisher-html",
+        evidence=[ATTRIBUTION, "Live official content: " + url]
+        + material_facts(text),
+    )
+    paragraphs = [
+        n.text() for b in blocks for n in nodes(b, "p") if len(n.text()) > 60
+    ]
+    summary = " ".join(paragraphs[:2]) or text
+    record["summary"] = (
+        summary[:480].rsplit(" ", 1)[0] if len(summary) > 480 else summary
+    )
+    record["summary_language"] = LANGUAGE
+    record["deadline"] = application_deadline(text)
+    today = datetime.now(ZoneInfo("Europe/Lisbon")).date().isoformat()
+    if completed_event(title, value, today):
+        return None
+    elif record["deadline"] and record["deadline"] < today:
+        record["status"] = "expired"
+    elif closed(value):
+        record["status"] = "expired"
+    # Publication and event dates are not application deadlines.
+    return record
+
+
+def offer_units(blocks):
+    """Flatten prose boundaries without repeating nested list/paragraph text."""
+    result = []
+    for block in blocks:
+        for node in block.walk():
+            if node.tag in ("p", "h2", "h3", "h4") or (
+                node.tag == "li"
+                and not nodes(node, "p")
+                and len(nodes(node, "li")) == 1
+            ):
+                if node.text() and not folded(node.text()).startswith(
+                    "atualizado em:"
+                ):
+                    result.append((node.tag, node.text()))
+    return result
+
+
+def edition_year(title, units):
+    years = set(re.findall(r"\b20\d{2}\b", title))
+    if not years:
+        text = " ".join(value for _, value in units)
+        text = re.sub(r"\b\d{1,2}/\d{1,2}/\d{4}\b", "", text)
+        years = set(re.findall(r"\b20\d{2}\b", text))
+    return next(iter(years)) if len(years) == 1 else None
+
+
+def section_marker(text):
+    value = folded(text)
+    if value.startswith("webinar ") and ":" in value and len(text) <= 240:
+        if "papel dos municipios" in value:
+            return "municipalities", text
+        if "papel dos clubes e associacoes" in value:
+            return "clubs-associations", text
+        return re.sub(r"\W+", "-", value).strip("-"), text
+    module = re.match(r"modulo\s+(\d+)\s*[-–]\s*(.+)", value)
+    if module:
+        key = "module-" + module[1]
+        for pattern, legacy in (
+            ("enraizar a mudanca", "enraizar-mudanca"),
+            ("orientacao sexual", "oiec"),
+            ("mutilacao genital", "fgm"),
+        ):
+            if pattern in module[2]:
+                key = legacy
+        return key, text
+    if value.startswith("premio boas praticas | associativismo "):
+        audience = value.split(" | ", 1)[1]
+        key = {
+            "associativismo juvenil": "youth-associations",
+            "associativismo estudantil": (
+                "higher-education-student-associations"
+            ),
+        }.get(audience, re.sub(r"\W+", "-", audience).strip("-"))
+        # Some list items contain the explanatory paragraph in the same element.
+        if "associativismo juvenil" in audience:
+            key = "youth-associations"
+        elif "associativismo estudantil" in audience:
+            key = "higher-education-student-associations"
+        return key, text.split(" Reconhece", 1)[0]
+    if len(text) <= 240 and (
+        value.startswith("programa de apoio")
+        or re.match(r"PA[A-Z]+\s*\|", text)
+    ):
+        code = re.search(r"\b(PA[A-Z]+)\b", text)
+        if code:
+            return code[1].lower(), text.split(" – ", 1)[0]
+    return None
+
+
+def split_offers(root, record):
+    """Split independently selectable modules, regions and funding tracks."""
+    _, blocks = article_content(root, record["url"])
+    units = offer_units(blocks)
+    year = edition_year(record["title"], units)
+    independent_modules = re.search(
+        r"inscricao nao e obrigatoria para todos os modulos|inscrever-se nas "
+        r"sessoes",
+        folded(" ".join(text for _, text in units)),
+    )
+    common, sections = [], {}
+    current = None
+    pending_date = ""
+    for tag, text in units:
+        if tag in ("h3", "h4") and re.match(r"\d{1,2} de [^|]+\|", text):
+            pending_date = text
+            continue
+        marker = section_marker(text)
+        if folded(text).startswith("modulo ") and not independent_modules:
+            marker = None
+        if marker:
+            key, label = marker
+            current = sections.setdefault(key, {"label": label, "facts": []})
+            if pending_date:
+                current["facts"].append(pending_date)
+                pending_date = ""
+            current["facts"].append(text)
+        elif folded(text) in (
+            "premios por regiao",
+            "premios por regiao:",
+            "como candidatar-se",
+            "divulgacao dos vencedores",
+        ):
+            current = None
+            common.append(text)
+        elif current is not None:
+            current["facts"].append(text)
+        else:
+            common.append(text)
+    value = folded(record["title"])
+    if value == "namorar com fair play":
+        common, sections = [], {}
+        current = None
+        edition = None
+        for tag, text in units:
+            label = folded(text)
+            if label == "modalidade 1":
+                current = sections.setdefault(
+                    "entidades", {"label": "Entidades", "facts": []}
+                )
+            elif label == "inscricoes":
+                current = sections.setdefault(
+                    "voluntariado", {"label": "Voluntariado", "facts": []}
+                )
+            elif label == "modalidade 2":
+                current = None
+            elif label == "financiamento da modalidade 1":
+                current = sections.get("entidades")
+            elif label == "mais informacoes":
+                current = None
+            elif current is not None:
+                current["facts"].append(text)
+                if "candidaturas" in label:
+                    years = set(re.findall(r"\b20\d{2}\b", text))
+                    if len(years) == 1:
+                        edition = years.pop()
+            else:
+                common.append(text)
+        if edition:
+            for key, section in sections.items():
+                section["legacy"] = (
+                    "Namorar com Fair Play — "
+                    + key
+                    + " — "
+                    + edition
+                    + "::::::::"
+                )
+    if "apoio financeiro" in value and "desporto federado" in value:
+        common, sections, current = [], {}, None
+        for tag, text in units:
+            if tag == "h3":
+                key = re.sub(r"\W+", "-", folded(text)).strip("-")
+                current = sections.setdefault(key, {"label": text, "facts": []})
+            elif current is None:
+                common.append(text)
+            else:
+                current["facts"].append(text)
+        for section in sections.values():
+            facts = " ".join(section["facts"])
+            edition = re.search(
+                r"período de candidatura\s+(\d{4}(?:-\d{4})?)", facts, re.I
+            )
+            label = folded(section["label"])
+            legacy = None
+            if edition and label == "atividades regulares":
+                legacy = (
+                    "Apoio à atividade regular das federações — " + edition[1]
+                )
+            elif (
+                edition
+                and label == "organizacao de eventos desportivos internacionais"
+            ):
+                legacy = (
+                    "Apoio à organização de eventos desportivos internacionais "
+                    "— "
+                    + edition[1]
+                )
+            elif (
+                edition
+                and label == "deslocacoes de e para as regioes autonomas"
+            ):
+                legacy = "Deslocações às Regiões Autónomas — época " + edition[
+                    1
+                ].replace("-", "/")
+            if legacy:
+                section["legacy"] = legacy + "::::::::"
+    if not sections and "academias" in value and "regionais" in value:
+        common = []
+        for tag, paragraph in units:
+            if tag != "p":
+                continue
+            current = None
+            date = re.search(r"No dia \d{1,2} de \w+", paragraph)
+            for sentence in re.split(r"(?<=[.!?])\s+", paragraph):
+                match = re.search(
+                    r"sessão(?: regional)? (?:do|de|da) ([^,.]+?)"
+                    r"(?= (?:realiza|acontece)|,)",
+                    sentence,
+                    re.I,
+                )
+                if match:
+                    label = match[1]
+                    key = re.sub(r"\W+", "-", folded(label)).strip("-")
+                    if key == "lisboa-e-vale-do-tejo":
+                        key = "lvt"
+                    current = sections.setdefault(
+                        key, {"label": label, "facts": []}
+                    )
+                    if date:
+                        current["facts"].append(date[0])
+                if current is not None:
+                    current["facts"].append(sentence)
+                else:
+                    common.append(sentence)
+    if not sections and "festival politica" in value:
+        common = []
+        for _, paragraph in units:
+            for sentence in re.split(r"(?<=[.!?])\s+", paragraph):
+                match = re.search(
+                    r"edição de (.+?)(?= do Festival| serão)", sentence
+                )
+                if match:
+                    label = match[1]
+                    key = re.sub(r"\W+", "-", folded(label)).strip("-")
+                    sections[key] = {"label": label, "facts": [sentence]}
+                else:
+                    common.append(sentence)
+    if not sections and "voluntariado" in value and "portugal vs" in value:
+        common = [text for _, text in units]
+        for _, paragraph in units:
+            match = re.search(
+                r"dias (\d{1,2}) e (\d{1,2}) de (\w+).*?nacionais da (.+?) e "
+                r"da (.+?), respetivamente",
+                paragraph,
+                re.I,
+            )
+            if not match:
+                continue
+            day1, day2, month, country1, country2 = match.groups()
+            number = MONTHS.get(folded(month))
+            if not number:
+                raise AdapterError("Unknown volunteering event month", "parse")
+            month_key = (
+                "jan",
+                "feb",
+                "mar",
+                "apr",
+                "may",
+                "jun",
+                "jul",
+                "aug",
+                "sep",
+                "oct",
+                "nov",
+                "dec",
+            )[number - 1]
+            for day, country in ((day1, country1), (day2, country2)):
+                key = {
+                    "republica da irlanda": "ireland",
+                    "hungria": "hungary",
+                }.get(
+                    folded(country),
+                    re.sub(r"\W+", "-", folded(country)).strip("-"),
+                )
+                sections[key + "-" + month_key + str(int(day))] = {
+                    "label": "Portugal vs " + country,
+                    "facts": [
+                        "Portugal vs "
+                        + country
+                        + ": "
+                        + day
+                        + " de "
+                        + month
+                        + "."
+                    ],
+                }
+    if not sections:
+        return [record]
+    shared = record["title"] + " " + " ".join(common)
+    result = []
+    for key, section in sections.items():
+        facts = " ".join(section["facts"])
+        track = dict(record)
+        track["id"] = hashlib.sha256(
+            (
+                SOURCE_ID
+                + "|"
+                + record["url"]
+                + "::"
+                + section.get("legacy", key)
+            ).encode()
+        ).hexdigest()[:24]
+        track["title"] = record["title"] + " | " + section["label"]
+        category = classify(section["label"])
+        if category == "other":
+            category = classify(record["title"])
+        kind = (
+            "programme-overview"
+            if "/noticias/" not in record["url"]
+            else "opportunity"
+        )
+        if value == "namorar com fair play":
+            category = "grants" if key == "entidades" else "volunteering"
+        if category == "grants" and re.search(
+            r"associac|entidades|organizac|municip|federac|comite",
+            folded(shared + " " + facts),
+        ):
+            kind = "institutional-grant"
+        track["category"] = category
+        track["categories"] = [category]
+        track["kind"] = kind
+        summary = facts or section["label"]
+        track["summary"] = (
+            summary[:480].rsplit(" ", 1)[0] if len(summary) > 480 else summary
+        )
+        track["classification"] = {
+            **record["classification"],
+            "status": "unknown" if category == "other" else "classified",
+            "evidence": [
+                ATTRIBUTION,
+                "Live official section: " + record["url"],
+                "Published section: " + section["label"],
+            ]
+            + material_facts(shared + " " + facts),
+        }
+        closings = application_dates(facts, year)
+        if not closings:
+            closings = application_dates(shared, year)
+        track["deadline"] = next(iter(closings)) if len(closings) == 1 else None
+        track["status"] = (
+            "expired" if closed(folded(shared + " " + facts)) else "unknown"
+        )
+        if (
+            track["deadline"]
+            and track["deadline"]
+            < datetime.now(ZoneInfo("Europe/Lisbon")).date().isoformat()
+        ):
+            track["status"] = "expired"
+        result.append(track)
+    return result
+
+
+class TransportError(RuntimeError):
+    """Opening the connection failed before a response was received."""
+
+
+class Publisher(http_access.Client):
+    """Use shared robots, redirects and pacing with bounded IPDJ retries."""
+
+    def __init__(self, *sources):
+        super().__init__(WEBSITE_URL)
+        limit = self.limiter
+        timing.apply(limit, *sources)
+        limit.physical_gap = max(12.2, getattr(limit, "physical_gap", 0))
+        limit.inventory_gap = max(30, getattr(limit, "inventory_gap", 0))
+        limit.inventory_at = getattr(limit, "inventory_at", 0)
+        limit.collect_until = float("inf")
+        self.job_end = time.time() + 6 * 3600 - 300
+
+    def _request(self, url, inventory):
+        limit = self.limiter
+        path = urllib.parse.urlsplit(url).path
+        request = Request(url, headers={"User-Agent": http_access.USER_AGENT})
+        for attempt in range(2):
+            limit.robots_delay = max(limit.robots_delay, limit.physical_gap)
+            if inventory:
+                limit.retry_at = max(limit.retry_at, limit.inventory_at)
+            if limit.quota_until > time.time():
+                limit.retry_at = max(
+                    limit.retry_at,
+                    time.time() + limit.last + limit.quota_interval
+                    - time.monotonic(),
+                )
+            if limit.retry_at + 90 > self.job_end:
+                raise RuntimeError(f"Publisher wait exceeds job window: {path}")
+            limit.wait(inventory)
+            try:
+                try:
+                    response = self.opener.open(request, timeout=90)
+                except HTTPError as error:
+                    response = error
+                except (OSError, HTTPException) as error:
+                    reason = getattr(error, "reason", error)
+                    if attempt or not inventory:
+                        raise TransportError(
+                            f"{path}: {type(reason).__name__}"
+                        ) from error
+                    continue
+                with response:
+                    status, headers = response.status, response.headers
+                    previous_until = limit.quota_until
+                    previous_gap = limit.quota_interval or 0
+                    limit.observe(status, headers)
+                    if previous_until > time.time():
+                        limit.quota_until = max(
+                            previous_until, limit.quota_until
+                        )
+                        limit.quota_interval = max(
+                            previous_gap, limit.quota_interval or 0
+                        )
+                    if status in (401, 403, 451):
+                        raise Blocked(f"HTTP {status} at {path}")
+                    if headers.get("cf-mitigated", "").lower() == "challenge":
+                        raise Blocked(f"Publisher challenge at {path}")
+                    if status == 429:
+                        if _retry_delay(headers.get("Retry-After")) is None:
+                            delay = 1800 * 2 ** min(limit.strikes - 1, 28)
+                            deadline = min(253402300799, time.time() + delay)
+                            limit.retry_at = max(limit.retry_at, deadline)
+                        limit.physical_gap = max(
+                            limit.physical_gap, min(30, limit.physical_gap * 2)
+                        )
+                        limit.inventory_gap = max(
+                            limit.inventory_gap,
+                            min(120, limit.inventory_gap * 2),
+                        )
+                    body = response.read()
+                    if body.startswith(b"\x1f\x8b"):
+                        body = gzip.decompress(body)
+                if re.search(
+                    rb"<(?:title|h1)\b[^>]*>\s*(?:access denied|request "
+                    rb"blocked|"
+                    rb"verify (?:that )?you are human|checking your browser|"
+                    rb"just a moment|attention required|human verification)|"
+                    rb"\b(?:complete|solve) (?:the )?captcha\b|"
+                    rb"\bverify (?:that )?you are human\b|"
+                    rb"\bchecking your browser\b",
+                    body, re.I,
+                ):
+                    raise Blocked(f"Publisher challenge at {path}")
+                if status in (429, 500, 502, 503, 504) and not attempt:
+                    print(f"HTTP {status} {path}, paced retry")
+                    continue
+                return status, headers, body
+            finally:
+                limit.complete(inventory)
+                now = time.time()
+                gap = max(limit.physical_gap, limit.robots_delay)
+                if limit.quota_until > now:
+                    gap = max(gap, limit.quota_interval)
+                limit.retry_at = max(limit.retry_at, now + gap)
+                if inventory:
+                    limit.inventory_at = now + limit.inventory_gap
+
+
+def read_html(client, url, inventory=False):
+    text, headers = client.get(url, inventory)
+    if "html" not in headers.get("Content-Type", "").lower():
+        raise ValueError(f"Expected HTML at {url}")
+    return document_root(text)
+
+
+def embedded(root):
+    """Decode the public Next.js payload containing the current result page."""
+    chunks = []
+    for node in nodes(root, "script"):
+        for part in node.children:
+            if not isinstance(part, str) or "self.__next_f.push(" not in part:
+                continue
+            payload, _ = json.JSONDecoder().raw_decode(
+                part.split("self.__next_f.push(", 1)[1]
+            )
+            if len(payload) < 2 or not isinstance(payload[1], str):
+                continue
+            chunks.append(payload[1])
+    return "".join(chunks)
+
+
+def listing(root):
+    stream = embedded(root)
+    for match in re.finditer(r'\{"items":\[', stream):
+        data, _ = json.JSONDecoder().raw_decode(stream, match.start())
+        if "total" in data and "page" in data:
+            return data
+    raise ValueError("Missing embedded IPDJ inventory")
+
+
+def news_inventory(read):
+    page = 1
+    items = {}
+    total = None
+    while True:
+        url = NEWS_URL if page == 1 else f"{NEWS_URL}?pagina={page}"
+        data = listing(read(url, True))
+        if total is None:
+            total = data["total"]
+        if data["total"] != total:
+            raise ValueError("News total changed during collection")
+        if data["page"] != page:
+            raise ValueError(f"Unexpected news page {page}")
+        for item in data["items"]:
+            slug = item["slug"]
+            if slug in items:
+                raise ValueError(f"Repeated news item on page {page}")
+            items[slug] = item
+        print(f"News page {page}: {len(data['items'])}, total {len(items)}")
+        if len(items) == total:
+            return items
+        if not data["items"] or len(items) > total:
+            raise ValueError("Incomplete news archive")
+        page += 1
+
+
+def completed_event(title, text, today):
+    """Use a dated event or an explicit past event, never the news date."""
+    if not re.search(
+        r"webinar|seminario|workshop|conferencia|oficina|sessao",
+        folded(title),
+    ):
+        return False
+    if re.search(r"inscricoes abertas|nova edicao|nova sessao", text):
+        return False
+    if re.search(r"\b(?:realizou-se|decorreu|teve lugar|aconteceu)\b", text):
+        return True
+    dates = set()
+    for day, month, year in re.findall(
+        r"(?:realiza-se|realizar-se-a|decorrera|tera lugar|acontece|"
+        r"webinar|sessao) (?:no dia |a |em )?"
+        r"(\d{1,2}) de ([a-z]+) de (20\d{2})\b", text
+    ):
+        if month in MONTHS:
+            dates.add(f"{year}-{MONTHS[month]:02d}-{int(day):02d}")
+    return bool(dates and max(dates) < today)
+
+
+def closed(value):
+    return bool(re.search(
+        r"(?:candidaturas|inscricoes) (?:estao |foram |ja estao )?"
+        r"(?:encerradas|fechadas|terminadas)\b|"
+        r"(?:prazo|periodo) de (?:candidatura|inscricao)s? "
+        r"(?:terminou|encerrou|decorreu)\b",
+        value,
+    ))
+
+
+def links(root, prefix):
+    return {
+        node.attrs["href"] for node in nodes(root, "a")
+        if node.attrs.get("href", "").startswith(prefix)
+    }
+
+
+def resource_items(root):
+    stream = embedded(root)
+    for match in re.finditer(r'"items":\[', stream):
+        items, _ = json.JSONDecoder().raw_decode(stream, match.end() - 1)
+        if items and "title" in items[0] and "id" in items[0]:
+            return items
+    raise ValueError("Missing embedded IPDJ resources")
+
+
+def programme_inventory(read):
+    home = read(WEBSITE_URL, True)
+    paths = links(home, "/juventude/") | links(home, "/desporto/")
+    topics = sorted(path for path in paths if path.count("/") == 2)
+    if not topics:
+        raise ValueError("Missing IPDJ resource directory")
+    urls = set()
+    for path in topics:
+        root = read(WEBSITE_URL.rstrip("/") + path, True)
+        items = resource_items(root)
+        resources = {path + "/" + item["id"] for item in items}
+        visible = links(root, path + "/")
+        if not visible.issubset(resources):
+            raise ValueError(f"Unmatched resource links at {path}")
+        count = re.search(r"(\d+) Resultados", root.text(), re.I)
+        if not count or len(resources) != int(count[1]):
+            raise ValueError(f"Incomplete resource directory {path}")
+        urls.update(resources)
+        print(f"{path}: {len(resources)} resources")
+    services = read(PROGRAMMES_URL, True)
+    service_links = links(services, "/servicos/")
+    service_count = re.search(r"(\d+) resultados?", services.text(), re.I)
+    if not service_count or int(service_count[1]) != len(service_links):
+        raise ValueError("Incomplete services directory")
+    urls.update(service_links)
+    calls = read(SOURCE_URL, True)
+    call_links = links(calls, "/candidaturas/")
+    if call_links:
+        call_count = re.search(r"(\d+) resultados?", calls.text(), re.I)
+        if not call_count or int(call_count[1]) != len(call_links):
+            raise ValueError("Incomplete applications directory")
+    urls.update(call_links)
+    if (not call_links
+            and "Sem resultados" not in calls.text()):
+        raise ValueError("Missing applications inventory")
+    return {public_url(WEBSITE_URL.rstrip("/") + url) for url in urls}
+
+
+def news_candidate(item):
+    """Retain invitations and notices about programmes across all editions."""
+    text = folded(" ".join([
+        item["title"], item.get("summary") or "", *item.get("tags", [])
+    ]))
+    if re.search(
+        r"candidat|inscri|inscrev|participa|participe|bolsa|estagio|"
+        r"voluntari|curso|formacao|oficina|workshop|summit|webinar|"
+        r"seminario|conferencia|simposio|capacitacao|encontro|concurso|"
+        r"obter apoio|financiamento|premio|convite|oportunidade|"
+        r"programa|projeto|intercambio|mobilidade|jovens|recrutamento",
+        text,
+    ):
+        return not re.search(
+            r"^(?:resultados|vencedores|entrega|balanco)|"
+            r"foram distinguid|foram premiad",
+            folded(item["title"]),
+        )
+    return False
+
+
+def get_data(client, old):
+    """Collect the complete, deduplicated detail plan."""
+    def read(url, inventory=False):
+        return read_html(client, url, inventory)
+
+    programmes = programme_inventory(read)
+    archive = news_inventory(read)
+    return detail_urls(programmes, archive, old)
+
+
+def detail_urls(programmes, archive, old):
+    prior_slugs = {
+        folded(urllib.parse.unquote(r["url"].split("/")[-1])) for r in old
+    }
+    details = set(programmes)
+    for slug, item in archive.items():
+        if news_candidate(item) or folded(urllib.parse.unquote(slug)) in (
+            prior_slugs
+        ):
+            url = NEWS_URL + "/" + urllib.parse.quote(slug, safe="%")
+            details.add(public_url(url))
+    print(f"{len(details)} candidate pages from {len(archive)} news items")
+    return sorted(details)
+
+
+def collect_details(read, details, client):
+    records, failures = [], []
+    deferred = []
+    for url in details:
+        try:
+            root = read(url)
+            record = parse_detail(root, url)
+            if record:
+                records.extend(split_offers(root, record))
+        except Blocked:
+            raise
+        except TransportError:
+            deferred.append(url)
+            print(f"Deferred transport failure: {url}")
+        except (RuntimeError, ValueError, AdapterError, OSError) as error:
+            path = urllib.parse.urlsplit(url).path
+            cause = str(error) if isinstance(error, RuntimeError) else (
+                type(error).__name__
+            )
+            failures.append(f"{path}: {cause}")
+            print(failures[-1])
+            if client.limiter.retry_at + 90 > client.job_end:
+                break
+    for url in deferred:
+        root = read(url)
+        record = parse_detail(root, url)
+        if record:
+            records.extend(split_offers(root, record))
+    if failures:
+        raise RuntimeError(f"{len(failures)} incomplete details: {failures[0]}")
+    current = [r for r in records if r["status"] != "expired"]
+    print(f"Read {len(records)}, excluded {len(records) - len(current)}")
+    return current
