@@ -273,6 +273,9 @@ def canonical_text(fragments):
 
 YEAR = re.compile(r'\b(20\d{2})\s*/\s*(\d{2}|\d{4})\b')
 NUMBER = re.compile(r'(\d+)\s*\.?\s*[ªºa]?\s*(?:data|fase|ronda)')
+NAMED_ROUND = re.compile(
+    r'^(?:ronda|fase|etapa|chamada)\b|\bextraordinári[ao]\b|'
+    r'^data (?:suplementar|adicional|especial)\b')
 WINDOW = re.compile(
     r'(\d{1,2}[-/]\d{1,2}[-/]\d{4})\s+(?:a|até|–|-)\s+'
     r'(\d{1,2}[-/]\d{1,2}[-/]\d{4})(?:\s+(?:às\s+)?'
@@ -365,7 +368,7 @@ def extract_facts(document):
         elif degree:
             heading = CLOSED.sub('', text).strip(' -–()')
             phase = None
-            if NUMBER.fullmatch(heading) or heading == 'data extraordinária':
+            if NUMBER.fullmatch(heading) or NAMED_ROUND.search(heading):
                 phase = round_id(heading)
             if heading and CLOSED.search(text):
                 phase = round_id(heading)
