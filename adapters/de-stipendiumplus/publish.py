@@ -23,7 +23,7 @@ def format_records(pages, previous):
     records = []
 
     def add(track, url, title, summary, hosts=(), training=False, event=None,
-            evidence=()):
+            evidence=(), language="en"):
         text = pages[url]
         if re.search(
             r"(?:Anmeldung|Bewerbung)\s+(?:ist\s+)?"
@@ -48,7 +48,8 @@ def format_records(pages, previous):
         category = "training" if training else "scholarships"
         record = dict(
             id=key, title=title, summary=summary, url=url, source=SOURCE,
-            source_url=HOME, language="de", publisher_country="DE",
+            source_url=HOME, language=language, summary_language="en",
+            publisher_country="DE",
             kind="opportunity" if event else "programme-overview",
             category=category, categories=[category], tags=[], location=None,
             host_countries=list(hosts), eligible_countries=[],
@@ -140,7 +141,8 @@ def format_records(pages, previous):
         add("aufstiegsstipendium", student, "Aufstiegsstipendium",
             "The federal scholarship supports a first degree for qualified "
             "workers with several years of professional experience.",
-            evidence=[url] if "Aufstiegsstipendium" in text else [])
+            evidence=[url] if "Aufstiegsstipendium" in text else [],
+            language="de")
     elif "Aufstiegsstipendium" in text:
         raise ValueError("Check relocated Aufstiegsstipendium")
 
@@ -181,7 +183,8 @@ def format_records(pages, previous):
             summary += f" Registration is expected from mid-February {year}."
         add("summer-academy-" + year, url, "Gemeinsame Sommerakademie " + year,
             summary, ["DE"] if "Bad Staffelstein" in text else [], True,
-            (start.isoformat(), end.isoformat()), evidence=[parent])
+            (start.isoformat(), end.isoformat()), evidence=[parent],
+            language="de")
 
     if years:
         raise ValueError("Missing linked academy edition")
@@ -204,7 +207,7 @@ def format_records(pages, previous):
             add("nie-wieder", url, "Nie wieder!?",
                 "Seminars and workshops for funded scholars address "
                 "antisemitism and pluralism. Separate evening events "
-                "welcome the public.", training=True)
+                "welcome the public.", training=True, language="de")
     if len({item["id"] for item in records}) != len(records):
         raise ValueError("Duplicate programme identity")
     return records
