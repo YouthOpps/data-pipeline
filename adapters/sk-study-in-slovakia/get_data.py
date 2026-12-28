@@ -34,6 +34,7 @@ class Catalogue(Client):
         super().__init__(EN_LIST_URL)
         self.opener.add_handler(HTTPCookieProcessor(CookieJar()))
         self.policies = {}
+        self.epoch_starts = []
         self.limiter.physical_gap = 12.2
         self.limiter.inventory_gap = 30
         self.limiter.inventory_at = 0
@@ -53,6 +54,8 @@ class Catalogue(Client):
                 page_at = limit.inventory_at + limit.inventory_gap
                 limit.retry_at = max(limit.retry_at, page_at)
             limit.wait(inventory)
+            self.epoch_starts.append(time.time())
+            self.epoch_starts = self.epoch_starts[-5:]
             denied = challenge = False
             try:
                 try:

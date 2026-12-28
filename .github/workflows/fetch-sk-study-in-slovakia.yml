@@ -36,10 +36,18 @@ jobs:
           PYTHONPATH: .
           GITHUB_TOKEN: ${{ github.token }}
       - name: Preserve publisher timing
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: sk-study-in-slovakia-publisher-timing
           path: ${{ runner.temp }}/timing.json
+          if-no-files-found: error
+      - name: Preserve timing for the legacy NSP reader
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: saia-pacing-state-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pacing-state.json
           if-no-files-found: error
       - name: Authenticate data-source publication
         id: token

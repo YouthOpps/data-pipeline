@@ -6,6 +6,15 @@ Programme. It restores current waits from both sources at one data-source
 revision and both main workflow timing backups. It saves timing before
 requesting publication credentials.
 
+Until NSP migrates, the catalogue also reads any available authenticated
+legacy timing from recent NSP main runs and exports the current attempt's
+legacy pacing envelope. Missing history adds no startup requirement.
+The older format cannot express a separate active quota or inventory wait,
+so its global hold covers both. These backups contain operational timing,
+not programme data. Remove this bridge when both workflows use the shared
+timing format. NSP remains paused pending its own access and migration
+review.
+
 ## Collection
 
 The English incoming and Slovak outgoing SAIA catalogues have separate
