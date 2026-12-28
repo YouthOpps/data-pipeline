@@ -23,3 +23,10 @@ The Action restores timing before collection, saves the timing backup before
 token creation and publishes the pair atomically. Failed collection retains
 previous data. For host verification use get_data and format_records in memory
 with the prior snapshot and no publication credentials.
+
+The initial 12.2-second request and 30-second inventory gaps come from the
+digest-verified timing artifact 18018771754 of scheduled run 52216470427.
+Its wait ended on 2026-12-28 at 03:25:14.210 UTC with no active refusal.
+The later host pass found no stronger limit or outstanding hold. Before merge,
+check for newer runs and carry forward any stronger timing or active wait.
+Subsequent runs combine the current metadata and workflow timing backup.

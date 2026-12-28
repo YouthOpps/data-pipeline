@@ -18,6 +18,23 @@ HOME = "https://stipendiumplus.de/"
 API = HOME + "wp-json/wp/v2/pages?per_page=100"
 
 
+def challenge(body):
+    """Match visible challenge screens, excluding JSON and script content."""
+    if body.removeprefix(b"\xef\xbb\xbf").lstrip().startswith((b"{", b"[")):
+        return False
+    markup = re.sub(
+        rb"<!--.*?-->|<(script|style|template)\b[^>]*>.*?</\1\s*>",
+        b" ", body, flags=re.I | re.S)
+    visible = b" ".join(re.sub(rb"<[^>]*>", b" ", markup).split())
+    return bool(re.search(
+        rb"verify (?:that )?you are human|checking your browser|"
+        rb"just a moment\.\.\.|access denied|human verification|"
+        rb"confirm (?:that )?you are human|prove you are human|"
+        rb"verify you(?:'re| are) (?:a )?human|"
+        rb"best.tigen sie,? dass sie ein mensch sind",
+        visible, re.I))
+
+
 class Publisher(Client):
     def _request(self, url, inventory):
         limit = self.limiter
@@ -51,8 +68,10 @@ class Publisher(Client):
                         raise Blocked(f"HTTP {status}")
                     if status == 429:
                         if _retry_delay(headers.get("Retry-After")) is None:
-                            delay = 1800 * 2 ** (limit.strikes - 1)
-                            limit.retry_at = max(limit.retry_at, time() + delay)
+                            # Keep the deadline representable by timing.apply.
+                            delay = 1800 * 2 ** min(limit.strikes - 1, 28)
+                            deadline = min(time() + delay, 253402300799)
+                            limit.retry_at = max(limit.retry_at, deadline)
                         limit.physical_gap = max(limit.physical_gap, 24.4)
                         limit.inventory_gap = max(limit.inventory_gap, 60)
                     if headers.get("cf-mitigated", "").lower() == "challenge":
@@ -67,20 +86,21 @@ class Publisher(Client):
                 limit.retry_at = max(limit.retry_at,
                                      time() + limit.physical_gap)
 
-            if re.search(
-                rb"verify (?:that )?you are human|checking your browser|"
-                rb"just a moment\.\.\.|<title>Access denied|"
-                rb"cf-chl-|challenge-platform|human verification", body, re.I
-            ):
+            if challenge(body):
                 raise Blocked("Publisher challenge")
             if attempt or not (status == 429 or 500 <= status < 600):
+                return status, headers, body
+            if limit.retry_at - time() + 90 > self.end - monotonic():
                 return status, headers, body
 
 
 def start(*sources):
     client = Publisher(HOME)
     client.limiter.inventory_at = 0
-    client.end = monotonic() + 21500
+    # Reserve ten minutes for timing upload and publication on Actions.
+    client.end = monotonic() + 6 * 3600 - 600
+    client.stage = "access"
+    client.route = "/robots.txt"
     timing.apply(client.limiter, {"physical_gap": 12.2, "inventory_gap": 30},
                  *sources)
     return client
@@ -88,10 +108,14 @@ def start(*sources):
 
 def get_data(client):
     if client.rules is None:
-        client.check_robots(client.check_access())
+        response = client.check_access()
+        client.stage = "robots"
+        client.check_robots(response)
+    client.route = "/wp-json/wp/v2/pages"
     page = 1
     rows = []
     while True:
+        client.stage = f"collection page {page}"
         body, headers = client.get(f"{API}&page={page}", inventory=True)
         batch = json.loads(body)
         count = int(headers["X-WP-Total"])
@@ -105,6 +129,7 @@ def get_data(client):
         if page >= pages:
             break
         page += 1
+    client.stage = "inventory reconciliation"
     return reconcile(rows, count)
 
 

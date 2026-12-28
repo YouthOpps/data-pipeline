@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
+import re
 
 from common import data_source, timing
 from common.robots import Blocked
@@ -11,6 +12,28 @@ from get_data import get_data, start
 from publish import SOURCE, format_records
 
 BACKUP = "stipendiumplus-timing"
+
+
+def failure_message(client, error):
+    """Report only trusted labels and HTTP codes, never response text."""
+    reason = type(error).__name__
+    status = re.match(r"HTTP (\d{3})\b", str(error))
+    if status:
+        reason = "HTTP " + status.group(1)
+    elif isinstance(error, Blocked):
+        reason = ("robots disallow" if str(error).startswith("robots.txt")
+                  else "publisher challenge")
+    elif client.stage == "formatting":
+        reason = "unreadable programme details"
+    elif client.stage == "inventory reconciliation":
+        reason = "missing or duplicate pages"
+    elif isinstance(error, json.JSONDecodeError):
+        reason = "invalid JSON"
+    elif isinstance(error, (KeyError, ValueError)):
+        reason = "invalid response or pagination"
+    elif str(error).startswith("Publisher requests deferred"):
+        reason = "publisher wait exceeds remaining job time"
+    return f"{client.stage} {client.route}: {reason}"
 
 
 def main():
@@ -24,24 +47,27 @@ def main():
     attempt = datetime.now(timezone.utc).isoformat()
     files = {"metadata.json": meta}
     try:
-        records = format_records(get_data(client), old)
+        pages = get_data(client)
+        client.stage = "formatting"
+        records = format_records(pages, old)
         files["data.json"] = records
         meta.update(
             status="success", state="success", error=None,
             last_success_at=attempt, record_count=len(records),
+            last_checked_at=datetime.now(timezone.utc).isoformat(),
             message=f"Collected {len(records)} current programmes",
         )
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
-        meta.update(status="fail", state=state, error=type(error).__name__,
-                    message=f"Collection {state}: {type(error).__name__}")
+        reason = failure_message(client, error)
+        meta.update(status="fail", state=state, error=reason,
+                    message=f"Collection {state}: {reason}")
     finally:
         waits = timing.snapshot(client.limiter)
         Path(os.environ["RUNNER_TEMP"], "timing.json").write_text(
             json.dumps(waits), encoding="utf-8"
         )
-    meta.update(waits, last_attempt_at=attempt,
-                last_checked_at=datetime.now(timezone.utc).isoformat())
+    meta.update(waits, last_attempt_at=attempt)
     print(meta["message"], waits)
     if meta.get("last_success_at"):
         path = Path(os.environ["RUNNER_TEMP"], "source.json")
