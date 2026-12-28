@@ -21,8 +21,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       PYTHONPATH: .
-      TIMING_PATH: ${{ runner.temp }}/timing.json
-      HANDOFF_PATH: ${{ runner.temp }}/fulbright.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -31,6 +29,8 @@ jobs:
       - name: Collect and format Fulbright Denmark
         id: collect
         env:
+          TIMING_PATH: ${{ runner.temp }}/timing.json
+          HANDOFF_PATH: ${{ runner.temp }}/fulbright.json
           GITHUB_TOKEN: ${{ github.token }}
         run: python -B adapters/dk-fulbright-center/main.py
       - name: Preserve publisher timing
@@ -54,5 +54,7 @@ jobs:
       - name: Publish Fulbright Denmark
         if: ${{ !cancelled() && steps.data-token.outcome == 'success' }}
         env:
+          TIMING_PATH: ${{ runner.temp }}/timing.json
+          HANDOFF_PATH: ${{ runner.temp }}/fulbright.json
           DATA_SOURCE_TOKEN: ${{ steps.data-token.outputs.token }}
         run: python -B adapters/dk-fulbright-center/main.py --publish
