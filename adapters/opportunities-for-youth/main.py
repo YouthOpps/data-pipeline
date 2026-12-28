@@ -18,9 +18,12 @@ from get_data import PAGE_SIZE, POSTS, SOURCE, WEBSITE, get_data
 from publish import publish, utc_now
 
 # Production observed a stronger floor than the last successful snapshot.
-MIN_GAP = 240
-MIN_STRIKES = 3
-NOT_BEFORE = 1798401352.851647
+MIN_GAP = 600
+MIN_STRIKES = 5
+NOT_BEFORE = 1798461920.2210562
+WORKERS = 7
+JOB_SECONDS = 6 * 3600
+HANDOFF_SECONDS = 300
 
 
 class Deferred(RuntimeError):
@@ -30,39 +33,60 @@ class Deferred(RuntimeError):
 class PublisherLimit(RateLimit):
     """Keep the known interval even when a header supplies shorter timing."""
 
-    def __init__(self, retry_at, strikes, gap):
+    def __init__(self, retry_at, strikes, gap, workers_left):
         super().__init__(retry_at, strikes)
+        # The shared limiter rejects epochs beyond year 9999. Keep a
+        # longer outstanding delay so the capacity check fails safely.
+        self.retry_at = max(self.retry_at, retry_at)
         self.robots_delay = gap
-        self.retry_at = max(self.retry_at, time.time() + 60)
-        # The runner has a six-hour maximum. Defer waits beyond it.
-        self.collect_until = time.monotonic() + 6 * 3600
+        self.workers_left = workers_left
+        now = time.time()
+        self.startup = now + 60
+        started = float(os.environ.get("PUBLISHER_JOB_START", now))
+        elapsed = max(0, now - started)
+        self.collect_until = time.monotonic() + JOB_SECONDS - elapsed
+
+    def next_request(self):
+        """Keep the deadline anchored to the last physical response."""
+        gap = max(self.robots_delay, self.quota_interval or 0)
+        return max(
+            self.retry_at, time.time() + (self.last + gap - time.monotonic())
+        )
 
     def wait(self, inventory):
-        # Leave time for the metadata handoff when a long delay is pending.
-        remaining = self.collect_until - time.monotonic()
-        delay = max(
-            self.retry_at - time.time(),
-            self.last + max(self.robots_delay, self.quota_interval or 0)
-            - time.monotonic(),
-        )
-        if delay > remaining - 300:
-            self.retry_at = max(self.retry_at, time.time() + delay)
+        # A wait-only worker must carry the original absolute deadline.
+        remaining = self.collect_until - time.monotonic() - HANDOFF_SECONDS
+        delay = max(self.startup, self.next_request()) - time.time()
+        if delay >= remaining:
+            capacity = remaining + self.workers_left * (
+                JOB_SECONDS - HANDOFF_SECONDS
+            )
+            if delay >= capacity:
+                raise RuntimeError(
+                    "Publisher wait exceeds remaining workflow capacity"
+                )
+            if remaining > 0 and (
+                not self.starts or delay >= JOB_SECONDS - HANDOFF_SECONDS
+            ):
+                time.sleep(remaining)
             raise Deferred("Publisher wait exceeds this job's remaining time")
+        self.retry_at = max(self.retry_at, self.startup)
         super().wait(inventory)
 
     def observe(self, status, headers):
         super().observe(status, headers)
-        # This source also accepts the publisher's fractional-second delays.
+        # Preserve numeric delays beyond the shared parser's integer range.
         delay = headers.get("Retry-After", "").strip()
-        if re.fullmatch(r"[0-9]{1,11}\.[0-9]+", delay):
+        if re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", delay):
             self.retry_at = max(self.retry_at, time.time() + float(delay))
         if status == 429:
             self.robots_delay = max(
                 self.robots_delay, self.quota_interval or 0
             ) + 120
-            self.retry_at = max(
-                self.retry_at, time.time() + 1800 * 2 ** (self.strikes - 1)
-            )
+            # Bound only the fallback, never an explicit publisher delay.
+            exponent = min(self.strikes - 1, 28)
+            fallback = min(253402300798, time.time() + 1800 * 2 ** exponent)
+            self.retry_at = max(self.retry_at, fallback)
 
 
 class PublisherOpener:
@@ -208,7 +232,6 @@ def initial_state():
         "excluded": {},
         "ids": [],
         "gaps": [],
-        "split": False,
         "next_page": 1,
         "total": 0,
         "last_id": 0,
@@ -260,7 +283,7 @@ def verify_inventory(scan, complete=False):
         raise ValueError("Incomplete WordPress checkpoint")
 
 
-def collect(result=None):
+def collect(result=None, part=1):
     if result is None:
         result = initial_state()
     else:
@@ -287,7 +310,7 @@ def collect(result=None):
 
     client = PublisherClient(WEBSITE)
     client.opener = PublisherOpener(client.opener)
-    timer = PublisherLimit(retry_at, strikes, gap)
+    timer = PublisherLimit(retry_at, strikes, gap, WORKERS - part)
     client.limiter = timer
     stage = "http"
     try:
@@ -300,11 +323,9 @@ def collect(result=None):
         timer.robots_delay = max(gap, client.rules.delay)
         # The client checks each full URL, including its query and redirects.
         stage = "get_data"
-        complete = get_data(client, result)
-        verify_inventory(result, complete=complete)
-        result.update(
-            state="success" if complete else "continue", stage=stage, error=None
-        )
+        get_data(client, result)
+        verify_inventory(result, complete=True)
+        result.update(state="success", stage=stage, error=None)
     except Blocked as error:
         reason = " ".join(str(error).split())[:250]
         result.update(
@@ -327,10 +348,7 @@ def collect(result=None):
                 state="failed", stage=stage, error="Incomplete page at handoff"
             )
         else:
-            # A delay longer than an entire fresh job cannot be resumed here.
-            fits = timer.retry_at - time.time() <= 6 * 3600 - 300
-            state = "continue" if fits else "failed"
-            result.update(state=state, stage=stage, error=str(error))
+            result.update(state="continue", stage=stage, error=str(error))
     except Exception as error:
         reason = (
             str(error) if isinstance(error, RuntimeError)
@@ -340,9 +358,7 @@ def collect(result=None):
             reason += " Publisher cooldown retained."
         result.update(state="failed", stage=stage, error=reason)
     result.update(
-        retry_at=max(
-            timer.retry_at, timer.quota_until, time.time() + timer.robots_delay
-        ),
+        retry_at=max(timer.next_request(), timer.quota_until),
         rate_limit_strikes=timer.strikes,
         physical_gap_seconds=timer.robots_delay,
     )
@@ -443,7 +459,7 @@ def main():
     part = int(os.environ["PART"])
     if sys.argv[1:] == ["collect"]:
         previous = read_checkpoint(handoff, part - 1) if part > 1 else None
-        outcome = collect(previous)
+        outcome = collect(previous, part)
         outcome.update(identity=checkpoint_identity(), part=part)
         fallback = json.dumps(fallback_state(outcome), separators=(",", ":"))
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:

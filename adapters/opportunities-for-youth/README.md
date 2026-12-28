@@ -11,19 +11,21 @@ The first request is a paced HTTPS GET of robots.txt. A missing file
 query before each content request and redirect. The bot uses
 YouthOppsBot/1.0 (+https://youthopps.org/bot/).
 
-The December 27 host scan completed after two throttles. The subsequent
-[production run](https://github.com/YouthOpps/data-pipeline/actions/runs/52146356173)
-received another HTTP 429 on page 7 and resumed that page. Its observed
-floor is three strikes and a 240-second gap. Each run uses the strongest
-applicable timing from the source and published metadata. The first request
-of each job observes a 60-second startup interval. The gap applies after
-every response, including redirects and retries.
+The December 27 host scan completed after two throttles. In the
+[December 28 production run](https://github.com/YouthOpps/data-pipeline/actions/runs/52166554515)
+the first worker transferred 13 pages and the second reached page 24.
+HTTP 429 on page 25 raised the floor to five strikes and 600 seconds
+between requests. The eight-hour cooldown ended at 12:45:20.222 UTC.
+The writer retained 5,266 records. The failed run cannot supply a
+checkpoint for a later run.
 
-A normal HTTP 429 increases the current gap by 120 seconds and defers the
-same URL. The fallback is 30 minutes times two to the power of the prior
-strike count. Longer publisher timing takes precedence. A wait beyond the
-remaining job time can transfer a completed page boundary to the next job.
-A cooldown that cannot fit a fresh job is recorded as a failure.
+Each run uses the strongest applicable timing from the source and published
+metadata. Each worker observes 60 seconds of startup quiet before access.
+A normal HTTP 429 increases the current gap by 120 seconds. The fallback is
+30 minutes times two to the power of the prior strike count. Only the
+new fallback deadline is capped at epoch 253402300798. Longer
+publisher timing takes precedence. The gap applies after every response,
+including redirects and retries.
 
 A current refusal stops the run. A login requirement, challenge or explicit
 publisher restriction remains binding while active. A later authorized run
@@ -47,23 +49,38 @@ when strictly increasing IDs reconcile with the terminal count. Missing pages
 or articles invalidate the scan. Edits that preserve counts can occur during
 a crawl.
 
-Up to four serial jobs share one scan. A multi-page inventory transfers
-after its midpoint. Each new job rechecks robots and resumes at the next
-page. If a hosted job must defer an article request, the next job replays
+Up to seven serial jobs share one scan. Each job reserves five minutes
+of the hosted six-hour allowance for handoff. The first step records the
+start before checkout, setup and restore. A long cooldown can span
+jobs. A worker that cannot reach the deadline waits within its allowance
+and transfers the same absolute retry time and verified boundary without
+contacting the publisher. If the remaining jobs cannot cover the delay,
+the run fails promptly and retains the timing. The next eligible worker
+checks robots before resuming the affected page. If a hosted job must defer
+an article request, the next job replays
 only the unfinished page. A transient failure after the first page leaves
 a gap for a single paced recovery pass after the remaining pages. An
-unresolved gap prevents publication. A one-day production artifact carries the source
+unresolved gap prevents publication. A one-day production artifact carries
+the source
 baseline, taxonomy, verified IDs, exclusions, compact opportunity facts,
 cursor and pacing. The run, attempt, revision and part must match. Article
 text and credentials stay out of the handoff. Before upload, each worker
 reports its timing, refusal state and baseline as a compact job output.
 The writer uses that output for metadata alone if a transfer fails.
-A failed transfer or incomplete
-page cannot authorize publication. A complete empty response requires zero
-posts and zero pages on the initial request. A separate writer evaluates expiry at
+A failed transfer or incomplete page cannot authorize publication. A
+complete empty response requires zero
+posts and zero pages on the initial request. A separate writer evaluates
+expiry at
 the final check and publishes only a complete inventory. If all jobs are
 exhausted, the writer preserves the previous records and updates failure
 metadata. A later run starts a new inventory using the retained timing.
+
+For the observed 63-page archive, a new throttle on page 25 would add
+a 16-hour fallback and raise the gap to 720 seconds. The first 24 pages
+at 600 seconds and the remaining 39 at 720 seconds require about 28 hours
+including the wait, before extra robots checks, article requests and
+response times. Seven jobs provide up to 41 hours and 25 minutes of
+collection time. Further throttles can exceed that capacity.
 
 Protected posts are excluded without requesting their articles. The
 collector requires participation evidence in the rendered post. For an

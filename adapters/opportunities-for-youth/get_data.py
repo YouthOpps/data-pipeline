@@ -528,16 +528,8 @@ def get_data(client, scan):
         scan["excluded"].update(excluded)
         scan["total"] = total
         scan["last_id"] = max(scan["last_id"], ids[-1] if ids else 0)
-        if (
-            not recovering and not scan["split"]
-            and page < pages and page == (pages + 1) // 2
-        ):
-            scan["split"] = True
-            return False
-
     print(
         f"Read {len(scan['ids'])} posts. "
         f"Exclusions: {dict(Counter(scan['excluded'].values()))}",
         flush=True,
     )
-    return True
