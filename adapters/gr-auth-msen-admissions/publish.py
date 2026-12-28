@@ -152,7 +152,8 @@ def read_intakes(text):
     for notice in _NOTICE.finditer(text):
         prefix = text[:notice.start()]
         if re.search(
-            r'\b(?:until|if|when|once|unless|before)\s*$', prefix, re.I
+            r'\b(?:until|if|when|once|unless|before)\s+'
+            r'(?:(?:the|a|an|this|that|our|your|its)\s+)?$', prefix, re.I
         ):
             continue
         year = notice.group(1)
