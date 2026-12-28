@@ -9,6 +9,7 @@ import os
 import re
 import ssl
 import time
+import unicodedata
 import urllib.parse
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
@@ -225,15 +226,27 @@ def clean(value):
     return " ".join(value.split())
 
 
+def family(label):
+    """Recognise applicant tracks independently of punctuation and accents."""
+    name = unicodedata.normalize("NFD", label.casefold())
+    name = "".join(c for c in name if not unicodedata.combining(c))
+    return next((stem for stem in (
+        "προπτυχ", "μεταπτυχ", "διδακτορ", "ερευν", "συνεργασ",
+        "κληροδοτ", "βραβ", "αλλοδαπ",
+    ) if stem in name), None)
+
+
+def programme_menus(root):
+    return [node for node in root.nodes("nav")
+            if "ypot-mn" in node.attrs.get("class", "").split()]
+
+
 def parse_catalogue(body):
     """Read the financial-programme branches, excluding publicity."""
     parser = HtmlTree()
     parser.feed(body)
     parser.close()
-    menus = [
-        node for node in parser.root.nodes("nav")
-        if "ypot-mn" in node.attrs.get("class", "").split()
-    ]
+    menus = programme_menus(parser.root)
     if len(menus) != 1:
         raise ValueError("Expected unique programme catalogue")
     lists = [
@@ -260,6 +273,7 @@ def parse_catalogue(body):
             continue
         category = ("grants" if re.search("συνεργασ|βραβ|ενισχύ", label, re.I)
                     else "scholarships")
+        leaves = set()
         for item in group.nodes("li"):
             if "menu-item-has-children" in item.attrs.get("class", "").split():
                 continue
@@ -271,22 +285,51 @@ def parse_catalogue(body):
             check_path(url)
             if url == SOURCE_URL or not clean(link.text()):
                 raise ValueError("Invalid programme identity")
+            leaves.add(url)
             titles, branches, categories = inventory.get(url, ((), (), ()))
             inventory[url] = (
                 tuple(sorted(set(titles) | {clean(link.text())})),
                 tuple(sorted(set(branches) | {label})),
                 tuple(sorted(set(categories) | {category})),
             )
+        if not leaves:
+            raise ValueError(f"No programme leaves for {label}")
+        print(label, len(leaves))
+    # The catalogue introduction also links selected programmes. These
+    # references independently corroborate a subset of the menu.
+    for link in parser.root.nodes("a"):
+        href = link.attrs.get("href") or ""
+        url = urllib.parse.urljoin(SOURCE_URL, href)
+        if (url.startswith(SOURCE_URL) and url != SOURCE_URL
+                and not link.attrs.get("class")
+                and url not in inventory):
+            raise ValueError(f"Catalogue references missing programme: {url}")
     if not inventory:
         raise ValueError("Empty financial programme catalogue")
+    families = {family(label) for _, groups, _ in inventory.values()
+                for label in groups}
+    families.discard(None)
+    if len(families) < 2:
+        raise ValueError("Insufficient independent programme families")
+    print("Families", sorted(families))
     return inventory
 
 
-def parse_programme(body, url, groups, categories):
+def parse_programme(body, url, groups, categories, inventory=None):
     """Use native ID/title/canonical/date; no descriptions or images."""
     parser = HtmlTree()
     parser.feed(body)
     parser.close()
+    if inventory is not None:
+        for menu in programme_menus(parser.root):
+            for link in menu.nodes("a"):
+                href = link.attrs.get("href") or ""
+                target = urllib.parse.urljoin(url, href)
+                classes = link.attrs.get("class", "").split()
+                if (target.startswith(SOURCE_URL) and target != SOURCE_URL
+                        and target not in inventory
+                        and "level_1" not in classes):
+                    raise ValueError(f"Menu references missing page: {target}")
     headings = [clean(node.text()) for node in parser.root.nodes("h1")]
     bodies = list(parser.root.nodes("body"))
     canonical = [
@@ -348,7 +391,9 @@ def get_data(client):
     errors = []
     for url, (_, groups, categories) in sorted(first.items()):
         try:
-            row = parse_programme(client.get(url)[0], url, groups, categories)
+            row = parse_programme(
+                client.get(url)[0], url, groups, categories, first
+            )
             if row[0] in records:
                 raise ValueError("Duplicate programme ID")
             records[row[0]] = row

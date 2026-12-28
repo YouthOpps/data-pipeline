@@ -8,7 +8,11 @@ The public catalogue is a single menu. Read its financial leaves, excluding
 publicity and parent links, and union repeated links across tracks. Follow
 only listed programme pages on the same origin. Check robots for each request.
 Read the entire menu again after the details and reject changes or missing
-pages. An unreadable or empty menu cannot establish a valid zero.
+pages. Require identifiable programme families and leaves in each financial
+branch. Cross-check programme links in the introduction and any financial
+menus on detail pages. These checks cover referenced pages. A branch absent
+from every current view cannot be distinguished from genuine removal.
+An unreadable or empty menu cannot establish a valid zero.
 
 Use the native page ID, heading, canonical link and timezone-qualified
 WebPage publication date in UTC. Keep first-seen and creation times and
