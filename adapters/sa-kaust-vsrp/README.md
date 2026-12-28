@@ -1,14 +1,38 @@
 # KAUST Visiting Student Research Program
 
-> **Current execution:** run [fetch-sa-kaust-vsrp](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-sa-kaust-vsrp.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+The [KAUST project search](https://admissions.kaust.edu.sa/internship/search)
+lists individual research internships. The [program overview](https://admissions.kaust.edu.sa/study/internships)
+describes general eligibility. Records link to KAUST's project pages.
 
+The search page exposes a server-rendered grid with client-side filtering.
+The page advertises no project API, feed or structured project export.
+Its embedded JSON describes personalization. The collector reads every card,
+including older projects, then checks each public project page for an application
+link, closure notice or deadline. It does not visit the application portal.
+The grid must close within the completed page. Any advertised total must match
+the cards. A pagination control or incomplete page stops replacement.
 
-Indexes individual research internships from the university’s [official project inventory](https://admissions.kaust.edu.sa/internship/search). The [program overview](https://admissions.kaust.edu.sa/study/internships) describes eligibility, funding and the application process. Each record links directly to its official project page.
+On 28 December 2026 the single grid contained 125 unique projects dated
+October 2020 through December 2026, with no advertised total or next page.
+All 125 project headings matched. Of these, 124 linked to the VSRP application
+portal. The carbon-based nanoparticles project lacked that link but remained
+listed with full details. No page showed a deadline or closure. A missing
+button alone leaves availability unknown.
 
-Collection reads robots.txt and the complete project inventory once per refresh. The server renders all project cards in one HTML response. Sorting and filtering run on the client. The adapter checks the inventory heading, card boundaries, project URLs, unique identifiers and indexing directives. It omits descriptions, eligibility countries, ambiguous publication times and deadlines. Availability follows listing membership. Changes to older projects and removals require full reconciliation.
+Project IDs use the first 24 hexadecimal characters of the SHA-256 hash of
+the official URL. A complete refresh removes withdrawals, closed projects and
+elapsed deadlines. Date-only deadlines run through the end of the day in
+Saudi Arabia (UTC+3). A publication date or internship duration cannot establish
+a deadline. The formatter preserves creation and first-seen dates, advances
+last-seen and last-checked dates and changes updated dates only on content edits.
 
-Daily collection runs at 14:28 UTC. Publisher access shares the original KAUST family state, with at most five starts per rolling minute, at least 12.2 seconds after physical completion, and a 30-second inventory gap. The adapter honors retained holds and rate limits. Retrieval, indexing-policy, validation and publication failures preserve the last successful inventory. Successful replacement excludes stale removed listings and records with proven elapsed deadlines. Omitted deadlines remain eligible for publication.
+The [ordinary workflow](../../.github/workflows/fetch-sa-kaust-vsrp.yml) runs
+daily at 14:28 UTC in the shared KAUST queue. It checks robots first and spaces
+requests by at least 12.2 seconds after completion, with at least 30 seconds
+between inventory requests. Longer publisher delays take precedence. The workflow
+restores timing from the latest trusted main run and source metadata, then saves
+the resulting timing before requesting publication credentials.
 
-The original nonpublishing test ran in the reviewed GitHub Actions job. To verify the parser again without contacting the publisher, pass the decoded inventory HTML from its retained evidence to `python adapters/sa-kaust-vsrp/test_adapter.py --replay-native-html PATH`. The replay verifies the original document digest and emits all normalized records. The production job writes the source data and metadata together, preserving first-seen timestamps of unchanged records.
-
-The [native GitHub Actions test](https://github.com/YouthOpps/data-pipeline/actions/runs/45963219634) verified the complete inventory with the website consumer and retained its pacing handoff. [Source review and production history](https://github.com/YouthOpps/data-pipeline/issues/504)
+A partial inventory, missing required detail page or refusal preserves the last
+successful records. When a previous pair exists, failure updates only metadata.
+Successful publication replaces both source files in one commit.
