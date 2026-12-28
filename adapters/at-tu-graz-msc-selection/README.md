@@ -39,9 +39,12 @@ each target with YouthOppsBot. It respects refusals, indexing directives,
 publisher delays and quotas. Default spacing is 12.2 seconds after each
 request and 30 seconds before another inventory request.
 
-Under the current transport rules, a disconnect before the robots response
-allows one paced retry of that request. The calendar still requires a usable
-robots result. A failed body read or close ends the attempt without replay.
+A disconnect or timeout while opening a request allows one paced retry.
+The first such failure raises the physical gap to at least 60 seconds.
+Each further failure doubles the gap up to five minutes, preserving any
+stronger floor. Both attempts contribute to the timing saved for future
+runs. The calendar still requires a usable robots result. A failed body
+read or close ends the attempt without replay.
 
 The workflow restores timing from the latest trusted main workflow artifact
 and source metadata. It uploads operational timing before creating a write
