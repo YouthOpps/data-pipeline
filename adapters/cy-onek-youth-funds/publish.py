@@ -411,7 +411,7 @@ def reconcile(programmes, notices, previous=()):
     rounds, inventory = programme_rounds(programmes, previous)
     changes = []
     deadlines = defaultdict(set)
-    extensions = defaultdict(set)
+    original_deadlines = {}
     for url, (title, body, labels, published) in sorted(
             notices.items(), key=lambda pair: pair[1][3]):
         content = body.text()
@@ -501,29 +501,30 @@ def reconcile(programmes, notices, previous=()):
             print(f"Closed: {key} on {published[:10]}")
             del rounds[key]
             continue
-        extensions[key].add(deadline)
+        # Match later notices against the extended window, keeping the
+        # original deadline for the final conflict and summary checks.
+        effective = deadline
+        if key in original_deadlines or "_periods" in record:
+            effective = max(deadline, record["deadline"] or deadline)
+        original_deadlines.setdefault(key, record["deadline"])
+        record["deadline"] = effective
         record["classification"]["evidence"].append(
             f"Deadline change on {published[:10]} to {deadline}: {url}")
     for key, record in rounds.items():
-        original = record["deadline"]
+        original = original_deadlines.get(key, record["deadline"])
         values = deadlines[key]
         if original:
             values.add(original)
-        if not extensions[key]:
+        if key not in original_deadlines:
             if len(values) > 1:
                 raise AdapterError(
                     "Conflicting programme/notice deadlines: " + key)
             continue
-        # A dated extension supersedes earlier dates. The current grid can
-        # already reflect a later window than the archived announcements.
-        latest = max(extensions[key])
-        if "_periods" in record and original:
-            latest = max(latest, original)
+        latest = record["deadline"]
         if any(value > latest for value in values):
             raise AdapterError("Conflicting programme/notice deadlines: " + key)
         if original and original != latest:
             record["summary"] = record["summary"].replace(original, latest)
-        record["deadline"] = latest
         print(f"Reconciled deadline: {key} {latest}")
     return rounds
 
