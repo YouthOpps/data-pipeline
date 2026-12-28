@@ -306,7 +306,8 @@ def excerpt(value, limit, *, narrative=False):
             and (not narrative or value.endswith((".", "!", "?")))):
         return value
     parts = re.split(
-        r"(?<!approx\.)(?<=[.!?])\s+(?=[A-Z])|"
+        r"(?<!approx\.)(?<!\bSt\.)(?<!\bDr\.)(?<!\bProf\.)"
+        r"(?<=[.!?])\s+(?=[A-Z])|"
         r"\s+(?=Travel and relocation|Costs of |J-1 visa for |"
         r"[$€]\d[\d,]* (?:monthly|gross|\(gross\)))", value
     )
@@ -419,7 +420,10 @@ def programme_record(url, root):
         for value in values:
             if label == "Eligibility" and "?" in value:
                 value = re.sub(r"[^.!?]*\?", "", value)
-                value = re.sub(r"^\s*No\.\s*", "", value, flags=re.I)
+                value = re.sub(
+                    r"(?<!\S)(?:Yes|No)\.(?=\s|$)", "", value, flags=re.I
+                )
+                value = " ".join(value.split())
             value = excerpt(value, 160, narrative=label != "Funding")
             if value:
                 pieces.append(label + ": " + value)
