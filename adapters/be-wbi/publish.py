@@ -37,6 +37,7 @@ def format_records(records, previous, attempt, checked):
         key = row["id"]
         if key in result:
             raise ValueError(f"{path}: duplicate WBI opportunity identity")
+        row = dict(row, summary_language="en")
         old = prior.get(key, {})
         unchanged = all(
             old.get(field) == value for field, value in row.items()
