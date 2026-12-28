@@ -15,13 +15,13 @@ ARTIFACT = "de-fulbright-germany-operating-timing"
 def collect(directory):
     client = Publisher()
     attempt = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-    stage = "Timing"
+    # A failed restore must leave the previous operating backup authoritative.
+    timing.apply(client.limiter, timing.restore(378390061, ARTIFACT))
+    baseline = data_source.snapshot(SOURCE)
+    metadata = data_source.read(SOURCE, baseline, "metadata.json", {})
+    timing.apply(client.limiter, metadata.get("timing", {}))
+    stage = "HTTP access"
     try:
-        timing.apply(client.limiter, timing.restore(378390061, ARTIFACT))
-        baseline = data_source.snapshot(SOURCE)
-        metadata = data_source.read(SOURCE, baseline, "metadata.json", {})
-        timing.apply(client.limiter, metadata.get("timing", {}))
-        stage = "HTTP access"
         response = client.check_access()
         stage = "Robots"
         client.check_robots(response)

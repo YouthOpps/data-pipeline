@@ -25,11 +25,12 @@ jobs:
         with:
           python-version: '3.12'
       - name: Collect public programme and save timing
+        id: collect
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python -B -m adapters.de-fulbright-germany.main collect "$RUNNER_TEMP"
       - name: Preserve publisher timing
-        if: always()
+        if: steps.collect.outcome == 'success'
         uses: actions/upload-artifact@v4
         with:
           name: de-fulbright-germany-operating-timing
