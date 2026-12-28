@@ -271,7 +271,8 @@ def fulbright_awards(parts, providers):
             continue
         links = []
         for url, index in providers:
-            position = len(" ".join(parts[:index]))
+            # Include the separator before the anchor in the joined text.
+            position = sum(len(part) + 1 for part in parts[:index])
             if match.start() <= position < end and not re.search(
                 r"[.!?]", fulbright[match.end():position]
             ):
