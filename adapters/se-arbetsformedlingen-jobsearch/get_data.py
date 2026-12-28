@@ -1,0 +1,241 @@
+"""Collect the complete Swedish JobSearch programme inventory."""
+
+from http.client import HTTPException
+import json
+import re
+import ssl
+import time
+import urllib.parse
+from urllib.error import HTTPError, URLError
+from urllib.request import Request
+
+from common.http_access import Client, USER_AGENT
+from common.rate_limit import _retry_delay
+from common.robots import Blocked
+
+SOURCE_URL = "https://jobsearch.api.jobtechdev.se/"
+HOST = "jobsearch.api.jobtechdev.se"
+SWEDEN_CONCEPT = "i46j_HmG_v64"
+QUERY_KINDS = ("trainee", "larling")
+PAGE_SIZE = 100
+
+
+class JobSearch(Client):
+    """Apply JobTech's physical and inventory floors even with rate headers."""
+
+    def __init__(self):
+        super().__init__(SOURCE_URL)
+        self.limiter.collect_until = float("inf")
+        # Carry forward the stronger gaps learned during host verification.
+        self.limiter.physical_gap = 48.8
+        self.limiter.inventory_gap = 120
+        self.limiter.inventory_at = 0
+
+    def check_robots(self, response):
+        super().check_robots(response)
+        limit = self.limiter
+        limit.retry_at = max(limit.retry_at, time.time() + self.rules.delay)
+
+    def get(self, url, inventory=False):
+        self.target = urllib.parse.urlsplit(url)
+        return super().get(url, inventory)
+
+    def _request(self, url, inventory):
+        limit = self.limiter
+        parts = urllib.parse.urlsplit(url)
+        path = parts.path
+        if inventory and (path != self.target.path or
+                          parts.query != self.target.query):
+            raise ValueError("Redirect changed the JobSearch query")
+        request = Request(url, headers={"User-Agent": USER_AGENT})
+        for attempt in range(2):
+            if inventory:
+                limit.retry_at = max(
+                    limit.retry_at, limit.inventory_at + limit.inventory_gap
+                )
+            limit.wait(inventory)
+            print(f"GET {path} attempt {attempt + 1}")
+            try:
+                try:
+                    response = self.opener.open(request, timeout=90)
+                except HTTPError as error:
+                    response = error
+            except (OSError, HTTPException) as error:
+                reason = error.reason if isinstance(error, URLError) else error
+                self._complete(inventory, True)
+                if attempt or isinstance(reason, ssl.SSLError):
+                    detail = type(reason).__name__
+                    raise RuntimeError(f"{path} {detail}") from error
+                continue
+            status, headers = response.status, response.headers
+            failed = True
+            try:
+                with response:
+                    limit.observe(status, headers)
+                    if (status == 429 and limit.strikes > 7 and
+                            _retry_delay(headers.get("Retry-After")) is None):
+                        delay = 1800 * 2 ** (limit.strikes - 1)
+                        limit.retry_at = max(
+                            limit.retry_at, time.time() + delay
+                        )
+                    for value in headers.get_all("Retry-After", []):
+                        delay = _retry_delay(value)
+                        if delay is not None:
+                            limit.retry_at = max(
+                                limit.retry_at, time.time() + delay
+                            )
+                    if status in (401, 403, 451):
+                        raise Blocked(f"HTTP {status} at {path}")
+                    if headers.get("cf-mitigated", "").lower() == "challenge":
+                        raise Blocked(f"Publisher challenge at {path}")
+                    body = response.read()
+                    if response.length:
+                        raise ValueError(f"Incomplete response at {path}")
+                failed = status >= 500 or status == 429
+            finally:
+                self._complete(inventory, failed)
+            if re.search(
+                rb"verify (?:that )?you are human|checking your browser|"
+                rb"<(?:title|h1)[^>]*>\s*(?:access denied|request blocked|"
+                rb"just a moment|captcha|sign in|log in)|"
+                rb"<(?:form|iframe)[^>]+(?:captcha|challenge-platform)", body,
+                re.I
+            ):
+                raise Blocked(f"Publisher challenge at {path}")
+            if status in (429, 503) and re.search(
+                rb"\b(?:access denied|request blocked|captcha required)\b",
+                body, re.I
+            ):
+                raise Blocked(f"Publisher refusal at {path}")
+            if not attempt and (status == 429 or 500 <= status < 600):
+                print(f"HTTP {status} {path}, retry after {limit.retry_at}")
+                continue
+            return status, headers, body
+
+    def _complete(self, inventory, failed):
+        limit = self.limiter
+        limit.complete(inventory)
+        now = time.time()
+        if failed:
+            for key in ("physical_gap", "inventory_gap"):
+                gap = getattr(limit, key)
+                setattr(limit, key, max(gap, min(120, gap * 2)))
+        if inventory:
+            limit.inventory_at = now
+        gap = max(limit.physical_gap, limit.robots_delay)
+        if limit.quota_until > now:
+            gap = max(gap, limit.quota_interval)
+        limit.retry_at = max(limit.retry_at, now + gap)
+        if inventory:
+            limit.retry_at = max(limit.retry_at, now + limit.inventory_gap)
+        print(f"Completed {now} next {limit.retry_at}")
+
+
+def canonical_ad(url):
+    """Bind the agency's public link to its own immutable advertisement ID."""
+    if not isinstance(url, str):
+        raise ValueError("Agency advertisement link is not a string")
+    parsed = urllib.parse.urlsplit(url)
+    match = re.fullmatch(r"/platsbanken/annonser/([1-9][0-9]*)/?", parsed.path)
+    if (parsed.scheme != "https" or parsed.netloc != "arbetsformedlingen.se" or
+            parsed.username or parsed.password or parsed.query or
+            parsed.fragment or not match):
+        raise ValueError("Outside the documented agency advertisement links")
+    return match[1], "https://arbetsformedlingen.se" + match[0].rstrip("/")
+
+
+def search_url(kind, offset):
+    if kind not in QUERY_KINDS or not 0 <= offset <= 2000:
+        raise ValueError("Unsupported documented JobSearch page")
+    return "https://" + HOST + "/search?" + urllib.parse.urlencode(
+        [(kind, "true"), ("country", SWEDEN_CONCEPT), ("limit", str(PAGE_SIZE)),
+         ("offset", str(offset)), ("sort", "id"), ("resdet", "full")])
+
+
+def parse_page(text, offset, expected_total=None):
+    try:
+        page = json.loads(text)
+    except (ValueError, TypeError) as error:
+        raise ValueError("JobSearch returned invalid JSON") from error
+    total = page.get("total") if isinstance(page, dict) else None
+    hits = page.get("hits") if isinstance(page, dict) else None
+    if (not isinstance(total, dict) or type(total.get("value")) is not int or
+            total["value"] < 0 or not isinstance(hits, list) or
+            any(key in page
+                for key in ("error", "errors", "message", "detail", "cause"))):
+        raise ValueError("JobSearch count/hit envelope changed")
+    total = total["value"]
+    if expected_total is not None and total != expected_total:
+        raise ValueError("JobSearch count changed within the complete scan")
+    if total > 2000 + PAGE_SIZE:
+        raise ValueError(
+            "Complete query exceeds the documented offset window; no truncation"
+        )
+    if len(hits) != min(PAGE_SIZE, max(0, total - offset)):
+        raise ValueError("Incomplete JobSearch inventory page")
+    seen = set()
+    for hit in hits:
+        if (not isinstance(hit, dict) or not isinstance(hit.get("id"), str) or
+                not re.fullmatch(r"[1-9][0-9]*", hit.get("id", "")) or
+                hit["id"] in seen or not isinstance(hit.get("headline"), str) or
+                not hit["headline"].strip() or
+                not isinstance(hit.get("description"), dict) or
+                not isinstance(hit["description"].get("text"), str) or
+                not isinstance(hit.get("employer"), dict) or
+                hit["employer"].get("name") is not None and
+                not isinstance(hit["employer"]["name"], str) or
+                hit.get("removed") is not None and
+                type(hit["removed"]) is not bool or
+                canonical_ad(hit.get("webpage_url"))[0] != hit["id"]):
+            raise ValueError(
+                "Malformed or duplicate full JobSearch advertisement")
+        seen.add(hit["id"])
+    return total, hits
+
+
+def advertisement_facts(ad):
+    # Relevance belongs to a search, rather than to the advertisement itself.
+    return {key: value for key, value in ad.items() if key != "relevance"}
+
+
+def _scan(client):
+    candidates = {}
+    for kind in QUERY_KINDS:
+        offset, total, seen = 0, None, set()
+        while total is None or offset < total:
+            url = search_url(kind, offset)
+            text, _ = client.get(url, inventory=True)
+            total, hits = parse_page(text, offset, total)
+            print(kind, offset, len(hits), total)
+            for ad in hits:
+                identity = ad["id"]
+                if identity in seen:
+                    raise ValueError(
+                        "JobSearch pages overlap; complete coverage unproven")
+                seen.add(identity)
+                facts = advertisement_facts(ad)
+                if identity in candidates and candidates[identity][
+                        "facts"] != facts:
+                    raise ValueError(
+                        "Conflicting advertisement across searches"
+                    )
+                item = candidates.setdefault(identity, {
+                    "facts": facts,
+                    "documents": set(),
+                    "queries": set()
+                })
+                item["documents"].add(url)
+                item["queries"].add(kind)
+            offset += PAGE_SIZE
+        if len(seen) != total:
+            raise ValueError(
+                "JobSearch advertised total was not completely retrieved")
+    return candidates
+
+
+def get_data(client):
+    """Check that the inventory stayed stable across the full scan."""
+    candidates = _scan(client)
+    if candidates != _scan(client):
+        raise ValueError("JobSearch candidates changed during reconciliation")
+    return candidates
