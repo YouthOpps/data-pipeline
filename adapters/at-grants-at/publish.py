@@ -169,7 +169,7 @@ def format_records(data, previous, checked):
             raise ValueError("Summary exceeds site limit")
         old = prior.get(identifier, {})
         unchanged = all(old.get(key) == value for key, value in record.items())
-        unchanged &= "institution" in old or "institution" not in record
+        unchanged &= ("institution" in old) == ("institution" in record)
         record.update(
             created_at=old.get("created_at", checked),
             first_seen_at=old.get("first_seen_at", checked),
