@@ -19,14 +19,28 @@ jobs:
   collect:
     if: github.repository == 'YouthOpps/data-pipeline' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Collect and format DM programmes
+        id: collect
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -B -m adapters.dk-dm-and-ma-travel-grant.main
+      - name: Save publisher timing
+        id: timing
+        if: always() && steps.collect.outcome != 'skipped'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dk-dm-and-ma-travel-grant-timing
+          path: ${{ runner.temp }}/timing.json
+          if-no-files-found: error
+          retention-days: 90
       - name: Create data-source publication token
         id: data-token
+        if: always() && steps.timing.outcome == 'success'
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
         with:
           app-id: ${{ vars.WEBSITE_APP_ID }}
@@ -34,18 +48,8 @@ jobs:
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish this source
-        id: collect
+      - name: Publish this source
+        if: always() && steps.data-token.outcome == 'success'
         env:
-          GITHUB_TOKEN: ${{ github.token }}
-          DM_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
           DATA_SOURCE_TOKEN: ${{ steps.data-token.outputs.token }}
-        run: python -B adapters/dk-dm-and-ma-travel-grant/adapter.py --publish
-      - name: Retain owned publisher pacing state
-        if: always() && steps.collect.outputs.pacing_ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: dk-dm-and-ma-travel-grant-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
+        run: python -B -m adapters.dk-dm-and-ma-travel-grant.main --publish
