@@ -28,7 +28,6 @@ jobs:
     env:
       PYTHONPATH: ${{ github.workspace }}
       GITHUB_TOKEN: ${{ github.token }}
-      ABB_TIMING: ${{ runner.temp }}/timing.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,12 +36,14 @@ jobs:
       - name: Collect and format ABB US Discovery
         id: collect
         run: python -B -m adapters.abb.main collect
+        env:
+          ABB_TIMING: ${{ runner.temp }}/timing.json
       - name: Preserve publisher timing
         if: always() && steps.collect.outputs.ready == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: abb-careers-timing
-          path: ${{ env.ABB_TIMING }}
+          path: ${{ runner.temp }}/timing.json
           if-no-files-found: error
           retention-days: 90
       - name: Authenticate source-only publication
