@@ -446,6 +446,7 @@ def wbi_specialisation_records(native, title, body, url):
         "French-speaking Belgian students at Quebec universities.",
         legacy_track="quebec-exemption",
     )]
+    records[1]["language"] = "en"
     records[1]["host_countries"] = ["CA"]
     records[1]["eligible_countries"] = ["BE"]
     return records
@@ -467,6 +468,51 @@ EARLY_CAREER = re.compile(
     r"débutant[es]*)\b"
     r"(?!\s+(?:exclus|non admis|non éligibles|refusés))", re.I
 )
+
+
+# Use the subject of the published call, independent of node IDs and editions.
+PROGRAMME_SUMMARIES = (
+    ("projet pilote", "recherche sur le cancer",
+     "The pilot programme offers scholarships for cancer research."),
+    ("frais de mobilité", "manifestation",
+     "Funding helps participants cover travel costs for events."),
+    ("auxiliaire de conversation", "bourse",
+     "The scholarship supports conversation assistants."),
+    ("auxiliaire de conversation", "étranger",
+     "Assistants help learners practise speaking a language abroad."),
+    ("droit international", "haye",
+     "The training covers international law in The Hague."),
+    ("séjour de recherche", "étranger",
+     "The scholarship supports a research stay abroad."),
+    ("enseignant", "louisiane",
+     "This call recruits teachers for placements in Louisiana."),
+    ("communication", "nations unies",
+     "The role involves communications work for the United Nations."),
+    ("langue étrangère", "perfectionner",
+     "The programme supports learning a new language or improving "
+     "existing foreign-language skills."),
+    ("stage", "intergouvernementale",
+     "The programme covers placements with international "
+     "intergovernmental organisations."),
+    ("tournesol", "coopération scientifique",
+     "Tournesol supports collaborative scientific research projects."),
+    ("stage", "entreprise",
+     "Interns gain work experience in a company."),
+    ("explort", "exportation",
+     "EXPLORT introduces careers in exporting and international "
+     "business development."),
+)
+
+
+def programme_summary(title, fallback):
+    wording = title.lower()
+    cycle = re.search(r"\bdoctin\s+(\d{4}-\d{4})\b", wording)
+    if cycle:
+        return f"WBI invites applications for DOCTIN funding in {cycle[1]}."
+    for subject, context, summary in PROGRAMME_SUMMARIES:
+        if subject in wording and context in wording:
+            return summary
+    return fallback
 
 
 def wbi_single_record(native, title, body, url):
@@ -548,7 +594,8 @@ def wbi_single_record(native, title, body, url):
             "strong French and German skills."
         )
     record = wbi_record(
-        native, title, url, category, kind, summaries[category],
+        native, title, url, category, kind,
+        programme_summary(title, summaries[category]),
         legacy_track=_WBI_LEGACY_SINGLE_TRACKS.get(native), deadline=deadline,
     )
     if recruitment and early_career:
