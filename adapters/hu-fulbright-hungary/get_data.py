@@ -548,6 +548,15 @@ def sections(root):
         yield block
 
 
+def short_summary(text):
+    """Remove a trailing list introduction when the list is outside the text."""
+    text = re.sub(r"\s+([.,;:!?])", r"\1", text.strip())
+    return re.sub(
+        r"(?<=[.!?])\s+(?:Fogadóintézmény(?:ek)?|"
+        r"Az alábbi témakörökben várjuk a pályázatokat):$",
+        "", text, flags=re.I)
+
+
 def short_summary_language(summary):
     """Short-term programme names are English, with bilingual descriptions."""
     if re.search(r"[áéíóöőúüű]", summary, re.I):
@@ -619,7 +628,7 @@ def rolling_calls(root):
                 + re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
             )
         )
-        summary = block[1].text()
+        summary = short_summary(block[1].text())
         if not url.startswith("https://") or not summary:
             raise AdapterError("Missing award link or description")
         print(title, date or "rolling")
