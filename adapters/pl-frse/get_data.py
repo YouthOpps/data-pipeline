@@ -723,6 +723,10 @@ def closing_dates(blocks):
                      re.I):
             continue
         for closing in _CLOSING.finditer(block):
+            # Cancellation instructions may precede the matched keyword.
+            prefix = re.split(r"(?<!r)[.!?;]\s*", block[:closing.start()])[-1]
+            if re.search(r"rezygnac|odwołan|wycofani", prefix, re.I):
+                continue
             tail = block[closing.end():]
             # A partial date cannot borrow a year from a later event or result.
             match = re.match(r"\s*(?:dnia\s+)?", tail)

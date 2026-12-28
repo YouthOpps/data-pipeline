@@ -72,8 +72,9 @@ def event_records(records, old, today):
             registrations = [
                 entry for other in versions
                 for entry in other.get("application_dates", [])
-                if re.search(r"rejestrac|zapis|zgłosze",
-                             entry["evidence"], re.I)
+                if re.search(
+                    r"rejestrac|zapis|zgłosze|przesłać|prześlij|nadsyłać",
+                    entry["evidence"], re.I)
                 and not re.search(r"rezygnac|odwołan", entry["evidence"], re.I)]
             item["application_dates"] = list(
                 {entry["date"]: entry for entry in registrations}.values())
@@ -84,6 +85,13 @@ def event_records(records, old, today):
                 continue
             if any(other.get("application_closed") for other in versions):
                 item["application_closed"] = True
+            if registrations and not item.get("application_closed"):
+                if item["deadline"] < today:
+                    item["status"] = "expired"
+                elif any(other["status"] == "open" for other in versions):
+                    item["status"] = "open"
+                elif item["status"] == "expired":
+                    item["status"] = "unknown"
             if not registrations and item["status"] == "open":
                 facts = item["details"]["facts"].get("application", [])
                 if not any(re.search(
