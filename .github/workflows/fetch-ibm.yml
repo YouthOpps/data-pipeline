@@ -25,12 +25,23 @@ jobs:
       github.repository == 'YouthOpps/data-pipeline' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Collect and format IBM programmes
+        run: python -B -m adapters.ibm.main
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Preserve publisher timing
+        if: always() && hashFiles('timing.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: ibm-publisher-timing-v1
+          path: timing.json
+          if-no-files-found: error
+          overwrite: true
       - name: Authenticate data-source publication
         id: token
         uses: actions/create-github-app-token@v2
@@ -40,19 +51,7 @@ jobs:
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish reviewed source
-        id: collect
-        run: python -B adapters/ibm/adapter.py --publish
+      - name: Publish IBM result
+        run: python -B -m adapters.ibm.publish
         env:
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          IBM_PACING_BOOTSTRAP: '{"schema":1,"family":"youthopps-ibm-careers-publisher-v1","not_before":1791661127.125106,"evidence":"https://github.com/YouthOpps/data-pipeline/issues/120#issuecomment-6101430692"}'
-          IBM_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
-      - name: Preserve inert publisher pacing state
-        if: always() && steps.collect.outputs.pacing_ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: ibm-pacing-state-v2-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
