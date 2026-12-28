@@ -25,12 +25,25 @@ jobs:
       github.repository == 'YouthOpps/data-pipeline' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
-    timeout-minutes: 20
+    env:
+      PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Collect and format CampusBourses programmes
+        run: python -B adapters/fr-campus-france/main.py collect
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Preserve publisher timing
+        if: always() && hashFiles('timing.json') != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: fr-campus-france-timing
+          path: timing.json
+          if-no-files-found: error
+          retention-days: 90
       - name: Authenticate data-source publication
         id: token
         uses: actions/create-github-app-token@v2
@@ -40,17 +53,7 @@ jobs:
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish reviewed source
-        run: python -B adapters/fr-campus-france/adapter.py --publish
+      - name: Publish result
+        run: python -B adapters/fr-campus-france/main.py publish
         env:
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          CAMPUS_FRANCE_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
-      - name: Preserve inert publisher pacing state
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: campus-france-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
