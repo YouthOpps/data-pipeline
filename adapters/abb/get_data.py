@@ -1,0 +1,412 @@
+"""Collect ABB US Discovery requisitions from the public careers site."""
+
+import gzip
+import html
+from html.parser import HTMLParser
+from http.client import HTTPException
+import json
+import re
+import ssl
+import time
+import xml.etree.ElementTree as ET
+from urllib.error import HTTPError
+from urllib.parse import quote, unquote, urlsplit
+from urllib.request import Request
+
+from common.http_access import Client, USER_AGENT
+from common.rate_limit import RateLimit
+from common.robots import Blocked
+
+HOST = "careers.abb"
+SOURCE_URL = f"https://{HOST}/us/en/sitemap_index.xml"
+WEBSITE_URL = f"https://{HOST}/us/en/abb-discovery"
+
+
+class AccessMessage(HTMLParser):
+    """Check visible publisher interstitials, ignoring templates and scripts."""
+
+    def __init__(self):
+        super().__init__()
+        self.heading = False
+        self.text = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag in {"title", "h1"}:
+            self.heading = True
+
+    def handle_endtag(self, tag):
+        if tag in {"title", "h1"}:
+            self.heading = False
+
+    def handle_data(self, data):
+        if self.heading:
+            self.text.append(data)
+
+
+def challenge(body, status):
+    if b"<" in body:
+        message = AccessMessage()
+        message.feed(body.decode("utf-8", errors="replace"))
+        text = " ".join(message.text)
+    else:
+        text = body.decode("utf-8", errors="replace")
+    if status == 429 or 500 <= status < 600:
+        text += " " + re.sub(r"<[^>]*>", " ", re.sub(
+            r"<(?:script|style|template)\b.*?</(?:script|style|template)>",
+            "", body.decode("utf-8", errors="replace"), flags=re.I | re.S))
+    return re.search(
+        r"verify (?:that )?you are human|checking your browser|"
+        r"enable cookies to continue|unusual traffic|"
+        r"access denied|request blocked|just a moment\.\.\.|"
+        r"complete the security check|human verification",
+        text, re.I)
+
+
+class Pacing(RateLimit):
+    """Retain ABB's completion gaps even when additional quotas apply."""
+
+    physical_gap = 12.2
+    inventory_gap = 30
+    inventory_at = 0
+
+    def wait(self, inventory):
+        self.robots_delay = max(self.robots_delay, self.physical_gap)
+        if inventory:
+            self.retry_at = max(self.retry_at, self.inventory_at)
+        if len(self.starts) == 5:
+            self.retry_at = max(
+                self.retry_at, time.time() + self.starts[0] + 60
+                - time.monotonic())
+        super().wait(inventory)
+
+    def complete(self, inventory, transport_error=False):
+        super().complete(inventory, transport_error)
+        now = time.time()
+        gap = max(self.robots_delay, self.physical_gap)
+        self.retry_at = max(self.retry_at, now + gap)
+        if inventory:
+            self.inventory_at = now + self.inventory_gap
+        print("Completed", now, "next", self.retry_at, flush=True)
+
+
+class Careers(Client):
+    """Inspect error bodies before retrying only safe, completed responses."""
+
+    def __init__(self):
+        super().__init__(WEBSITE_URL)
+        self.limiter = Pacing()
+        # The shared wait must fit the remaining Actions job window.
+        self.limiter.collect_until = time.monotonic() + 6 * 3600
+
+    def check_robots(self, response):
+        super().check_robots(response)
+        self.limiter.physical_gap = max(
+            self.limiter.physical_gap, self.rules.delay)
+        self.limiter.retry_at = max(
+            self.limiter.retry_at, time.time() + self.rules.delay)
+
+    def _request(self, url, inventory):
+        path = urlsplit(url).path
+        if re.search(r"/(?:login|sign-in|apply|account)(?:/|$)", path, re.I):
+            raise Blocked("ABB requires login or an application route")
+        request = Request(url, headers={"User-Agent": USER_AGENT})
+        for attempt in range(2):
+            self.limiter.wait(inventory)
+            print("GET", path, attempt + 1, flush=True)
+            try:
+                try:
+                    response = self.opener.open(request, timeout=90)
+                except HTTPError as error:
+                    response = error
+                except (OSError, HTTPException) as error:
+                    self.limiter.physical_gap = max(
+                        self.limiter.physical_gap,
+                        min(60, self.limiter.physical_gap * 2))
+                    reason = getattr(error, "reason", error)
+                    if attempt or isinstance(reason, ssl.SSLError):
+                        raise RuntimeError(
+                            f"Connection failed at {path}") from error
+                    continue
+                with response:
+                    status, headers = response.status, response.headers
+                    self.limiter.observe(status, headers)
+                    if status == 429:
+                        self.limiter.physical_gap = max(
+                            self.limiter.physical_gap,
+                            min(60, self.limiter.physical_gap * 2))
+                        self.limiter.inventory_gap = max(
+                            self.limiter.inventory_gap,
+                            min(120, self.limiter.inventory_gap * 2))
+                        fallback = 1800 * 2 ** (self.limiter.strikes - 1)
+                        self.limiter.retry_at = max(
+                            self.limiter.retry_at, time.time() + fallback)
+                    print("HTTP", status, path, flush=True)
+                    mitigated = headers.get("cf-mitigated", "").lower()
+                    if status in (401, 403, 451) or mitigated == "challenge":
+                        raise Blocked(
+                            f"Publisher refused {path} (HTTP {status})")
+                    body = response.read()
+                    if headers.get("Content-Length") and len(body) != int(
+                            headers["Content-Length"]):
+                        raise RuntimeError(f"Truncated response at {path}")
+                    if headers.get("Content-Encoding") == "gzip":
+                        body = gzip.decompress(body)
+                    if challenge(body, status):
+                        raise Blocked(f"Publisher challenge at {path}")
+                if attempt or not (status == 429 or 500 <= status < 600):
+                    return status, headers, body
+            finally:
+                self.limiter.complete(inventory)
+
+
+NS = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+JOB_PATH = re.compile(r"/us/en/job/((?:JR)?[0-9]+)/([^/?#]+)")
+PARTITION_PATH = re.compile(r"/us/en/sitemap[1-9][0-9]*\.xml")
+
+
+def locations(document, root_name, entry_name):
+    root = ET.fromstring(document)
+    if root.tag != NS + root_name:
+        raise ValueError("Unexpected ABB sitemap format")
+    for entry in root:
+        locs = entry.findall(NS + "loc")
+        if entry.tag != NS + entry_name or len(locs) != 1 or not locs[0].text:
+            raise ValueError("Malformed ABB sitemap location")
+        yield locs[0].text.strip()
+
+
+def collect_catalog(client, index):
+    pages = list(locations(index, "sitemapindex", "sitemap"))
+    if not pages or len(set(pages)) != len(pages):
+        raise ValueError("Missing or repeated ABB sitemap partition")
+    documents = {}
+    for url in pages:
+        route = urlsplit(url)
+        if (route.scheme != "https" or route.netloc != HOST or route.query
+                or route.fragment or not PARTITION_PATH.fullmatch(route.path)):
+            raise ValueError("Unexpected ABB sitemap partition")
+        documents[url] = client.get(url, inventory=True)[0]
+    return documents
+
+
+def canonical_job(url):
+    route = urlsplit(url)
+    match = JOB_PATH.fullmatch(route.path)
+    if (route.scheme != "https" or route.netloc != HOST or not match
+            or route.query or route.fragment):
+        raise ValueError("Unexpected ABB job URL")
+    return match[1], quote(url, safe="/%:@!$&'()*+,;=-._~")
+
+
+def discovery(value):
+    return bool(re.search(r"\bdiscovery\b", unquote(value).replace("_", " "),
+                          re.I))
+
+
+def inventory(documents):
+    jobs = {}
+    urls = set()
+    for page, document in documents.items():
+        entries = list(locations(document, "urlset", "url"))
+        print(urlsplit(page).path, len(entries), "URLs")
+        if not entries:
+            raise ValueError("Empty ABB sitemap partition")
+        for url in entries:
+            urls.add(url)
+            if not urlsplit(url).path.startswith("/us/en/job/"):
+                continue
+            native, address = canonical_job(url)
+            jobs.setdefault(native, set()).add(address)
+    if not jobs:
+        raise ValueError("No jobs in ABB sitemap")
+    print(len(urls), "unique URLs", len(jobs), "jobs")
+    return jobs
+
+
+def candidate_jobs(jobs, previous=()):
+    candidates = {}
+    known = {row["id"].removeprefix("abb-") for row in previous}
+    for key, addresses in jobs.items():
+        for address in sorted(addresses):
+            slug = unquote(urlsplit(address).path).replace("_", " ")
+            if key in known or discovery(slug) or re.search(
+                    r"\b(?:rotation\w*|graduate|trainee|cohort|early-career|"
+                    r"early-talent|track)\b", slug, re.I):
+                if key not in candidates or discovery(slug):
+                    candidates[key] = address
+    return candidates
+
+
+def details(client, candidates):
+    documents = {}
+    errors = []
+    for key, url in candidates.items():
+        try:
+            document, headers = client.get(url)
+        except Blocked:
+            raise
+        except (OSError, HTTPException, RuntimeError) as error:
+            if client.limiter.retry_at + 90 > (
+                    time.time() + client.limiter.collect_until
+                    - time.monotonic()):
+                raise
+            errors.append(key)
+            print(key, type(error).__name__)
+            continue
+        documents[key] = (document, headers)
+    if errors:
+        raise RuntimeError("Incomplete ABB details: " + ", ".join(errors))
+    return documents
+
+
+class PostingMarkup(HTMLParser):
+    """Read canonical links, robots directives and JSON-LD."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.parts = None
+        self.postings = []
+        self.canonicals = []
+        self.noindex = False
+        self.closed = False
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if values.get("ph-page-state") == "expired":
+            self.closed |= "hide" not in values.get("class", "").split()
+        if tag == "script" and values.get(
+                "type", "").casefold() == "application/ld+json":
+            self.parts = []
+        elif (tag == "link"
+              and "canonical" in values.get("rel", "").casefold().split()):
+            self.canonicals.append(values.get("href"))
+        elif tag == "meta" and values.get("name", "").casefold() in {
+                "robots", "youthoppsbot", "youthopps"
+        }:
+            directives = re.split("[,;\\s]+",
+                                  values.get("content", "").casefold())
+            self.noindex |= bool({"noindex", "none"}.intersection(directives))
+
+    def handle_data(self, value):
+        if self.parts is not None:
+            self.parts.append(value)
+
+    def handle_endtag(self, tag):
+        if tag != "script" or self.parts is None:
+            return
+        value = json.loads("".join(self.parts))
+        self.parts = None
+        queue = list(value) if isinstance(value, list) else [value]
+        while queue:
+            node = queue.pop()
+            if isinstance(node, dict):
+                types = node.get("@type", [])
+                if "JobPosting" in ([types]
+                                    if isinstance(types, str) else types):
+                    self.postings.append(node)
+                if isinstance(node.get("@graph"), list):
+                    queue.extend(node["@graph"])
+
+
+def parse_detail(key, document, headers):
+    parsed = PostingMarkup()
+    parsed.feed(document)
+    parsed.close()
+    if parsed.noindex or re.search(
+            r"\b(?:noindex|none)\b", headers.get("X-Robots-Tag", ""), re.I):
+        return None, "noindex"
+    if parsed.closed:
+        return None, "closed"
+    # ABB also exposes the current requisition state in its page data.
+    marker = re.search(r"\bphApp\.ddo\s*=\s*", document)
+    if marker:
+        data, _ = json.JSONDecoder().raw_decode(document, marker.end())
+        job = data["jobDetail"]["data"]["job"]
+        if job["jobId"] != key:
+            raise ValueError(f"Embedded job identity differs for {key}")
+        status = job.get("Job Status", "").upper()
+        if status in {"CLOSED", "EXPIRED", "FILLED", "CANCELLED"}:
+            return None, "closed"
+    if len(parsed.postings) != 1 or len(parsed.canonicals) != 1:
+        raise ValueError(f"Missing or ambiguous posting for {key}")
+    posting = parsed.postings[0]
+    employer = posting["hiringOrganization"]
+    native, canonical = canonical_job(parsed.canonicals[0])
+    if (native != key
+            or (employer.get("url") and canonical_job(employer["url"])
+                != (key, canonical))
+            or posting["identifier"]["value"] != key
+            or employer["name"] != "ABB"):
+        raise ValueError(f"Posting identity mismatch for {key}")
+    title = posting["title"].strip()
+    if not title:
+        raise ValueError(f"Missing title for {key}")
+    text = " ".join(html.unescape(re.sub(
+        r"<[^>]*>", " ", html.unescape(posting["description"]))).split())
+    if not text:
+        raise ValueError(f"Missing description for {key}")
+    if not discovery(title) and not re.search(
+            r"\b(?:ABB Discovery|discovery (?:early talent |graduate )?"
+            r"(?:program|track|rotation))\b",
+            text, re.I):
+        return None, "outside programme"
+    if re.search(r"applications (?:are closed|have closed)|"
+                 r"(?:role|position) (?:has been filled|is no longer open)",
+                 text, re.I):
+        return None, "closed"
+    if re.search(r"(?:role|position) (?:is )?not currently open|"
+                 r"express your interest.{0,100}future opportunities|"
+                 r"register your interest|talent pool", title + " " + text,
+                 re.I):
+        return None, "future interest"
+    places = posting["jobLocation"]
+    locations = set()
+    for place in places if isinstance(places, list) else [places]:
+        address = place["address"]
+        country = address["addressCountry"]
+        if isinstance(country, dict):
+            country = country["name"]
+        if country.casefold() in {"us", "usa", "united states",
+                                  "united states of america"}:
+            parts = [address.get("addressLocality"),
+                     address.get("addressRegion"), "United States"]
+            locations.add(", ".join(part for part in parts if part))
+        elif country.casefold() in {"", "unknown", "not location specific",
+                                    "not specified"}:
+            raise ValueError(f"Unclear location for {key}")
+    if not places:
+        raise ValueError(f"Missing workplace for {key}")
+    if not locations:
+        return None, "outside US"
+    deadline = re.search(
+        r"\b(?:apply by|application deadline|applications close|"
+        r"closing date)\s*:?\s*(\d{4}-\d{2}-\d{2}"
+        r"(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2}))?)\b",
+        text, re.I)
+    if deadline:
+        posting["deadline"] = deadline[1]
+    return dict(posting, title=title, text=text, url=canonical,
+                location="; ".join(sorted(locations))), "US opening"
+
+
+def reconcile(candidates, documents, closing, previous=()):
+    if candidates != candidate_jobs(inventory(closing), previous):
+        raise ValueError("Discovery inventory changed during collection")
+    postings = {}
+    for key in candidates:
+        posting, reason = parse_detail(key, *documents[key])
+        print(key, reason)
+        if posting:
+            postings[key] = posting
+    return postings
+
+
+def get_data(client, previous=()):
+    client.check_robots(client.check_access())
+    pages = collect_catalog(client, client.get(SOURCE_URL, True)[0])
+    candidates = candidate_jobs(inventory(pages), previous)
+    documents = details(client, candidates)
+    closing = collect_catalog(client, client.get(SOURCE_URL, True)[0])
+    if pages.keys() != closing.keys():
+        raise ValueError("ABB sitemap partitions changed")
+    return reconcile(candidates, documents, closing, previous)

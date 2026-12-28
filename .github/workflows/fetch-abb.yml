@@ -25,13 +25,29 @@ jobs:
       github.repository == 'YouthOpps/data-pipeline' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Collect and format ABB US Discovery
+        id: collect
+        run: python -B -m adapters.abb.main collect
+        env:
+          ABB_TIMING: ${{ runner.temp }}/timing.json
+      - name: Preserve publisher timing
+        if: always() && steps.collect.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: abb-careers-timing
+          path: ${{ runner.temp }}/timing.json
+          if-no-files-found: error
+          retention-days: 90
       - name: Authenticate source-only publication
+        if: always() && steps.collect.outputs.ready == 'true'
         id: token
         uses: actions/create-github-app-token@v2
         with:
@@ -40,18 +56,8 @@ jobs:
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish reviewed ABB category
-        id: collect
-        run: python -B adapters/abb/adapter.py --publish
+      - name: Publish ABB result
+        if: always() && steps.token.outcome == 'success'
+        run: python -B -m adapters.abb.main publish
         env:
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          ABB_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
-      - name: Preserve exact owned ABB pacing state
-        if: always() && steps.collect.outputs.pacing_ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: abb-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
