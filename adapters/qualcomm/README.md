@@ -1,32 +1,31 @@
 # Qualcomm US early-career opportunities
 
-> **Current execution:** run [fetch-qualcomm](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-qualcomm.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+The [ordinary Action](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-qualcomm.yml)
+runs daily at 18:19 UTC. [Source research](https://github.com/YouthOpps/data-pipeline/issues/235)
+established the official careers sitemap as a complete inventory of explicitly
+labelled roles. No complete public API or RSS/Atom feed with comparable coverage
+and application terms has been verified.
 
+The collector checks robots, reads the index and job partition, then checks
+every internship, co-op, graduate, apprenticeship, working-student, entry-level
+or early-career URL. The category partition lists navigation pages. Roles without
+these title signals may escape discovery. A second inventory must agree on job
+IDs and candidate URLs. Full scans include older listings, edits and removals.
 
-Qualcomm's official Americas programme page links to its careers site. The careers robots file advertises the sitemap index. Its job partition lists individual canonical detail URLs. The adapter indexes factual metadata and links readers to the original listing.
+The final URL and structured job identity or canonical link must match the
+requested job. Applicable HTTP indexing directives and active head metadata
+exclude noindex pages. Template and body metadata are ignored. The December 28
+host scan found 2,230 job IDs and 118 candidates. All 118 carried active head
+noindex. An empty result here means no indexable candidates.
 
-Each run validates the complete job partition, selects all explicit internship, co-op, graduate, apprenticeship, working-student, entry-level and early-career title signals in the published URL inventory, then opens each candidate detail. It checks the exact URL and native numeric ID, hiring organization, structured title, workplace countries and application terms. The adapter reads the complete index and job partition again before replacing any data. New partitions, duplicate IDs, foreign destinations or a changed candidate frontier stop collection. This complete reconciliation covers older edits and removals without assuming a publication-date cursor. It does not claim coverage of unlabelled jobs, or eligibility for every nationality.
+JobPosting JSON-LD supplies the employer, workplace and application terms.
+US programme intakes need a dated cohort and application evidence. Potential-only
+registrations, closed roles and expired listings are excluded. Listing validity
+uses explicit offsets or calendar dates checked against UTC. Application deadlines
+remain unknown without a stated cutoff. Native numeric IDs retain the qualcomm-
+prefix and existing first-seen dates.
 
-Programme-wide intakes with a dated cohort, enrollment or availability criteria and a current application invitation are eligible opportunities. The summary distinguishes applications considered across multiple projects from individual vacancies. Undated potential-only talent registrations are excluded. Explicit US citizenship requirements are retained where evidenced. The publisher's qualified no-sponsorship statement concerns the potential role aligned with the internship. The adapter does not generalize it into a nationality restriction on the programme. Date-only publication values preserve the publisher's calendar date. Listing validity without an explicit application cutoff and timezone is identified in the summary, with an unknown application deadline.
-
-The two scoped summer 2027 programme details respectively specify May–September, an 11–14-week placement, relevant degree enrollment, and graduation in November 2027 or later. These facts apply to the individual programmes. Research found 125 youth-labelled candidates among 2,029 global job URLs at the time of the capture. The collector uses the full current inventory. [Retained source findings](https://github.com/YouthOpps/data-pipeline/issues/235#issuecomment-7446726495)
-
-The standalone adapter checks robots for the current host with the YouthOppsBot identity and the retained legacy group. Longest matching allow/disallow paths take precedence. No login, application submission or bypass is used. Physical requests retain 12.2-second minimum completion spacing, a maximum of five starts per rolling minute, and 30-second inventory pacing. Stronger published limits, observed cooldowns, unknown family history and all existing holds remain effective. The collector preserves authentic research, native and subsequent production-owned pacing state. A blocked or incomplete collection preserves the last good publication.
-
-The production entry point is the source-specific GitHub Actions workflow. The sole live test calls the same collector without a publication credential and emits the complete validated records. Production requires a reviewed native handoff and atomic writes to this source's data and metadata files. The daily refresh uses the complete source-specific frontier and excludes other publication and application routes.
-
-The production collector has 42½ minutes for the complete collection and a 50-minute internal process budget. Its 60-minute job allows state export and finishes within the one-hour publication-token lifetime. Nonpublishing native QA has a 105-minute collection allowance, a 115-minute internal limit and a 120-minute job. A slow or incomplete collection preserves the previous publication.
-
-The publisher's sitemap may percent-encode non-ASCII UTF-8 characters that its JSON-LD renders literally. For example, the same native job used an encoded en dash in its sitemap URL and a literal en dash in structured metadata. Identity validation compares the exact ID, route, host and query, accepting only equivalent non-ASCII UTF-8 bytes within the slug. The published original URL is retained. Native QA restores the latest settled artifact and validates continuity with the preceding native owner. For remote postings, an empty structured location placeholder is accepted only when the explicit remote applicant countries exactly corroborate all populated workplace countries. A missing or ambiguous country stops reconciliation.
-
-The independently reviewed complete native run classified 125 candidate details, yielding 17 dated US programme applications and three individual US openings. Its reader accepted all 20 raw and filtered records. The first production run restores that retired producer's complete 249-start state. [Native evidence](https://github.com/YouthOpps/data-pipeline/issues/235#issuecomment-7447908518)
-
-Production clears the previous Qualcomm records when both complete sitemap reads identify real requisitions, agree on the relevant partitions, and confirm an empty youth candidate set. It also clears the source when every verified candidate falls outside the scope. A missing or malformed job inventory, a changed candidate set, or a changing partition during confirmation of an empty candidate set preserves the last successful data. The original nonpublishing qualification test still requires at least one eligible record.
-
-An explicit `Cf-Mitigated: challenge` response header places this source on hold before the adapter reads the body, including on a robots response. A simultaneous HTTP 429 also retains the source’s cooldown. An ordinary robots 403 still follows the existing unavailable-robots policy.
-
-A publisher noindex or none directive for robots or the YouthOpps crawler
-excludes that detail. The reader accepts JSON-LD MIME parameters, schema.org
-type URLs and graph objects. Identical repeated postings count once.
-Duplicate keys, distinct postings and missing facts without a noindex directive
-stop the refresh. Diagnostics report the native ID and posting count only.
+Requests share one publisher budget with 12.2-second physical and 30-second
+inventory gaps. The workflow saves timing before token creation. Successful
+refreshes atomically publish the record and metadata pair. Incomplete scans
+preserve the last successful data and report the failure in metadata.
