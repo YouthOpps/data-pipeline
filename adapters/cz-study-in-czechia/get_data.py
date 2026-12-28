@@ -557,6 +557,24 @@ _IDENTITY_GROUPS = {
 }
 
 
+def citizenship_requirement(page):
+    """Read explicit citizenship restrictions and required skills only."""
+    restriction = "Praktická stáž může být umožněna pouze občanům ČR."
+    if restriction in page.text():
+        return restriction
+    for node in nodes(page):
+        if node.tag not in ("p", "li"):
+            continue
+        label, _, skills = node.text().partition(":")
+        if not label.strip().casefold().startswith(
+                "požadované jazykové znalosti"):
+            continue
+        for skill in re.split(r"[,;]", skills):
+            if skill.strip().rstrip(".").casefold() == "české státní občanství":
+                return skill.strip().rstrip(".")
+    return None
+
+
 def parse_programme(identity, info, root, native_root=None, native_url=None):
     main = one(nodes(root, "main"), "programme main content")
     title = one(nodes(main, "h1"), "programme title").text()
@@ -734,8 +752,11 @@ def parse_programme(identity, info, root, native_root=None, native_url=None):
     ).hexdigest()[:24]
     record["language"] = "en"
     record["summary_language"] = "cs" if placement else language
-    citizenship = "Praktická stáž může být umožněna pouze občanům ČR."
-    if any(citizenship in page.text() for page, _ in document_pages):
+    citizenship = next((
+        requirement for page, _ in document_pages
+        if (requirement := citizenship_requirement(page))
+    ), None)
+    if citizenship:
         record["eligible_countries"] = ["CZ"]
         evidence.append("Explicit citizenship requirement (cs): " + citizenship)
     parts = []
