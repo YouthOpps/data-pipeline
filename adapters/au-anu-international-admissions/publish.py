@@ -1,0 +1,89 @@
+"""Format ANU intakes and publish the source pair."""
+
+from datetime import datetime
+import os
+
+from common import data_source
+from get_data import CANBERRA, SOURCE, URL
+
+TIMESTAMPS = {
+    "created_at", "updated_at", "first_seen_at", "last_seen_at",
+    "last_checked_at",
+}
+
+
+def format_records(intakes, previous, checked):
+    """Keep local closing days inclusive and preserve unchanged timestamps."""
+    prior = {row["id"]: row for row in previous}
+    stamp = checked.isoformat(timespec="seconds")
+    today = checked.astimezone(CANBERRA).date()
+    records = []
+    for (semester, year), (deadline, status) in intakes.items():
+        uid = f"{SOURCE}-{year}-semester-{semester}"
+        if deadline is None:
+            print(f"Closed: {uid}")
+            continue
+        if isinstance(deadline, datetime):
+            expired = checked > deadline
+        else:
+            expired = today > deadline
+        if expired:
+            print(f"Expired: {uid}")
+            continue
+        record = {
+            "id": uid,
+            "title": (
+                f"ANU direct international admission – Semester {semester}, "
+                f"{year}"
+            ),
+            "source": SOURCE,
+            "source_url": URL,
+            "url": URL,
+            "kind": "opportunity",
+            "category": "other",
+            "categories": ["other"],
+            "language": "en",
+            "publisher_country": "AU",
+            "host_countries": ["AU"],
+            "eligible_countries": [],
+            "location": "Canberra, Australia",
+            "published_at": None,
+            "deadline": deadline.isoformat(),
+            "status": status,
+            "tags": ["university admissions", "international students"],
+            "summary": (
+                "ANU direct applications for international undergraduate and "
+                "postgraduate admission. Australian and New Zealand citizens, "
+                "Australian permanent residents and permanent humanitarian "
+                "visa holders are outside this route. Applicants taking "
+                "Australian Year 12, the IB Diploma or New Zealand NCEA are "
+                "directed to UAC. Courses with additional selection criteria "
+                "may set different application deadlines. Offer acceptance "
+                "is a separate step."
+            ),
+        }
+        old = prior.get(uid, {})
+        content = {key: value for key, value in old.items()
+                   if key not in TIMESTAMPS}
+        record.update(
+            created_at=old.get("created_at", stamp),
+            first_seen_at=old.get("first_seen_at", stamp),
+            updated_at=old.get("updated_at", stamp) if record == content
+            else stamp,
+            last_seen_at=stamp,
+            last_checked_at=stamp,
+        )
+        records.append(record)
+    print(f"Excluded: {len(intakes) - len(records)}, current: {len(records)}")
+    return records
+
+
+def publish(result):
+    """Write successful pairs atomically or refresh last-good metadata only."""
+    if os.getenv("GITHUB_ACTIONS") != "true":
+        raise RuntimeError("Publication requires GitHub Actions")
+    files = {"metadata.json": result["metadata"]}
+    if result["metadata"]["state"] == "success":
+        files["data.json"] = result["records"]
+    revision = data_source.commit(SOURCE, result["baseline"], files)
+    print(f"Published {SOURCE} at {revision}")
