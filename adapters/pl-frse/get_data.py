@@ -1,0 +1,1828 @@
+"""Discover FRSE funding, training, jobs and calls from current public HTML."""
+
+import ast
+from contextvars import ContextVar
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
+import hashlib
+from html.parser import HTMLParser
+from http.client import HTTPException
+from zoneinfo import ZoneInfo
+from http.cookies import SimpleCookie
+import json
+import os
+import re
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from common.http_access import Client, USER_AGENT
+from common.rate_limit import _retry_delay
+from common.robots import Blocked
+from common.timing import apply
+
+SOURCE_ID = "pl-frse"
+SOURCE_URL = "https://www.frse.org.pl/"
+WEBSITE_URL = "https://www.frse.org.pl/"
+LANGUAGE = "pl"
+PUBLISHER_COUNTRY = "PL"
+PUBLISHER_TYPE = "education-foundation"
+ATTRIBUTION = (
+    "Fundacja Rozwoju Systemu Edukacji (FRSE), https://www.frse.org.pl/; "
+    "official Erasmus+, European Solidarity Corps and named FRSE programmes")
+
+ROBOTS_ORIGINS = [
+    "https://eduinspiracje.org.pl",
+    "https://eks.org.pl",
+    "https://erasmusplus.org.pl",
+    "https://etwinning.pl",
+    "https://selfieplus.frse.org.pl",
+    "https://www.frse.org.pl",
+]
+
+def fetch_inventory_page(fetch, *args, **kwargs):
+    """Mark real inventory requests; cached documents perform no transport."""
+    return fetch(*args, inventory=True, **kwargs)
+
+
+class Node:
+    """Minimal HTML tree retaining official links and structural boundaries."""
+
+    def __init__(self, tag="", attrs=()):
+        self.tag = tag
+        attrs = list(attrs)
+        self.attrs = dict(attrs)
+        self.duplicate_attrs = len(self.attrs) != len(attrs)
+        self.children = []
+
+    def text(self):
+        if self.tag in ("script", "style"):
+            return ""
+        parts = []
+        for child in self.children:
+            parts.append(child.text() if isinstance(child, Node) else child)
+        return " ".join(" ".join(parts).split())
+
+    def walk(self):
+        yield self
+        for child in self.children:
+            if isinstance(child, Node):
+                yield from child.walk()
+
+
+class PublisherHTML(HTMLParser):
+    """Small structural parser retaining the publisher's content boundaries."""
+
+    def __init__(self, document):
+        super().__init__(convert_charrefs=True)
+        self.root = Node()
+        self.stack = [self.root]
+        self.feed(document)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        node = Node(tag, attrs)
+        self.stack[-1].children.append(node)
+        if tag not in (
+                "area",
+                "base",
+                "br",
+                "col",
+                "embed",
+                "hr",
+                "img",
+                "input",
+                "link",
+                "meta",
+                "param",
+                "source",
+                "track",
+                "wbr",
+        ):
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, 0, -1):
+            if self.stack[index].tag == tag:
+                del self.stack[index:]
+                break
+
+    def handle_data(self, data):
+        self.stack[-1].children.append(data)
+
+
+def nodes(node, tag=None, class_name=None):
+    return [
+        n for n in node.walk() if (tag is None or n.tag == tag) and
+        (class_name is None or class_name in n.attrs.get("class", "").split())
+    ]
+
+
+def one(values, description):
+    if len(values) != 1:
+        raise AdapterError("Expected one " + description, "parse")
+    return values[0]
+
+
+class AdapterError(Exception):
+
+    def __init__(self, message, stage="parse", status=None):
+        super().__init__(message)
+        self.stage, self.status = stage, status
+
+
+def utc_now():
+    return (datetime.now(
+        timezone.utc).isoformat(timespec="milliseconds").replace(
+            "+00:00", "Z"))
+
+
+class RateLimitText(HTMLParser):
+    """Read visible primary refusals, excluding unrelated ancillary notices."""
+
+    def __init__(self, document):
+        super().__init__(convert_charrefs=True)
+        self.parts, self.stack, self.head_title_parts = [], [], []
+        self.head_seen = self.head_allowed = False
+        self.title_depth = None
+        self.feed(document)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        # HTML block starts close a paragraph in button scope, including its
+        # inline descendants. Keep suppression inherited from outer elements.
+        if tag in {
+                "address",
+                "article",
+                "aside",
+                "blockquote",
+                "center",
+                "details",
+                "dialog",
+                "dir",
+                "div",
+                "dl",
+                "fieldset",
+                "figcaption",
+                "figure",
+                "footer",
+                "header",
+                "hgroup",
+                "main",
+                "menu",
+                "nav",
+                "ol",
+                "p",
+                "search",
+                "section",
+                "summary",
+                "ul",
+                "h1",
+                "h2",
+                "h3",
+                "h4",
+                "h5",
+                "h6",
+                "pre",
+                "listing",
+                "hr",
+        }:
+            for index in range(len(self.stack) - 1, -1, -1):
+                ancestor = self.stack[index][0]
+                if ancestor == "p":
+                    del self.stack[index:]
+                    break
+                if ancestor in {
+                        "applet",
+                        "button",
+                        "caption",
+                        "html",
+                        "marquee",
+                        "object",
+                        "table",
+                        "td",
+                        "template",
+                        "th",
+                }:
+                    break
+        values = {}
+        for name, value in attrs:
+            values.setdefault(name, value)
+        style = re.sub(r"/\*.*?\*/", "", values.get("style") or "",
+                       flags=re.S).lower()
+        declarations, priorities = {}, {}
+        for declaration in style.split(";"):
+            name, separator, value = declaration.partition(":")
+            if separator:
+                name = name.strip()
+                important = bool(re.search(r"!\s*important\s*$", value))
+                if priorities.get(name) and not important:
+                    continue
+                declarations[name] = re.sub(r"\s*!\s*important\s*$", "",
+                                            value).strip()
+                priorities[name] = important
+        explicit_suppressed = ("hidden" in values or
+                               (values.get("aria-hidden") or
+                                "").strip().lower() == "true" or
+                               declarations.get("display") == "none" or
+                               declarations.get("visibility") == "hidden")
+        if (tag == "head" and not self.head_seen and
+                all(name == "html" and not suppressed and not visibility
+                    for name, suppressed, visibility in self.stack)):
+            self.head_seen = True
+            self.head_allowed = not explicit_suppressed
+        if (tag == "title" and self.head_allowed and self.stack and
+                self.stack[-1][0] == "head" and not explicit_suppressed):
+            self.title_depth = len(self.stack) + 1
+        suppressed = (tag in {
+            "head",
+            "title",
+            "script",
+            "style",
+            "template",
+            "noscript",
+            "footer",
+            "nav",
+            "aside",
+        } or "hidden" in values or (values.get("aria-hidden") or
+                                    "").strip().lower() == "true" or
+                      declarations.get("display") == "none")
+        inherited = self.stack[-1][1] if self.stack else False
+        visibility = self.stack[-1][2] if self.stack else False
+        if declarations.get("visibility") == "hidden":
+            visibility = True
+        elif declarations.get("visibility") == "visible":
+            visibility = False
+        if tag not in {
+                "area",
+                "base",
+                "br",
+                "col",
+                "embed",
+                "hr",
+                "img",
+                "input",
+                "link",
+                "meta",
+                "param",
+                "source",
+                "track",
+                "wbr",
+        }:
+            self.stack.append((tag, inherited or suppressed, visibility))
+
+    def handle_endtag(self, tag):
+        if tag == "title":
+            self.title_depth = None
+        if tag == "head":
+            self.head_allowed = False
+        for position in range(len(self.stack) - 1, -1, -1):
+            if self.stack[position][0] == tag:
+                del self.stack[position:]
+                break
+
+    def handle_data(self, value):
+        if (self.title_depth is not None and
+                len(self.stack) == self.title_depth and
+                self.stack[-1][0] == "title"):
+            self.head_title_parts.append(value)
+        if not self.stack or not any(self.stack[-1][1:]):
+            self.parts.append(value)
+
+
+def visible_access_challenge(body, challenge_only=False):
+    """Recognize primary HTML refusals, not arbitrary JS/JSON/PDF strings."""
+    document = body.decode("utf-8-sig", "replace")
+    if not document.lstrip().startswith("<"):
+        return False
+
+    class RefusalText(RateLimitText):
+        """Retain already-visible headlines as independent refusal evidence."""
+
+        def __init__(self, value):
+            self.headlines = []
+            self.heading = None
+            super().__init__(value)
+
+        def handle_starttag(self, tag, attrs):
+            super().handle_starttag(tag, attrs)
+            if tag in {"h1", "h2", "h3", "h4", "h5", "h6"}:
+                self.headlines.append([])
+                self.heading = (tag, len(self.headlines) - 1)
+
+        def handle_endtag(self, tag):
+            super().handle_endtag(tag)
+            if self.heading is not None and self.heading[0] == tag:
+                self.heading = None
+
+        def handle_data(self, value):
+            before = len(self.parts)
+            super().handle_data(value)
+            if self.heading is not None and len(self.parts) > before:
+                self.headlines[self.heading[1]].append(value)
+
+    parser = RefusalText(document)
+
+    # This support instruction describes a possible error, not a refusal.
+    # Remove only its own mention; adjacent denials and real HEAD titles stay.
+    def without_instruction(parts):
+        text = " ".join(" ".join(parts).lower().split())
+        return re.sub(
+            r"\bif you see access denied\s*,?\s*"
+            r"(?:please\s+)?contact support\b",
+            " ",
+            text,
+        )
+
+    units = [parser.parts, parser.head_title_parts] + parser.headlines
+    text = " ".join(without_instruction(parts) for parts in units)
+    phrases = (
+        "verify you are human",
+        "verify that you are human",
+        "human verification",
+        "confirm you are human",
+        "confirm that you are human",
+        "confirm you are a human",
+        "confirm that you are a human",
+        "complete a captcha",
+        "complete the captcha",
+        "enable javascript and cookies to continue",
+        "checking your browser",
+    )
+    if not challenge_only:
+        phrases += (
+            "access denied",
+            "permission denied",
+            "request rejected",
+            "request denied",
+            "request blocked",
+            "unusual traffic",
+        )
+    explicit_title = without_instruction(parser.head_title_parts)
+    return any(phrase in text for phrase in phrases) or bool(
+        re.search(
+            r"just a moment|attention required|access denied|captcha",
+            explicit_title,
+        ))
+
+
+
+_session = ContextVar("publisher")
+
+
+class Publisher:
+    """One budget across all FRSE programme origins."""
+
+    def __init__(self, *timing):
+        self.client = Client(SOURCE_URL)
+        self.limit = self.client.limiter
+        apply(self.limit, *timing)
+        # Leave time for publication and timing export on the six-hour runner.
+        self.limit.collect_until = (
+            time.monotonic() + 6 * 3600 - 120
+            if os.getenv("GITHUB_ACTIONS") == "true" else float("inf")
+        )
+        self.rules = {}
+        self.last = 0
+
+    def request(self, url, inventory, headers):
+        path = urllib.parse.urlsplit(url).path
+        request = urllib.request.Request(
+            url, headers={"User-Agent": USER_AGENT, **headers})
+        limit = self.limit
+        for attempt in range(2):
+            limit.retry_at = max(
+                limit.retry_at,
+                self.last + getattr(limit, "physical_gap", 12.2))
+            if inventory:
+                limit.retry_at = max(
+                    limit.retry_at, getattr(limit, "inventory_at", 0)
+                    + getattr(limit, "inventory_gap", 30))
+            limit.wait(inventory)
+            try:
+                try:
+                    response = self.client.opener.open(request, timeout=90)
+                except urllib.error.HTTPError as error:
+                    response = error
+                except (OSError, HTTPException) as error:
+                    reason = getattr(error, "reason", error)
+                    if attempt or isinstance(reason, ssl.SSLError):
+                        raise AdapterError(
+                            f"Connection error {path}: "
+                            f"{type(reason).__name__}",
+                            "fetch") from error
+                    continue
+                with response:
+                    status, fields = response.status, response.headers
+                    previous_reset = limit.quota_until
+                    limit.observe(status, fields)
+                    if limit.quota_interval:
+                        limit.quota_until = max(
+                            previous_reset, limit.quota_until)
+                    if (status in (401, 403, 451)
+                            or fields.get("cf-mitigated") == "challenge"):
+                        raise Blocked(f"Publisher refusal {status} {path}")
+                    if status == 429 and _retry_delay(
+                            fields.get("Retry-After")) is None:
+                        delay = 1800 * 2 ** min(limit.strikes - 1, 28)
+                        limit.retry_at = max(
+                            limit.retry_at, min(253402300798,
+                                                time.time() + delay))
+                    body = response.read()
+                    size = fields.get("Content-Length")
+                    if size and int(size) != len(body):
+                        raise AdapterError(f"Incomplete response {path}",
+                                           "fetch")
+                print(utc_now(), status, path, flush=True)
+                if visible_access_challenge(body):
+                    raise Blocked(f"Publisher refusal {status} {path}")
+                if status == 429:
+                    limit.physical_gap = max(
+                        getattr(limit, "physical_gap", 12.2),
+                        min(30, 12.2 * 2 ** min(limit.strikes, 2)))
+                    limit.inventory_gap = max(
+                        getattr(limit, "inventory_gap", 30),
+                        min(60, 30 * 2 ** min(limit.strikes, 1)))
+                if status in (429, 500, 502, 503, 504) and not attempt:
+                    limit.retry_at = max(limit.retry_at, time.time() + 30)
+                    continue
+                return status, fields, body
+            finally:
+                limit.complete(inventory)
+                self.last = time.time()
+                limit.retry_at = max(
+                    limit.retry_at, self.last + getattr(
+                        limit, "physical_gap", 12.2))
+                if inventory:
+                    limit.inventory_at = self.last
+
+    def get(self, url, inventory=False, headers=None, robots=False):
+        for _ in range(6):
+            url = public_url(url)
+            parts = urllib.parse.urlsplit(url)
+            origin = "https://" + parts.netloc
+            if robots:
+                if parts.path != "/robots.txt" or parts.query:
+                    raise ValueError("Unexpected robots redirect")
+            else:
+                if origin not in self.rules:
+                    self.robots(origin)
+                self.rules[origin].check(url)
+            status, fields, body = self.request(url, inventory, headers or {})
+            if status in (301, 302, 303, 307, 308) and fields.get("Location"):
+                url = urllib.parse.urljoin(url, fields["Location"])
+                headers = None
+                continue
+            if robots and status in (204, 404, 410):
+                return status, fields, b""
+            if status != 200:
+                raise AdapterError(
+                    f"HTTP {status} {parts.path}", "fetch", status)
+            return status, fields, body
+        raise ValueError("Excessive redirects")
+
+    def robots(self, origin):
+        _, fields, body = self.get(origin + "/robots.txt", robots=True)
+        delay = self.limit.robots_delay
+        text = body.decode("utf-8-sig")
+        self.client.check_robots((text, fields))
+        self.rules[origin] = self.client.rules
+        self.limit.robots_delay = max(delay, self.client.rules.delay)
+
+
+def fetch_public(url, *, inventory=False, headers=None):
+    return _session.get().get(url, inventory, headers)
+
+
+def document_root(text, complete=True):
+    if complete and not re.search(
+            r"</body\s*>\s*</html\s*>\s*(?:<!--[\s\S]*?-->\s*)*$", text, re.I):
+        raise AdapterError("Incomplete public HTML", "parse")
+    root = PublisherHTML(text).root
+    title = " ".join(n.text() for n in nodes(root, "title")).lower()
+    if re.match(
+            r"just a moment|access denied|attention required|"
+            r"checking your browser|verify you are human",
+            title,
+    ):
+        raise AdapterError("Publisher access challenge", "access")
+    return root
+
+
+def make_record(
+    title,
+    url,
+    categories,
+    kind="opportunity",
+    published_at=None,
+    tags=None,
+    host_countries=None,
+    method="editorial-review",
+    evidence=None,
+):
+    now = utc_now()
+    return {
+        "id": hashlib.sha256(f"{SOURCE_ID}|{url}".encode()).hexdigest()[:24],
+        "title": title,
+        "url": url,
+        "source": SOURCE_ID,
+        "source_url": SOURCE_URL,
+        "published_at": published_at,
+        "summary": "",
+        "tags": tags or [],
+        "location": None,
+        "deadline": None,
+        "language": LANGUAGE,
+        "category": categories[0],
+        "categories": categories,
+        "kind": kind,
+        "host_countries": host_countries or [],
+        "eligible_countries": [],
+        "publisher_country": PUBLISHER_COUNTRY,
+        "created_at": now,
+        "updated_at": now,
+        "first_seen_at": now,
+        "last_seen_at": now,
+        "last_checked_at": now,
+        "status": "unknown",
+        "classification": {
+            "method": method,
+            "status": "unknown" if categories == ["other"] else "classified",
+            "evidence": evidence or [],
+        },
+    }
+
+
+def record_identity(url, reference=None):
+    """Keep URL hashes and literal recruitment references."""
+    # The official overview is the same award when its edition rules disappear.
+    if url == _EDU_AWARD_PAGES[_EDU_PRIMARY_RULES]:
+        url = _EDU_PRIMARY_RULES
+    identity = url + ("|" + reference if reference else "")
+    return hashlib.sha256(
+        (SOURCE_ID + "|" + identity).encode()).hexdigest()[:24]
+
+
+def public_url(value):
+    parsed = urllib.parse.urlsplit(value)
+    clean = urllib.parse.urlunsplit(parsed._replace(fragment=""))
+    if ("https://" + parsed.netloc not in ROBOTS_ORIGINS or
+            parsed.scheme != "https" or parsed.username or parsed.password or
+            parsed.port or re.search(r"[\x00-\x20\\]", value) or
+            any(part in parsed.path.lower().split("/")
+                for part in ("admin", "login", "logout", "api"))):
+        raise AdapterError("Unreviewed public source origin or route",
+                           "access")
+    return clean
+
+
+def absolute_link(base, href):
+    """Normalize public links without interpreting forms or fetching assets."""
+    url = urllib.parse.urljoin(base, href)
+    parts = urllib.parse.urlsplit(url)
+    host = "www.frse.org.pl" if parts.netloc == "frse.org.pl" else parts.netloc
+    scheme = "https" if "https://" + host in ROBOTS_ORIGINS else parts.scheme
+    path = urllib.parse.quote(urllib.parse.unquote(parts.path), safe="/:@-._~")
+    path = re.sub(r"/{2,}", "/", path).rstrip("/") or "/"
+    query = "" if parts.query.startswith("anchor=") else parts.query
+    return urllib.parse.urlunsplit(
+        parts._replace(path=path, netloc=host, scheme=scheme, query=query))
+
+
+def content_blocks(root):
+    """Keep paragraph and list boundaries for all conditions."""
+    result = []
+
+    def visit(node):
+        if node.tag in ("script", "style", "nav", "form", "footer"):
+            return
+        if node.tag in ("p", "li", "h1", "h2", "h3", "h4", "td"):
+            text = node.text()
+            if text:
+                result.append(text)
+            return
+        for child in node.children:
+            if isinstance(child, Node):
+                visit(child)
+
+    visit(root)
+    return result or ([root.text()] if root.text() else [])
+
+
+def material_links(root, url):
+    return sorted({
+        absolute_link(url, node.attrs["href"])
+        for node in nodes(root, "a")
+        if node.attrs.get("href", "").strip() and urllib.parse.urlsplit(
+            absolute_link(url, node.attrs["href"])).scheme in ("http", "https")
+    })
+
+
+def read_html(url, *, inventory=False):
+    _, headers, body = fetch_public(url, inventory=inventory)
+    if "html" not in headers.get("Content-Type", "").lower():
+        raise AdapterError("Expected public HTML: " + url, "parse")
+    return document_root(body.decode("utf-8", "strict"))
+
+
+LISTINGS = {
+    "finansowanie-projektow": "grants",
+    "wydarzenia-i-szkolenia": "training",
+    "konkursy": "competitions",
+}
+# These are identity aliases, never a store of programme facts.
+ALIASES = {
+    SOURCE_URL + "finansowanie-projektow/zmiana-ktora-pomagasz-tworzyc":
+        SOURCE_URL + "finansowanie-projektow/zmiana-ktora-ty-tworzysz",
+}
+# Historical discrepancies are unresolved warnings, not replacement facts.
+_GOVERNING_CONFLICTS = {
+    "zagraniczne-wyjazdy-doskonalenia-kadry":
+        "Course-duration limits differ from the previously reviewed "
+        "programme guide.",
+    "erasmus-mundus-design-measures":
+        "The overview grant amount differs from the previously reviewed "
+        "programme guide.",
+    "dzialania-jean-monnet-debata-nt-polityk":
+        "Network geography and consortium eligibility differ from the "
+        "previously reviewed guide.",
+    "erasmus-mundus-joint-masters":
+        "The overview omits governing mobility/residence-country eligibility "
+        "conditions.",
+}
+_FACT_PATTERNS = {
+    "eligibility":
+        r"dla kogo|wiek|pełnolet|wymag|uprawni|wyklucz|nie mog|nie może|"
+        r"skierowan|beneficjent|sympatyk|"
+        r"co najmniej|minimum|muszą|musi|uczestni|nauczyciel|student|uczni",
+    "funding":
+        r"dofinans|stypend|nagrod|honorarium|\beuro\b|\bEUR\b|\bPLN\b|"
+        r"\bzł\b|koszt|bezpłat",
+    "application":
+        r"prześlij|przesłać|zgłosz|zgłasz|wniosk|formularz|aplik|"
+        r"rejestr|zapis|termin|\bCV\b|list motyw",
+    "requirements":
+        r"język|polsku|znaków|słowach|limitu|format|maksymaln|autorski|"
+        r"oryginaln|niepublikowan|nienagradz|"
+        r"jedną pracę|skan|zdjęcie|kategorii",
+    "duration":
+        r"(?<![\w@])\d{1,3}(?:[–-]\d{1,3})?\s+(?:dni|dzień|godzin\w*|"
+        r"miesi\w*|tygodni\w*|lat|sekund\w*|minut\w*)\b",
+}
+_CALL_WORDS = re.compile(r"konkurs|nab[oó]r|discovereu", re.I)
+_MONTHS = {
+    "stycznia": 1,
+    "lutego": 2,
+    "marca": 3,
+    "kwietnia": 4,
+    "maja": 5,
+    "czerwca": 6,
+    "lipca": 7,
+    "sierpnia": 8,
+    "września": 9,
+    "października": 10,
+    "listopada": 11,
+    "grudnia": 12,
+}
+_DATE = re.compile(
+    r"(?<!\d)(?:(?P<day>\d{1,2})\s+(?P<month>" + "|".join(_MONTHS) +
+    r")\s+(?P<year>20\d{2})|(?P<d>\d{1,2})[./](?P<m>\d{1,2})"
+    r"[./](?P<y>20\d{2}))(?!\d)",
+    re.I,
+)
+_CLOSING = re.compile(
+    r"(?:zgłosze\w*|wniosk\w*|aplikac\w*|zapis\w*|rejestrac\w*|"
+    r"nab[oó]r|nadsyłani\w*|przesyłani\w*)[^.!?;]{0,100}?"
+    r"(?:\bdo\b|upływa|kończy się|mija)|"
+    r"(?:prześlij|przesłać|nadsyłać)[^.!?;]{0,100}?\bdo\b|"
+    r"(?:prace będą przyjmowane|zdjęcie należy dodać)[^.!?;]{0,100}?\bdo\b|"
+    r"uczestnicy zgłaszają swój udział.{0,150}?\bw terminie od.{0,60}?\bdo\b|"
+    r"konkurs trwa(?:[^.!?;]|\br\.){0,80}?\bdo\b",
+    re.I,
+)
+
+
+def closing_dates(blocks):
+    """Use only explicit application closings with a complete source year."""
+    dates = []
+    for block in blocks:
+        if re.search(
+                r"czas trwania.*projekt|okres realizacji|okres trwałości",
+                block,
+                re.I,
+        ):
+            continue
+        if re.search(r"planowan|przewidywan|orientacyjn|wstępny termin", block,
+                     re.I):
+            continue
+        for closing in _CLOSING.finditer(block):
+            # Cancellation instructions may precede the matched keyword.
+            prefix = re.split(r"(?<!r)[.!?;]\s*", block[:closing.start()])[-1]
+            if re.search(r"rezygnac|odwołan|wycofani", prefix, re.I):
+                continue
+            tail = block[closing.end():]
+            # A partial date cannot borrow a year from a later event or result.
+            match = re.match(r"\s*(?:dnia\s+)?", tail)
+            offset = match.end()
+            date = _DATE.match(tail, offset)
+            if date is None:
+                continue
+            try:
+                if date["day"]:
+                    value = datetime(
+                        int(date["year"]),
+                        _MONTHS[date["month"].lower()],
+                        int(date["day"]),
+                    )
+                else:
+                    value = datetime(int(date["y"]), int(date["m"]),
+                                     int(date["d"]))
+            except ValueError:
+                continue
+            evidence = block[closing.start():closing.end() + date.end()]
+            dates.append({
+                "date": value.date().isoformat(),
+                "evidence": evidence
+            })
+    return [
+        dict(pair) for pair in dict.fromkeys(tuple(d.items()) for d in dates)
+    ]
+
+
+def page_numbers(root):
+    values = {1}
+    for node in root.walk():
+        for key in ("data-page", "data-pagescount"):
+            value = node.attrs.get(key)
+            if value is not None:
+                if not re.fullmatch(r"[1-9]\d*", value):
+                    raise AdapterError(
+                        "Invalid directory pagination")
+                values.update(range(1, int(value) + 1))
+    return values
+
+
+def listing_url(slug, page):
+    if page == 1:
+        return SOURCE_URL + slug
+    prefix = "s_" if slug == "wydarzenia-i-szkolenia" else ""
+    params = {prefix + "filter_for_who": "0"}
+    if prefix:
+        params[prefix + "filter_terms"] = "0"
+    params.update({
+        prefix + "filter_string": "",
+        prefix + "filter_send": "filtruj",
+        "active_page": str(page),
+    })
+    return SOURCE_URL + slug + "?" + urllib.parse.urlencode(params)
+
+
+def calendar_configuration(root):
+    """Read the public widget's unfiltered defaults, without executing JS."""
+    declarations = []
+    for node in nodes(root, "script"):
+        script = "".join(
+            item for item in node.children if isinstance(item, str))
+        declarations.extend(
+            re.findall(r"new\s+PioroMyCalendar2\(([^;]+)\);", script))
+    expression = one(declarations, "public calendar initialization")
+    try:
+        values = ast.literal_eval("[" + expression + "]")
+    except (ValueError, SyntaxError):
+        raise AdapterError("Unsupported calendar initialization",
+                           "parse") from None
+    if (not isinstance(values, list) or len(values) != 11 or
+            values[0] != "/wydarzenia-i-szkolenia" or
+            not isinstance(values[2], str) or
+            not re.fullmatch(r"[A-Za-z0-9_-]+", values[2]) or
+            values[3:7] != ["", "", "", ""] or values[7] != 1 or
+            values[9:] != [0, 1] or not isinstance(values[8], list) or
+            not values[8] or any(not isinstance(value, str) or
+                                 not re.fullmatch(r"[a-z][a-z0-9_]*", value)
+                                 for value in values[8]) or
+            len(set(values[8])) != len(values[8])):
+        raise AdapterError("Public calendar scope changed", "parse")
+    key, classes = values[2], values[8]
+    fields = []
+    for name in classes:
+        inputs = nodes(root, class_name=name)
+        if not inputs:
+            continue
+        node = one(inputs, "calendar filter " + name)
+        if node.duplicate_attrs:
+            raise AdapterError("Ambiguous calendar filter", "parse")
+        if node.tag == "select":
+            options = nodes(node, "option")
+            selected = [
+                option for option in options if "selected" in option.attrs
+            ]
+            if not options or len(selected) > 1 or "multiple" in node.attrs:
+                raise AdapterError("Unsupported calendar selection", "parse")
+            option = (selected or options[:1])[0]
+            if "value" not in option.attrs or option.duplicate_attrs:
+                raise AdapterError("Missing calendar filter value", "parse")
+            value = option.attrs["value"]
+        elif node.tag in ("input", "button"):
+            if node.attrs.get("type") in ("password", "file", "checkbox",
+                                          "radio"):
+                raise AdapterError("Unsupported public calendar filter",
+                                   "parse")
+            value = node.attrs.get("value", "")
+        else:
+            raise AdapterError("Unsupported public calendar input", "parse")
+        fields.append(("s_" + name, value))
+    if not fields:
+        raise AdapterError("Public calendar filters are missing", "parse")
+    fields.extend((name, "") for name in ("year", "month", "week", "day"))
+    endpoint = SOURCE_URL + "pioro/mycalendar2/get-calendar-content/" + key
+    return key, endpoint, fields
+
+
+def calendar_session(headers):
+    """Retain only anonymous cookies issued by the public FRSE entry page."""
+    values = {}
+    for header in headers.get_all("Set-Cookie", []):
+        cookies = SimpleCookie()
+        try:
+            cookies.load(header)
+        except Exception:
+            raise AdapterError("Invalid anonymous calendar session",
+                               "fetch") from None
+        for name, cookie in cookies.items():
+            if name not in {"PHPSESSID", "front_front2_lang", "frse_session"}:
+                continue
+            if (name in values or cookie["path"] != "/" or
+                    cookie["domain"] not in ("", "www.frse.org.pl",
+                                             ".frse.org.pl", "frse.org.pl") or
+                    not cookie.value or re.search(r"[\r\n;]", cookie.value)):
+                raise AdapterError("Unsafe anonymous calendar cookie",
+                                   "access")
+            if cookie["expires"]:
+                try:
+                    expires = parsedate_to_datetime(
+                        cookie["expires"]).timestamp()
+                except (ValueError, TypeError, OverflowError):
+                    raise AdapterError("Invalid calendar cookie expiry",
+                                       "fetch") from None
+                if expires <= time.time():
+                    raise AdapterError("Anonymous calendar session expired",
+                                       "fetch")
+            values[name] = cookie.coded_value
+    if not {"PHPSESSID", "frse_session"} <= set(values):
+        raise AdapterError("Public calendar session was not established",
+                           "fetch")
+    return "; ".join(name + "=" + values[name] for name in sorted(values))
+
+
+def calendar_links(root):
+    """Extract every event card's canonical public detail identity."""
+    links = set()
+    for article in nodes(root, "article"):
+        candidates = set()
+        for node in nodes(article, "a"):
+            href = node.attrs.get("href")
+            if not href:
+                continue
+            link = absolute_link(SOURCE_URL, href)
+            parsed = urllib.parse.urlsplit(link)
+            if parsed.netloc == "www.frse.org.pl" and parsed.path.startswith(
+                    "/wydarzenia-i-szkolenia/"):
+                candidates.add(public_url(link))
+        links.add(one(sorted(candidates), "calendar card detail URL"))
+    if not links:
+        raise AdapterError("Empty public calendar inventory", "parse")
+    return links
+
+
+def calendar_page(value, number):
+    """Bind active page, full advertised frontier and exact filter context."""
+    if (not isinstance(value, dict) or
+            not {"params", "ajax_box", "ajax_box_pagination", "views"
+                } <= set(value) or not isinstance(value["params"], dict) or
+            set(value["params"]) != {"year", "month", "week", "day"} or
+            any(item is not None and
+                (not isinstance(item, str) or not re.fullmatch(r"\d*", item))
+                for item in value["params"].values()) or
+            not isinstance(value["ajax_box"], str) or
+            not isinstance(value["ajax_box_pagination"], str)):
+        raise AdapterError("Invalid public calendar response", "parse")
+    root = document_root(value["ajax_box"], complete=False)
+    listing = one(nodes(root, class_name="events_list"), "calendar page list")
+    links = calendar_links(listing)
+    pager = document_root(value["ajax_box_pagination"], complete=False)
+    controls = nodes(pager, class_name="js_ajax_box_page_link")
+    pages, active = [], []
+    for node in controls:
+        text = node.attrs.get("data-page", "")
+        if (not re.fullmatch(r"[1-9]\d*", text) or node.text() != text or
+                node.duplicate_attrs):
+            raise AdapterError("Invalid public calendar page identity",
+                               "parse")
+        page = int(text)
+        pages.append(page)
+        if "active" in node.attrs.get("class", "").split():
+            active.append(page)
+    if (active != [number] or sorted(pages) != list(range(1, len(pages) + 1))):
+        raise AdapterError("Incomplete or mismatched calendar pager", "parse")
+    return links, set(pages), value["params"]
+
+
+def read_calendar():
+    """Reconcile one explicit filter universe plus the static programmes."""
+    entry = SOURCE_URL + "wydarzenia-i-szkolenia"
+    _, headers, body = fetch_public(entry, inventory=True)
+    if "html" not in headers.get("Content-Type", "").lower():
+        raise AdapterError("Expected public calendar HTML", "parse")
+    root = document_root(body.decode("utf-8", "strict"))
+    key, endpoint, fields = calendar_configuration(root)
+    main = one(nodes(root, "main"), "calendar directory main")
+    dynamic = one(
+        nodes(main, class_name="pioromycalendar2_js_ajax_box_" + key),
+        "dynamic calendar entry",
+    )
+    dynamic_nodes = set(dynamic.walk())
+    static = one(
+        [
+            node for node in nodes(main, class_name="events_list")
+            if node not in dynamic_nodes
+        ],
+        "static event programmes",
+    )
+    links = calendar_links(static)
+    request_headers = {
+        "Accept": "*/*",
+        "X-Requested-With": "XMLHttpRequest",
+        "Cookie": calendar_session(headers),
+    }
+    expected_pages = expected_params = None
+    pending, visited, signatures = {1}, set(), set()
+    while pending:
+        number = min(pending)
+        pending.remove(number)
+        query = fields + [("active_page", str(number)), ("by", "month")]
+        url = endpoint + "?" + "&".join(
+            name + "=" + urllib.parse.quote(value, safe="~()*!.'")
+            for name, value in query)
+        _, _, payload = fetch_public(url,
+                                     inventory=True,
+                                     headers=request_headers)
+        try:
+            value = json.loads(payload)
+        except (ValueError, UnicodeError):
+            raise AdapterError("Invalid public calendar JSON",
+                               "parse") from None
+        fresh, advertised, params = calendar_page(value, number)
+        if expected_pages is None:
+            expected_pages, expected_params = advertised, params
+        elif advertised != expected_pages or params != expected_params:
+            raise AdapterError(
+                "Public calendar inventory changed during paging", "parse")
+        signature = tuple(sorted(fresh))
+        if signature in signatures:
+            raise AdapterError("Repeated canonical calendar page", "parse")
+        signatures.add(signature)
+        visited.add(number)
+        links.update(fresh)
+        pending.update(advertised - visited)
+    if visited != expected_pages:
+        raise AdapterError("Incomplete public calendar inventory", "parse")
+    print(
+        f"wydarzenia-i-szkolenia: exhausted {len(visited)} canonical pages "
+        f"and reconciled {len(links)} event/programme URLs",
+        file=sys.stderr,
+    )
+    return root, links
+
+
+_EDU_ORIGIN = "https://eduinspiracje.org.pl/"
+_EDU_RULES = _EDU_ORIGIN + "eduinspiracje/regulamin"
+_EDU_PRIMARY_RULES = _EDU_ORIGIN + "eduinspirator/regulamin"
+_EDU_AWARD_PAGES = {
+    _EDU_RULES: _EDU_ORIGIN + "eduinspiracje/o-konkursie",
+    _EDU_PRIMARY_RULES: _EDU_ORIGIN + "eduinspirator/o-konkursie",
+    _EDU_ORIGIN + "eduinspiracje-media/regulamin":
+        _EDU_ORIGIN + "eduinspiracje-media/o-konkursie",
+}
+_EDU_SELF_APPLICATION = re.compile(
+    r"zgłosić swoją kandydaturę poprzez wypełnienie formularza "
+    r"zgłoszeniowego", re.I)
+_NOMINATION_ONLY = re.compile(
+    r"nie ma możliwości samodzielnego zgłoszenia|"
+    r"nie wymaga samodzielnego zgłoszenia|"
+    r"nie muszą ubiegać się o nagrodę|"
+    r"do udziału w konkursie są zapraszane osoby wytypowane|"
+    r"pierwszym etapem jest przyznanie przez nas nominacji", re.I)
+
+
+def verified_award_overview(rules, pages, candidates, catalogues, parents):
+    """Check the alternative and its dependencies."""
+    overview = _EDU_AWARD_PAGES[rules]
+    if overview not in pages:
+        return False
+    text = detail_content(pages[overview]).text()
+    if rules == _EDU_PRIMARY_RULES:
+        if (_NOMINATION_ONLY.search(text)
+                or not _EDU_SELF_APPLICATION.search(text)):
+            return False
+    elif not _NOMINATION_ONLY.search(text):
+        return False
+    cards = [links for _, links, _ in catalogues if rules in links]
+    if len(cards) != 1 or overview not in cards[0]:
+        return False
+    catalog_parents = {parent for parent in parents if parent in pages and
+                       urllib.parse.urlsplit(parent)._replace(
+                           query="").geturl()
+                       == SOURCE_URL + "konkursy"}
+    if not catalog_parents or parents - catalog_parents - {overview}:
+        return False
+    return not any(urllib.parse.urldefrag(link).url == rules
+                   for other in candidates
+                   if other in pages and other != overview
+                   for link in material_links(one(nodes(pages[other], "main"),
+                                                  "detail main"), other))
+
+
+# Authenticated published catalogue immediately before the observed rotation.
+# Reuse only candidate URLs and categories.
+
+def known_news_candidates(records):
+    return {
+        record["url"]: record["categories"][0]
+        for record in records
+        if record["url"].startswith(SOURCE_URL + "aktualnosci/")
+        and not record.get("application_closed")
+    }
+
+
+def results_only_news(url, title, content):
+    """Separate explicit completed results from a current public invitation."""
+    if not urllib.parse.urlsplit(url).path.startswith("/aktualnosci/"):
+        return False
+    if not re.search(r"za nami|poznaj laureat|poznaj zwycięzc|wyniki konkursu|"
+                     r"konkurs.*rozstrzygnię", title, re.I):
+        return False
+    text = content.text()
+    # A mixed results/new-call article remains eligible for normal extraction.
+    if re.search(r"trwa nab[oó]r|przyjmujemy zgłoszenia|zapraszamy do udziału|"
+                 r"nab[oó]r rozpocznie się|na zgłoszenia czekamy|"
+                 r"zgłoszenia[^.!?]*do|"
+                 r"zgłoś|weź udział", text, re.I):
+        dates = closing_dates([current_round(text)])
+        today = datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
+        if not dates or any(item["date"] >= today for item in dates):
+            return False
+    return True
+
+
+_NEWS_CALL = re.compile(
+    r"konkurs|nab[oó]r|rejestr|zgłosz|wniosk|zapisy|stypendi|grant|"
+    r"zaprasza|zapraszamy|aplikuj|discovereu|rekrutacj|zgłoś|"
+    r"weź udział|zapisz się", re.I)
+def news_candidates(read):
+    """Scan all public news cards and select potential application notices."""
+    seen = set()
+    first = read(listing_url("aktualnosci", 1), inventory=True)
+    advertised = page_numbers(first)
+    for number in sorted(advertised):
+        source = listing_url("aktualnosci", number)
+        root = first if number == 1 else read(source, inventory=True)
+        active = [node.attrs["data-page"] for node in root.walk()
+                  if "data-page" in node.attrs
+                  and "active" in node.attrs.get("class", "").split()]
+        if active != [str(number)] or page_numbers(root) != advertised:
+            raise AdapterError("Changed news pagination: " + str(number))
+        cards = nodes(root, "article", "news_box")
+        if not cards:
+            raise AdapterError("Missing news cards: " + str(number))
+        links = [node for node in nodes(root, "a")
+                 if nodes(node, "article", "news_box")]
+        if len(links) != len(cards):
+            raise AdapterError("Incomplete news links: " + str(number))
+        for node in links:
+            href = node.attrs.get("href", "")
+            if not href.startswith("/aktualnosci/") or href in seen:
+                raise AdapterError("Missing or repeated news URL")
+            seen.add(href)
+            title = one(nodes(node, "h3"), "news headline").text()
+            if not title:
+                raise AdapterError("Empty news headline")
+            if _NEWS_CALL.search(title):
+                yield absolute_link(SOURCE_URL, href), title, source
+    print("News pages", len(advertised), "unique cards", len(seen))
+
+
+def news_category(title, text):
+    """Classify the opportunity described by the announcement."""
+    if re.search(r"stypendi", title, re.I):
+        return "scholarships"
+    if re.search(r"rekrutacj|praca|stanowisko", title, re.I) and re.search(
+            r"zatrudni|stanowisk|wynagrodzeni|oferta pracy", text, re.I):
+        return "jobs"
+    if re.search(r"wolontari", title, re.I):
+        return "volunteering"
+    if re.search(r"webinari|warsztat|szkoleni", title, re.I):
+        return "training"
+    if re.search(r"konkurs", title, re.I):
+        return "competitions"
+    if re.search(r"grant|wniosk|dofinansowan|nab[oó]r", title, re.I):
+        return "grants"
+    if re.search(r"kurs", title, re.I):
+        return "training"
+    return "other"
+
+
+_RENEWAL = re.compile(
+    r"(?:trwa|otwarto|rozpoczął się)\s+(?:nowy|kolejny)\s+nabór"
+    r"|(?:nowy|kolejny|wznowiony)\s+nabór"
+    r"|(?:nabór|rejestracja)\s+(?:został[ay]?\s+)?wznowion[ay]"
+    r"|wznowiono rejestrację|ponownie (?:otwarto|uruchomiono) "
+    r"(?:zapisy|rejestrację)|(?:nowa|kolejna) rejestracja", re.I)
+
+
+def current_round(text):
+    """Separate an explicit new invitation from earlier application dates."""
+    renewals = list(_RENEWAL.finditer(text))
+    return text[renewals[-1].start():] if renewals else text
+
+
+def live_announcement(content, title):
+    """Require a current application window or a dated invitation."""
+    text = current_round(content.text())
+    today = datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
+    if application_closed("", text):
+        return False
+    dates = closing_dates([text])
+    if dates:
+        return any(item["date"] >= today for item in dates)
+    if not re.search(
+            r"trwa (?:nowy |kolejny )?nab[oó]r|otwart[yae] nab[oó]r|"
+            r"przyjmujemy zgłoszenia|"
+            r"zapraszamy do udziału|zgłoś|weź udział|zapisz się|"
+            r"rejestracja|zarejestruj|składać wnioski|aplikuj|"
+            r"czekamy na (?:wnioski|zgłoszenia)|nab[oó]r .{0,30}otwarty",
+            text, re.I):
+        return False
+    context = re.sub(r"Data publikacji:\s*\d+\.\d+\.\d{4}\s*r\.?", "", text)
+    dates = []
+    for date in _DATE.finditer(context):
+        year = date["year"] or date["y"]
+        month = (_MONTHS[date["month"].lower()] if date["month"]
+                 else int(date["m"]))
+        day = int(date["day"] or date["d"])
+        dates.append(f"{year}-{month:02d}-{day:02d}")
+    if dates:
+        return max(dates) >= today
+    years = re.findall(
+        r"(?:nabór|konkurs|edycja|rejestracja|zapisy)\s+(20\d{2})",
+        title + " " + context, re.I)
+    return bool(years and (
+        max(years) > today[:4] or
+        max(years) == today[:4] and _RENEWAL.search(text)))
+
+
+def read_pages(known_news):
+    """Read all catalogue pages and discovered call details."""
+    pages, candidates, catalogues, supporting = {}, {}, [], {}
+
+    referrers = {}
+
+    def discovered(link, category, parent):
+        candidates.setdefault(link, category)
+        referrers.setdefault(link, set()).add(parent)
+
+    def read(url, *, inventory=False):
+        url = public_url(url)
+        if url not in pages:
+            pages[url] = read_html(url, inventory=inventory)
+        return pages[url]
+
+
+    for slug, category in LISTINGS.items():
+        if slug == "wydarzenia-i-szkolenia":
+            root, links = read_calendar()
+            pages[SOURCE_URL + slug] = root
+            for link in sorted(links):
+                candidates.setdefault(link, category)
+            continue
+        pending, seen, signatures = {1}, set(), set()
+        while pending:
+            page = min(pending)
+            pending.remove(page)
+            url = listing_url(slug, page)
+            root = fetch_inventory_page(read, url)
+            pending.update(page_numbers(root) - seen - {page})
+            seen.add(page)
+            main = one(nodes(root, "main"), "directory main")
+            if slug == "konkursy":
+                cards = nodes(main, class_name="desc_holder")
+                if not cards:
+                    raise AdapterError("Missing contest catalogue cards")
+                signature = tuple(card.text() for card in cards)
+                for card in cards:
+                    title = one(nodes(card, "h2"), "contest title").text()
+                    links = material_links(card, url)
+                    catalogues.append((title, links, card))
+                    for link in links:
+                        if (urllib.parse.urlsplit(link).netloc in {
+                                "www.frse.org.pl",
+                                "erasmusplus.org.pl",
+                                "eks.org.pl",
+                                "etwinning.pl",
+                                "selfieplus.frse.org.pl",
+                                "eduinspiracje.org.pl",
+                        } and not link.lower().endswith(".pdf") and
+                                not re.search(
+                                    r"laurea|/aktualnosci/",
+                                    urllib.parse.urlsplit(link).path,
+                                )):
+                            discovered(public_url(link), category, url)
+            else:
+                links = {
+                    absolute_link(url, node.attrs["href"])
+                    for node in nodes(main, "a")
+                    if node.attrs.get("href", "").startswith("/" + slug + "/")
+                }
+                if not links:
+                    raise AdapterError("Empty catalogue page: " + url)
+                signature = tuple(sorted(links))
+                for link in sorted(links):
+                    discovered(link, category, url)
+            if signature in signatures:
+                raise AdapterError("Repeated directory page: " + url)
+            signatures.add(signature)
+        print(f"{slug}: exhausted {len(seen)} advertised pages",
+              file=sys.stderr)
+
+    candidates[SOURCE_URL + "praca-w-frse"] = "jobs"
+    # News recommendations can include rounds missing from catalogues.
+    homepage = fetch_inventory_page(read, SOURCE_URL)
+    for node in nodes(homepage, "a"):
+        href = node.attrs.get("href", "")
+        if href.startswith("/aktualnosci/") and _CALL_WORDS.search(
+                node.text()):
+            discovered(absolute_link(SOURCE_URL, href), "competitions",
+                       SOURCE_URL)
+
+    for link, title, source in news_candidates(read):
+        category = "competitions" if _CALL_WORDS.search(title) else "training"
+        discovered(link, known_news.get(link, category), source)
+
+    for url, category in known_news.items():
+        candidates.setdefault(url, category)
+
+    pending = list(candidates)
+    visited = set()
+    missing_rules = {}
+    while pending:
+        url = pending.pop(0)
+        if url in visited:
+            continue
+        visited.add(url)
+        try:
+            root = read(url)
+        except AdapterError as error:
+            if error.stage == "fetch" and error.status == 404:
+                for parent in sorted(referrers.get(url, ())):
+                    parsed = urllib.parse.urlsplit(parent)
+                    print("Required detail linked from " + parsed.scheme +
+                          "://" + parsed.netloc + parsed.path, file=sys.stderr)
+                if url in _EDU_AWARD_PAGES:
+                    missing_rules[url] = error
+                    continue
+            raise
+        main = one(nodes(root, "main"), "detail main")
+        for node in nodes(root, "a"):
+            href = node.attrs.get("href", "")
+            if not href:
+                continue
+            link = absolute_link(url, href)
+            parsed = urllib.parse.urlsplit(link)
+            if "https://" + parsed.netloc not in ROBOTS_ORIGINS:
+                continue
+            if parsed.path.lower().endswith(".pdf"):
+                continue
+            related = (parsed.netloc == "www.frse.org.pl" and
+                       parsed.path.startswith("/aktualnosci/") and
+                       _CALL_WORDS.search(node.text()))
+            rules = (re.match(
+                r"^(?:szczegółowe zasady|regulamin|zasady konkursu|"
+                r"zobacz regulamin)",
+                node.text(),
+                re.I,
+            ) and node in nodes(main, "a") or re.search(
+                r"/konkurs-\d{4}$|/obwieszczenie-o-konkursie$", parsed.path) or
+                     parsed.fragment and _CALL_WORDS.search(node.text()))
+            if not (related or rules):
+                continue
+            clean = public_url(link)
+            if rules:
+                supporting.setdefault(url, set()).add(clean)
+            if clean not in candidates:
+                pending.append(clean)
+            discovered(clean, candidates[url], url)
+    for rules, error in missing_rules.items():
+        if not verified_award_overview(rules, pages, candidates, catalogues,
+                                       referrers.get(rules, set())):
+            raise error
+        del candidates[rules]
+        overview = _EDU_AWARD_PAGES[rules]
+        supporting.get(overview, set()).discard(rules)
+        print("Verified official award overview for missing rules: " +
+              overview,
+              file=sys.stderr)
+    fetch_inventory_page(read, "https://erasmusplus.org.pl/dokumenty")
+    return pages, candidates, catalogues, supporting
+
+
+def detail_content(root):
+    """Exclude navigation, related cards and decorative image captions."""
+    for name in ("financing_details", "events_details", "news_details"):
+        found = nodes(root, class_name=name)
+        if found:
+            return one(found, name)
+    main = one(nodes(root, "main"), "detail main")
+    result = Node("article")
+    for section in nodes(main, "section"):
+        if set(section.attrs.get("class", "").split()) & {
+                "section_box",
+                "text_page",
+                "white_content",
+                "details_more",
+                "standard_text_page",
+                "text_desc_box",
+                "about",
+                "download",
+        }:
+            result.children.append(section)
+    if not result.children:
+        raise AdapterError("Unrecognized substantive page layout")
+    return result
+
+
+def factual_extracts(blocks):
+    """Select short attributed factual clauses, not an article or rulebook."""
+    facts = {key: [] for key in _FACT_PATTERNS}
+    for block in blocks:
+        if re.match(r"Załącznik nr", block, re.I):
+            break
+        block = re.sub(r"^Dla kogo\?\s*", "Dla kogo: ", block, flags=re.I)
+        for clause in re.split(r";|(?<=[.!?])\s+(?=[A-ZĄĆĘŁŃÓŚŹŻ])", block):
+            for label, pattern in _FACT_PATTERNS.items():
+                if label == "duration" and not re.search(
+                        r"trwa|długo|okres|maks|minimum|dni|godzin|miesi|"
+                        r"tygodni|sekund|minut",
+                        clause,
+                        re.I,
+                ):
+                    continue
+                covered = -1
+                for match in re.finditer(pattern, clause, re.I):
+                    if match.end() <= covered:
+                        continue
+                    start = max(0, match.start() - 70)
+                    end = min(len(clause), max(match.end(), start + 230))
+                    excerpt = clause[start:end]
+                    if start:
+                        excerpt = "[...] " + excerpt.split(" ", 1)[-1]
+                    if end < len(clause):
+                        excerpt = excerpt.rsplit(" ", 1)[0] + " [...]"
+                    covered = start + len(
+                        excerpt.removeprefix("[...] ").removesuffix(" [...]"))
+                    if excerpt and excerpt not in facts[label]:
+                        facts[label].append(excerpt)
+    return {key: values for key, values in facts.items() if values}
+
+
+def factual_material(content, url):
+    blocks = content_blocks(content)
+    links = material_links(content, url)
+    material = json.dumps(
+        {
+            "text": content.text(),
+            "links": links
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+    )
+    return {
+        "facts": factual_extracts(blocks),
+        "links": links,
+        "material_sha256": hashlib.sha256(material.encode()).hexdigest(),
+    }
+
+
+def application_closed(term, text):
+    """Distinguish a closed round from a subsequent explicit invitation."""
+    scope = term or text
+    closures = list(re.finditer(
+        r"(?:nab[oó]r|konkurs|rejestracja|zapisy|przyjmowanie zgłoszeń)"
+        r"(?:\s+w konkursie)?"
+        r"(?:\s+\d{4})?\s+"
+        r"(?:(?:jest|został[ay]?|zostało)\s+)?(?:już\s+)?"
+        r"(?:zakończon[yae]|zamknięt[yae]|zakończył się)\b",
+        scope, re.I))
+    if not closures:
+        return False
+    closure = closures[-1]
+    later = scope[closure.end():]
+    if term:
+        # A dated closure in the term box can coexist with a new invitation.
+        later += " " + text
+    invitation = re.search(
+        r"(?:trwa|otwarto|rozpoczął się)\s+(?:nowy|kolejny)\s+nabór"
+        r"|(?:nowy|kolejny|wznowiony)\s+nabór\s+(?:trwa|jest otwarty)"
+        r"|nabór\s+(?:został\s+)?wznowiony"
+        r"|rejestracja (?:została )?wznowiona|wznowiono rejestrację"
+        r"|ponownie (?:otwarto|uruchomiono) (?:zapisy|rejestrację)"
+        r"|(?:nowa|kolejna) rejestracja (?:trwa|otwarta)", later, re.I)
+    if invitation or _RENEWAL.search(scope[closure.end():]):
+        return False
+    # A future deadline by itself might belong to a round closed early.
+    preceding = re.split(r"(?<!r)[.!?]\s+", scope[:closure.start()])[-1]
+    years = re.findall(r"\b20\d{2}\b", preceding + closure.group())
+    if not years:
+        return True
+    for active in re.finditer(
+            r"(?:trwa nabór|nabór|konkurs)\s+(20\d{2})"
+            r"(?:\s+(?:jest\s+)?otwarty|\s+trwa)"
+            r"|trwa nabór\s+(20\d{2})\b", later, re.I):
+        if (active[1] or active[2]) > max(years):
+            return False
+    return True
+
+
+def record_from_content(url, title, content, category, reference=None):
+    fields = []
+    for group in nodes(content, class_name="details_list"):
+        labels = nodes(group, class_name="list_left")
+        values = nodes(group, class_name="list_right")
+        if len(labels) != len(values):
+            raise AdapterError("Unpaired programme fields: " + url)
+        fields.extend({
+            "label": label.text(),
+            "text": value.text()
+        } for label, value in zip(labels, values))
+    blocks = content_blocks(content)
+    links = material_links(content, url)
+    text = " ".join(blocks)
+    categories = [category]
+    kind = "opportunity"
+    if "/finansowanie-projektow/" in url:
+        kind = "institutional-grant"
+        if re.search(r"studiuj", title, re.I):
+            categories, kind = [
+                "scholarships",
+                "internships",
+            ], "programme-overview"
+        elif re.search(r"uczniowie.*praktyk", title, re.I):
+            categories, kind = ["internships"], "programme-overview"
+        elif re.search(r"wyjedź prowadzić|doskonalenia kadry", title, re.I):
+            categories, kind = ["training"], "programme-overview"
+        elif re.search(r"zostań wolontariuszem", title, re.I):
+            categories, kind = ["volunteering"], "programme-overview"
+    if re.search(r"worldskills|euroskills", title, re.I):
+        categories, kind = ["competitions"], "programme-overview"
+    overview = None
+    if category == "training":
+        overview = re.search(
+            r"[^.!?]*(?:coroczn\w*|co roku|katalog kursów|archiwum nagrań "
+            r"webinariów|"
+            r"wg harmonogramu|tegorocznej edycji|edycji Tool Fair w roku \d{4}|"
+            r"wszystkie lekcje)[^.!?]*",
+            text,
+            re.I,
+        )
+        if overview:
+            kind = "programme-overview"
+    record = make_record(
+        title,
+        url,
+        categories,
+        kind=kind,
+        method="publisher-html",
+        evidence=[ATTRIBUTION, url],
+    )
+    record["id"] = record_identity(url, reference)
+    if reference:
+        record["reference"] = reference
+    record["country"] = PUBLISHER_COUNTRY
+    if overview:
+        record["classification"]["evidence"].append(overview[0].strip())
+    record["details"] = factual_material(content, url)
+    record["details"]["fields"] = [{
+        "label": item["label"],
+        "facts": factual_extracts([item["label"] + " " + item["text"]]),
+    } for item in fields]
+    record["limitations"] = [
+        "HTML-reported conditions; linked programme rules can supersede "
+        "overview text.",
+        "PDF-only eligibility, funding and deadlines are not verified by "
+        "this adapter.",
+        "Residence and institutional affiliation are not nationality "
+        "eligibility.",
+    ]
+    closing_blocks = blocks + [
+        item["label"] + " " + item["text"] for item in fields]
+    if current_round(text) != text:
+        closing_blocks = [current_round(text)]
+    closings = closing_dates(closing_blocks)
+    record["application_dates"] = closings
+    unique = sorted({entry["date"] for entry in closings})
+    if len(unique) == 1 and kind != "programme-overview":
+        record["deadline"] = unique[0]
+    term = " ".join(
+        n.text() for n in nodes(content, class_name="term_box_content"))
+    today = datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
+    record["application_closed"] = (
+        kind != "programme-overview" and application_closed(term, text))
+    if record["application_closed"]:
+        record["status"] = "expired"
+    elif record["deadline"]:
+        if record["deadline"] < today:
+            record["status"] = "expired"
+        elif (record["deadline"] > today and re.search(
+                r"zapraszamy|prześlij|należy przesłać|prosimy o przesłanie|"
+                r"przyjmujemy|trwa nabór|zgłoszenia do|na zgłoszenia czekamy",
+                text,
+                re.I,
+        ) and not re.search(r"nabór (?:rozpocznie|zacznie) się", text, re.I)):
+            record["status"] = "open"
+    elif re.search(
+            r"trwa (?:nowy |kolejny )?nabór|ruszyła rejestracja|"
+            r"rejestracja(?: dla [^.!?]{1,60})? (?:już )?(?:trwa|otwarta)"
+            r"|trwa rejestracja|zapisy (?:już )?trwają", text, re.I):
+        record["status"] = "open"
+    locations = [
+        item["text"] for item in fields if item["label"].startswith("Gdzie")
+    ]
+    if len(locations) == 1 and locations[0].lower() not in (
+            "online",
+            "internet",
+    ):
+        record["location"] = locations[0]
+    conflict = _GOVERNING_CONFLICTS.get(
+        urllib.parse.urlsplit(url).path.rsplit("/", 1)[-1])
+    if conflict:
+        record["source_conflicts"] = [{
+            "status": "unresolved",
+            "issue": conflict,
+            "affected_fields": ["eligibility", "funding", "duration"],
+            "governing_documents": [],
+        }]
+        record["details"][
+            "verification"] = "conflicting-overview-not-governing-conditions"
+        record["limitations"].append(
+            conflict +
+            " Current PDF guide not parsed; do not rely on overview figures.")
+    if re.search(r"worldskills|euroskills", title, re.I):
+        record["limitations"].append(
+            "FRSE programme overview only. Current WorldSkills-specific rules, "
+            "eligibility, costs and recruitment dates have not been verified; "
+            "the dedicated external origin is not accessed.")
+    timing = ("Termin zgłoszeń: " + record["deadline"] + ". " if
+              record["deadline"] else "Brak jednoznacznego terminu zgłoszeń. ")
+    record["summary"] = ("FRSE; " + categories[0] + ". " + timing + (
+        "Warunki strony są sprzeczne lub niepełne względem przewodnika; "
+        "wymagają weryfikacji."
+        if conflict else
+        "Warunki udziału i szczegóły: oficjalna strona organizatora."))
+    return record
+
+
+def anchored_offers(content):
+    """Split named call headings across the CMS's nested modular wrappers."""
+    offers = []
+    active = None
+
+    def visit(node):
+        nonlocal active
+        if (node.tag == "section" and node.attrs.get("id") and
+                nodes(node, "h2")):
+            active = (
+                node.attrs["id"],
+                one(nodes(node, "h2"), "suboffer title").text(),
+                Node("article"),
+            )
+            offers.append(active)
+            active[2].children.append(node)
+            return
+        if node.tag in ("p", "li", "h1", "h2", "h3", "h4", "td", "a"):
+            if active is not None:
+                active[2].children.append(node)
+            return
+        for child in node.children:
+            if isinstance(child, Node):
+                visit(child)
+
+    visit(content)
+    return offers
+
+
+def parse_inventory(pages):
+    documents, candidates, catalogues, supporting = pages
+    records = {}
+    excluded = []
+    attachments = set().union(*supporting.values()) if supporting else set()
+    primary_rules = _EDU_PRIMARY_RULES
+    primary_overview = _EDU_AWARD_PAGES[primary_rules]
+    overview_title = None
+    if primary_rules not in documents:
+        titles = [title for title, links, _ in catalogues
+                  if primary_rules in links and primary_overview in links]
+        if titles:
+            overview_title = one(titles, "EduInspirator catalogue title")
+    support_roots = {
+        "https://selfieplus.frse.org.pl/",
+        "https://selfieplus.frse.org.pl/o-selfie",
+        "https://etwinning.pl/konkursy/konkursy-polskie",
+        SOURCE_URL + "wydawnictwo",
+        SOURCE_URL + "wydawnictwo/regulamin",
+    }
+    if not overview_title:
+        support_roots.add(primary_overview)
+    for url in sorted(candidates, key=lambda value: (value in ALIASES, value)):
+        category = candidates[url]
+        root = documents[url]
+        if url in support_roots or (
+                url in attachments and url != primary_rules and
+            ("regulamin" in urllib.parse.urlsplit(url).path or
+             "lista-plikow" in url)):
+            excluded.append(
+                (url, "supporting catalogue or rules, not another call"))
+            continue
+        if url == primary_overview and overview_title:
+            record = record_from_content(
+                url, overview_title, detail_content(root), category)
+            record["kind"] = "programme-overview"
+            if record["status"] != "expired":
+                record["status"] = "unknown"
+            record["limitations"].append(
+                "The organiser describes self-application. The catalogue "
+                "rules page "
+                "is unavailable; an open round and its current terms are "
+                "unverified.")
+            records[record["id"]] = record
+            continue
+        if category == "jobs" and url == SOURCE_URL + "praca-w-frse":
+            boxes = nodes(root, class_name="module_faq_box")
+            references = set()
+            for box in boxes:
+                found = sorted(
+                    set(re.findall(r"\bFRSE/\d+/\d{4}\b", box.text())))
+                if not found:
+                    continue
+                reference = one(found, "job reference")
+                if reference in references:
+                    raise AdapterError("Repeated job reference")
+                references.add(reference)
+                title_nodes = nodes(box, class_name="title")
+                title = one(title_nodes, "job title").text()
+                record = record_from_content(url, title, box, category,
+                                             reference)
+                records[record["id"]] = record
+            if not references:
+                raise AdapterError("No current recruitment references")
+            continue
+        content = detail_content(root)
+        text = content.text()
+        if _NOMINATION_ONLY.search(text):
+            excluded.append((url, "publisher explicitly requires nomination"))
+            continue
+        specialized = any(
+            nodes(root, class_name=name)
+            for name in ("financing_details", "events_details",
+                         "news_details"))
+        titles = nodes(content, "h2") if specialized else nodes(root, "h1")
+        if url == primary_rules:
+            titles = nodes(content, "h2")
+        if not titles:
+            raise AdapterError("Missing opportunity title: " + url)
+        title = titles[0].text()
+        if not title:
+            raise AdapterError("Empty opportunity title: " + url)
+        if re.search(
+                r"bieg erasmusa|gala nagród|erasmus\s*days|"
+                r"dzień autorów|europejski tydzień młodzieży",
+                title,
+                re.I,
+        ):
+            excluded.append((url, "celebration, ceremony or charity activity"))
+            continue
+        if (url.startswith(SOURCE_URL + "aktualnosci/")
+                and not live_announcement(content, title)):
+            excluded.append((url, "No current application evidence"))
+            continue
+        if results_only_news(url, title, content):
+            excluded.append(
+                (url, "completed results article without a current call"))
+            continue
+        if url.startswith(SOURCE_URL + "aktualnosci/"):
+            category = news_category(title, text)
+        offers = anchored_offers(content)
+        if offers:
+            for anchor, offer_title, offer in offers:
+                record = record_from_content(url + "#" + anchor, offer_title,
+                                             offer, category)
+                records[record["id"]] = record
+            continue
+        # A call announcement linking individually named sections is a parent,
+        # not an additional fifth competition.
+        links = material_links(content, url)
+        if any(
+                urllib.parse.urlsplit(link).fragment and
+                public_url(link) in documents and
+                anchored_offers(detail_content(documents[public_url(link)]))
+                for link in links
+                if "https://" +
+                urllib.parse.urlsplit(link).netloc in ROBOTS_ORIGINS):
+            excluded.append(
+                (url, "parent of separately collected anchored calls"))
+            continue
+        canonical = ALIASES.get(url, url)
+        if url.endswith("/wydawnictwo/obwieszczenie-o-konkursie"):
+            category = "grants"
+            title = one(
+                [
+                    label for label, targets, _ in catalogues
+                    if any("/wydawnictwo" in target for target in targets)
+                ],
+                "publishing call catalogue title",
+            )
+        record = record_from_content(canonical, title, content, category)
+        if record["id"] in records:
+            prior = records[record["id"]]
+            prior["details"].setdefault("aliases", []).append({
+                "url": url,
+                "details": record["details"]
+            })
+        else:
+            records[record["id"]] = record
+    for record in records.values():
+        url = record["url"].split("#", 1)[0]
+        linked = set(supporting.get(url, set())) - {url}
+        # These mappings attach evergreen context to the current discovered
+        # round while retaining the already published canonical identities.
+        if urllib.parse.urlsplit(url).netloc == "selfieplus.frse.org.pl":
+            linked.add("https://selfieplus.frse.org.pl/o-selfie")
+        elif url == primary_rules:
+            linked.add(
+                "https://eduinspiracje.org.pl/eduinspirator/o-konkursie")
+        elif "/wydawnictwo/obwieszczenie-o-konkursie" in url:
+            linked.add(SOURCE_URL + "wydawnictwo/regulamin")
+        elif "nasz-projekt-etwinning" in url:
+            linked.add("https://etwinning.pl/konkursy/konkursy-polskie")
+        record["details"]["supporting"] = [{
+            "url": link,
+            **factual_material(detail_content(documents[link]), link),
+        } for link in sorted(linked) if link in documents]
+        if record.get("source_conflicts"):
+            index = "https://erasmusplus.org.pl/dokumenty"
+            guides = [
+                link for link in material_links(documents[index], index)
+                if re.search(r"programme-guide-20\d{2}.*\.pdf$", link, re.I)
+            ]
+            if not guides:
+                raise AdapterError(
+                    "Current governing programme-guide links missing")
+            year = max(
+                re.search(r"programme-guide-(20\d{2})", link, re.I)[1]
+                for link in guides)
+            current = [
+                link for link in guides
+                if "programme-guide-" + year in link.lower()
+            ]
+            record["source_conflicts"][0]["governing_documents"] = [
+                index
+            ] + sorted(current)
+            record["classification"]["evidence"].extend([index] +
+                                                        sorted(current))
+    result = list(records.values())
+    print(
+        json.dumps(
+            {
+                "detail_pages": len(candidates),
+                "records": len(result),
+                "excluded": excluded,
+            },
+            ensure_ascii=False,
+        ),
+        file=sys.stderr,
+    )
+    return result
+
+
+
+def get_data(publisher, previous):
+    token = _session.set(publisher)
+    try:
+        publisher.robots(SOURCE_URL.rstrip("/"))
+        return parse_inventory(read_pages(known_news_candidates(previous)))
+    finally:
+        _session.reset(token)
