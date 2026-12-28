@@ -800,7 +800,9 @@ def parse_programme(identity, info, root, native_root=None, native_url=None):
     if interest:
         cutoffs.append(interest)
         evidence.append("Expression of interest by " + interest.isoformat())
-    cutoffs = [day for day in cutoffs if day.isoformat() >= latest]
+    opening = chosen["opening"] if chosen else None
+    if opening:
+        cutoffs = [day for day in cutoffs if day.isoformat() >= opening]
     if cutoffs and not re.search(
             r"průběžně|celého roku|orientační|lze jej .*upravit",
             submission, re.I):
