@@ -26,6 +26,8 @@ jobs:
       part: ${{ steps.collect.outputs.part }}
       fallback: ${{ steps.collect.outputs.fallback }}
     steps: &collect
+      - name: Record job start for publisher deferrals
+        run: echo "PUBLISHER_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -84,16 +86,49 @@ jobs:
     outputs: *outputs
     steps: *collect
 
+  part5:
+    needs: part4
+    if: needs.part4.outputs.state == 'continue'
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      PART: 5
+      PREVIOUS: 4
+    outputs: *outputs
+    steps: *collect
+
+  part6:
+    needs: part5
+    if: needs.part5.outputs.state == 'continue'
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      PART: 6
+      PREVIOUS: 5
+    outputs: *outputs
+    steps: *collect
+
+  part7:
+    needs: part6
+    if: needs.part6.outputs.state == 'continue'
+    runs-on: ubuntu-latest
+    env:
+      PYTHONPATH: ${{ github.workspace }}
+      PART: 7
+      PREVIOUS: 6
+    outputs: *outputs
+    steps: *collect
+
   publish:
-    needs: [part1, part2, part3, part4]
+    needs: [part1, part2, part3, part4, part5, part6, part7]
     if: >-
       always() && !cancelled() &&
       github.repository == 'YouthOpps/data-pipeline' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     env:
       PYTHONPATH: ${{ github.workspace }}
-      PART: ${{ needs.part4.outputs.part || needs.part3.outputs.part || needs.part2.outputs.part || needs.part1.outputs.part || '0' }}
-      FALLBACK: ${{ needs.part4.outputs.fallback || needs.part3.outputs.fallback || needs.part2.outputs.fallback || needs.part1.outputs.fallback }}
+      PART: ${{ needs.part7.outputs.part || needs.part6.outputs.part || needs.part5.outputs.part || needs.part4.outputs.part || needs.part3.outputs.part || needs.part2.outputs.part || needs.part1.outputs.part || '0' }}
+      FALLBACK: ${{ needs.part7.outputs.fallback || needs.part6.outputs.fallback || needs.part5.outputs.fallback || needs.part4.outputs.fallback || needs.part3.outputs.fallback || needs.part2.outputs.fallback || needs.part1.outputs.fallback }}
     steps:
       - uses: actions/checkout@v4
         with:
