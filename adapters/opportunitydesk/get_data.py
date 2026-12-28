@@ -41,7 +41,8 @@ def _rss(body):
         url = _url(item.findtext("link"))
         articles[url.rstrip("/")] = {
             "url": url, "title": _text(item.findtext("title")),
-            "tags": [_text(node.text) for node in item.findall("category") if node.text],
+            "tags": [_text(node.text) for node in item.findall("category")
+                     if node.text],
             "published": item.findtext("pubDate"),
         }
     print(f"RSS lists {len(articles)} distinct links", flush=True)
@@ -65,7 +66,9 @@ class _Discovery(HTMLParser):
 def _api_header(headers):
     for value in headers.get_all("Link", []):
         for url, params in re.findall(r"<([^>]+)>([^,]*)", value):
-            if re.search(r'\brel\s*=\s*["\']?https://api\.w\.org/["\']?(?:\s|;|$)', params, re.I):
+            if re.search(r'\brel\s*=\s*["\']?https://api\.w\.org/'
+                         r'["\']?(?:\s|;|$)',
+                         params, re.I):
                 return url
     return None
 
@@ -106,17 +109,20 @@ def _discover(client, feed_headers, feed, sitemaps):
         else:
             parts = urlsplit(root)
             if "rest_route" in dict(parse_qsl(parts.query)):
-                endpoints[name] = parts._replace(query=urlencode({"rest_route": path})).geturl()
+                endpoints[name] = parts._replace(
+                    query=urlencode({"rest_route": path})).geturl()
             elif not parts.query:
                 endpoints[name] = root.rstrip("/") + path
     if "posts" not in endpoints:
         return {}
-    print("Discovered public posts route " + urlsplit(endpoints["posts"]).path, flush=True)
+    print("Discovered public posts route " + urlsplit(endpoints["posts"]).path,
+          flush=True)
     return endpoints
 
 
 def _post_map(url):
-    return re.search(r"/(?:posts?-sitemap(?:-?\d+)?|wp-sitemap-posts-post-\d+)\.xml(?:\.gz)?$",
+    return re.search(r"/(?:posts?-sitemap(?:-?\d+)?"
+                     r"|wp-sitemap-posts-post-\d+)\.xml(?:\.gz)?$",
                      urlsplit(url).path, re.I)
 
 
@@ -134,61 +140,62 @@ def _sitemap_urls(client, sitemaps):
         body, _ = client.get(url, inventory=True)
         root = ElementTree.fromstring(body)
         if root.tag.split("}")[-1] == "sitemapindex":
-            children = [_url(node.text) for node in root.findall("./{*}sitemap/{*}loc")]
+            children = [_url(node.text)
+                        for node in root.findall("./{*}sitemap/{*}loc")]
             posts = [link for link in children if _post_map(link)]
             if not posts:
-                raise ValueError("Advertised sitemap index has no identifiable post maps")
+                raise ValueError("Sitemap index has no identifiable post maps")
             pending.extend(posts)
             continue
         if root.tag.split("}")[-1] != "urlset":
             raise ValueError("Unreadable publisher sitemap")
-        urls = [_url(node.findtext("{*}loc")) for node in root.findall("./{*}url")]
+        urls = [_url(node.findtext("{*}loc"))
+                for node in root.findall("./{*}url")]
         if not urls or (not _post_map(url) and not all(
-                re.match(r"^/\d{4}/\d\d/\d\d/[^/]+/?$", urlsplit(link).path) for link in urls)):
-            raise ValueError("Cannot establish a complete post archive from the sitemap")
+                re.match(r"^/\d{4}/\d\d/\d\d/[^/]+/?$", urlsplit(link).path)
+                for link in urls)):
+            raise ValueError("Cannot establish a complete post archive")
         for link in urls:
             articles[link.rstrip("/")] = link
-        budget = client.limiter
-        print(f"Read {len(seen)} sitemaps, found {len(articles)} article URLs", flush=True)
-        if not budget.quota_interval and not budget.explicit_delay:
-            seconds = len(articles) * max(12.2, budget.robots_delay)
-            if time.monotonic() + seconds > budget.collect_until:
-                raise RuntimeError(f"At least {len(articles)} article reads cannot fit the "
-                                   "remaining collection budget. RSS alone is incomplete")
+        print(f"Read {len(seen)} sitemaps, found {len(articles)} article URLs",
+              flush=True)
     if not articles:
-        raise ValueError("No advertised REST or post sitemap archive. RSS alone is incomplete")
+        raise ValueError("No advertised REST archive or post sitemap")
     return articles.values()
 
 
 def _pages(client, endpoint, label, fields):
     seen = set()
     page = 1
+    previous_total = None
     while True:
         params = urlencode({"per_page": 100, "page": page, "orderby": "id",
                             "order": "asc", "_fields": fields})
-        body, headers = client.get(endpoint + ("&" if "?" in endpoint else "?") + params,
-                                   inventory=True)
+        body, headers = client.get(
+            endpoint + ("&" if "?" in endpoint else "?") + params,
+            inventory=True)
         items = json.loads(body)
         total = int(headers["X-WP-Total"])
         pages = int(headers["X-WP-TotalPages"])
-        if not isinstance(items, list) or total < 0 or pages != (total + 99) // 100:
+        if (not isinstance(items, list) or total < 0
+                or pages != (total + 99) // 100):
             raise ValueError(f"Unusable {label} totals on page {page}")
+        if previous_total is not None and total != previous_total:
+            raise ValueError(f"{label} totals changed during pagination")
+        previous_total = total
         if len(items) != min(100, total - (page - 1) * 100):
             raise ValueError(f"Incomplete {label} page {page}")
         print(f"{label} page {page} of {pages}, {total} entries", flush=True)
-        budget = client.limiter
-        if not budget.quota_interval and not budget.explicit_delay:
-            gap = max(30, budget.robots_delay)
-            if time.monotonic() + (pages - page) * gap > budget.collect_until:
-                raise RuntimeError(f"All {pages} {label} pages cannot fit at {gap}s intervals")
         for item in items:
             key = item["id"]
-            if key not in seen:
-                seen.add(key)
-                yield item
+            if key in seen:
+                raise ValueError(f"Repeated {label} ID on page {page}")
+            seen.add(key)
+            yield item
         if page >= pages:
             if len(seen) != total:
-                raise ValueError(f"Expected {total} distinct {label}, found {len(seen)}")
+                raise ValueError(
+                    f"Expected {total} distinct {label}, found {len(seen)}")
             return
         page += 1
 
@@ -205,7 +212,8 @@ class _Article(HTMLParser):
         self.tags = []
         self.feed(value)
         self.close()
-        self.blocks = [" ".join(line.split()) for line in "".join(self.parts).splitlines()
+        self.blocks = [" ".join(line.split())
+                       for line in "".join(self.parts).splitlines()
                        if line.strip()]
 
     def handle_starttag(self, tag, attrs):
@@ -216,7 +224,9 @@ class _Article(HTMLParser):
                 self.title = _text(content)
             if content and name in ("article:section", "article:tag"):
                 self.tags.append(_text(content))
-        classes = (dict(attrs).get("class") or "").split() if tag == "div" else ()
+        classes = ()
+        if tag == "div":
+            classes = (dict(attrs).get("class") or "").split()
         if tag == "div" and (self.depth or "post-content" in classes):
             self.depth += 1
         if not self.depth:
@@ -252,36 +262,47 @@ def _published(post, item):
             return None
     else:
         return None
-    return stamp.astimezone(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    return (stamp.astimezone(timezone.utc).isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z"))
 
 
-MONTH = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
-         r"Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?")
+MONTH = (r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?"
+         r"|May|Jun(?:e)?|Jul(?:y)?|"
+         r"Aug(?:ust)?|Sept?(?:ember)?|Oct(?:ober)?|Nov(?:ember)?|"
+         r"Dec(?:ember)?)\.?")
 DAY = r"\d{1,2}(?:st|nd|rd|th)?"
-DATE = re.compile(rf"\b(?:\d{{4}}-\d\d-\d\d|(?:{MONTH}\s+{DAY}|{DAY}\s+{MONTH}),?\s+\d{{4}})\b", re.I)
+DATE = re.compile(rf"\b(?:\d{{4}}-\d\d-\d\d"
+    rf"|(?:{MONTH}\s+{DAY}|{DAY}\s+{MONTH}),?\s+\d{{4}})\b", re.I)
 CLOCK = re.compile(
     r"\b(\d{1,2})(?:[:.](\d{2}))?\s*(a\.?m\.?|p\.?m\.?)?\s*\(?"
     r"(UTC|GMT|ET|EST|EDT)\b(?:\s*([+-])\s*(\d{1,2})(?::?(\d{2}))?)?", re.I)
 LABEL = re.compile(
     r"\b(?:(?:(?:extended|revised|new)\s+(?:application\s+)?)?deadlines?"
-    r"|extended\s+(?:to|until)|(?:applications?|submissions?|nominations?)\s+(?:will\s+)?clos(?:e|es|ing)"
-    r"|apply by|(?:applications?|entries|proposals?) must be (?:submitted|received) by"
+    r"|extended\s+(?:to|until)"
+    r"|(?:applications?|submissions?|nominations?)\s+"
+    r"(?:will\s+)?clos(?:e|es|ing)"
+    r"|apply by|(?:applications?|entries|proposals?)"
+    r" must be (?:submitted|received) by"
     r"|closing date|submit by)\b", re.I)
 CLOSED = re.compile(
-    r"\b(?:applications?|submissions?|nominations?|application (?:period|window)) "
+    r"\b(?:applications?|submissions?|nominations?"
+    r"|application (?:period|window)) "
     r"(?:(?:are|is|have|has|now|already|officially|been)\s+)*(?:closed|ended)\b"
     r"|\bdeadline\s*[:–-]?\s*(?:has\s+)?(?:passed|expired|closed)\b"
     r"|\bno longer (?:accepting applications|open for applications)\b", re.I)
 ONGOING = re.compile(
-    r"\b(?:rolling deadline|deadline:?\s+(?:rolling|ongoing|open until filled|none)"
+    r"\b(?:rolling deadline|deadline:?\s+(?:rolling|ongoing"
+    r"|open until filled|none)"
     r"|(?:applications?|submissions?) (?:are )?(?:accepted|reviewed|considered)"
     r" (?:on a rolling basis|year[- ]round|throughout the year)"
-    r"|(?:applications? )?open until filled|no fixed application deadline)\b", re.I)
+    r"|(?:applications? )?open until filled"
+    r"|no fixed application deadline)\b", re.I)
 
 
 def _day(raw):
     value = re.sub(r"(?<=\d)(?:st|nd|rd|th)\b", "", raw, flags=re.I)
-    value = re.sub(r"\bSept\b", "Sep", value.replace(".", "").replace(",", ""), flags=re.I)
+    value = re.sub(r"\bSept\b", "Sep", value.replace(".", "").replace(",", ""),
+                   flags=re.I)
     for fmt in ("%B %d %Y", "%d %B %Y", "%b %d %Y", "%d %b %Y", "%Y-%m-%d"):
         try:
             return datetime.strptime(value, fmt).date()
@@ -301,11 +322,13 @@ def _instant(day, match):
         hour = hour % 12 + (12 if suffix.lower().startswith("p") else 0)
     try:
         if zone.upper() in ("UTC", "GMT"):
-            offset = timedelta(hours=int(offset_h or 0), minutes=int(offset_m or 0))
+            offset = timedelta(hours=int(offset_h or 0),
+                               minutes=int(offset_m or 0))
             tz = timezone(-offset if sign == "-" else offset)
         else:
             tz = ZoneInfo("America/New_York")
-        local = datetime(day.year, day.month, day.day, hour, int(minute or 0), tzinfo=tz)
+        local = datetime(day.year, day.month, day.day, hour,
+                         int(minute or 0), tzinfo=tz)
         if local.replace(fold=1).utcoffset() != local.utcoffset():
             return None
         if zone.upper() in ("EST", "EDT") and local.tzname() != zone.upper():
@@ -316,14 +339,16 @@ def _instant(day, match):
 
 
 def _deadlines(blocks):
-    """Keep distinct applicable dates. A labelled extension supersedes a prior date."""
+    """Keep distinct dates and prefer labelled extensions."""
     dates = {}
     extensions = {}
     partial = []
     for index, line in enumerate(blocks):
         labels = list(LABEL.finditer(line))
         for pos, label in enumerate(labels):
-            end = labels[pos + 1].start() if pos + 1 < len(labels) else len(line)
+            end = len(line)
+            if pos + 1 < len(labels):
+                end = labels[pos + 1].start()
             tail = line[label.end():end].strip(" :–-")
             if not tail and end == len(line) and index + 1 < len(blocks):
                 tail = blocks[index + 1]
@@ -331,11 +356,14 @@ def _deadlines(blocks):
             clock = CLOCK.search(tail)
             matches = list(DATE.finditer(tail))
             if not matches and clock:
-                short = re.match(rf"({MONTH}\s+{DAY}|{DAY}\s+{MONTH})\s+at\b", tail, re.I)
+                short = re.match(rf"({MONTH}\s+{DAY}|{DAY}\s+{MONTH})\s+at\b",
+                                 tail, re.I)
                 if short:
                     partial.append((short[1], clock))
-            group = extensions if re.match(r"extended|revised|new", label[0], re.I) else dates
-            if re.match(r"extended (to|until)", label[0], re.I) and not pos and not dates:
+            revised = re.match(r"extended|revised|new", label[0], re.I)
+            group = extensions if revised else dates
+            if (re.match(r"extended (to|until)", label[0], re.I)
+                    and not pos and not dates):
                 continue
             for match in matches:
                 day = _day(match[0])
@@ -353,10 +381,104 @@ def _deadlines(blocks):
                 if instant:
                     instants.add(instant)
         if len(instants) == 1:
-            choices.append(instants.pop().isoformat(timespec="milliseconds").replace("+00:00", "Z"))
+            choices.append(instants.pop().isoformat(timespec="milliseconds")
+                .replace("+00:00", "Z"))
         else:
             choices.append(day.isoformat())
     return choices, bool(extensions)
+
+
+EVENT_DATE = re.compile(
+    r"\b(?:event|conference|workcamp|workshop|summit|festival)"
+    r"(?: dates?| (?:will |is scheduled to )?(?:take place|be held)"
+    r"| taking place)\s*:?\s*(?:on |from )?",
+    re.I,
+)
+EVENT_RANGE = re.compile(
+    rf"({MONTH})\s+({DAY})\s*[-–—]\s*({DAY}),?\s+(\d{{4}})\b",
+    re.I,
+)
+SEASON = re.compile(
+    r"dates for (?:spring|summer|autumn|fall|winter) (\d{4}):?",
+    re.I,
+)
+
+
+def _past_event(title, blocks, now):
+    """Require one consistent, elapsed schedule for the advertised event."""
+    schedules = set()
+    for index, line in enumerate(blocks):
+        season = SEASON.fullmatch(line)
+        if season and index + 1 < len(blocks):
+            year = season[1]
+            session = blocks[index + 1]
+            if (year in title and re.search(r"\bworkcamp\b", title, re.I)
+                    and re.match(rf"workcamp \d+:\s*{DAY} {MONTH}", session,
+                                 re.I)):
+                dates = []
+                for block in blocks[index + 1:]:
+                    if not re.match(r"workcamp \d+:", block, re.I):
+                        break
+                    span = re.fullmatch(
+                        rf"workcamp \d+:\s*({DAY} {MONTH})\s*[-–—]\s*"
+                        rf"({DAY} {MONTH})", block, re.I
+                    )
+                    if not span:
+                        return False
+                    start, end = (_day(f"{part} {year}")
+                                  for part in span.groups())
+                    if not start or not end or start > end:
+                        return False
+                    dates.append(end)
+                if not expired(max(dates).isoformat(), now):
+                    return False
+                schedules.add(tuple(dates))
+        match = EVENT_DATE.search(line)
+        if not match:
+            continue
+        event = match[0].split()[0]
+        if not re.search(rf"\b{event}\b", title, re.I):
+            continue
+        schedule = line[match.end():].strip().removesuffix(".")
+        span = EVENT_RANGE.match(schedule)
+        if span:
+            month, start, end, year = span.groups()
+            days = (_day(f"{month} {start} {year}"),
+                    _day(f"{month} {end} {year}"))
+            if re.search(r"\d{4}", schedule[span.end():]):
+                return False
+        else:
+            dates = list(DATE.finditer(schedule))
+            if not dates or len(dates) > 2:
+                return False
+            if dates[0].start() or dates[-1].end() != len(schedule):
+                return False
+            if len(dates) == 2:
+                between = schedule[dates[0].end():dates[1].start()].strip()
+                if between.lower() not in ("to", "through", "-", "–", "—"):
+                    return False
+            days = tuple(_day(date[0]) for date in dates)
+        if not all(days) or days[0] > days[-1]:
+            return False
+        if not expired(days[-1].isoformat(), now):
+            return False
+        schedules.add(days)
+    return len(schedules) == 1
+
+
+def _event_roundup(title, blocks):
+    """Identify distinct event listings with their own advertised dates."""
+    if not re.search(r"\b(?:events|conferences|summits)\b", title, re.I):
+        return False
+    listings = {
+        line.split("(", 1)[0].strip()
+        for line in blocks
+        if re.match(
+            rf"^.{{1,120}}\b(?:conference|summit|congress|event)\b"
+            rf".{{0,100}}\({MONTH}\s+{DAY}", line, re.I
+        )
+    }
+    return len(listings) > 1
 
 
 def _closed(title, blocks, extended):
@@ -365,7 +487,9 @@ def _closed(title, blocks, extended):
     for line in blocks:
         for match in CLOSED.finditer(line):
             before = re.split(r"[.!?;]", line[:match.start()])[-1]
-            if re.search(r"\b(?:previous|earlier|prior|former|last year|original)\b", before, re.I):
+            if re.search(r"\b(?:previous|earlier|prior|former"
+                         r"|last year|original)\b",
+                         before, re.I):
                 continue
             if extended and re.search(r"passed|expired", match[0], re.I):
                 continue
@@ -439,7 +563,8 @@ def expired(deadline, now):
         return False
     if "T" in deadline:
         return datetime.fromisoformat(deadline) < now
-    return deadline < now.astimezone(timezone(-timedelta(hours=12))).date().isoformat()
+    return (deadline < now.astimezone(timezone(-timedelta(hours=12)))
+        .date().isoformat())
 
 
 def _posts(client, routes, sitemaps):
@@ -449,7 +574,8 @@ def _posts(client, routes, sitemaps):
         try:
             first = next(pages, None)
         except (json.JSONDecodeError, KeyError, TypeError):
-            print("No usable REST posts page, trying advertised sitemap", flush=True)
+            print("No usable REST posts page, trying advertised sitemap",
+                  flush=True)
         except RuntimeError as error:
             if not str(error).startswith(("HTTP 404 ", "HTTP 410 ")):
                 raise
@@ -458,36 +584,45 @@ def _posts(client, routes, sitemaps):
                 yield first
                 yield from pages
             return
-    for link in _sitemap_urls(client, sitemaps):
+    links = _sitemap_urls(client, sitemaps)
+    gap = max(client.limiter.physical_gap, client.limiter.robots_delay)
+    if time.monotonic() + len(links) * gap >= client.limiter.collect_until:
+        raise RuntimeError("Sitemap article reads exceed the Actions job limit")
+    for link in links:
         yield {"link": link}
 
 
-def get_data(client, robots_text):
-    """Reconcile the RSS window with every distinct post in the public archive."""
+def get_data(client, robots_text, records):
+    """Reconcile the RSS window against the complete archive."""
     body, headers = client.get(ENTRY, inventory=True)
     feed = _rss(body)
     sitemaps = re.findall(r"(?im)^\s*sitemap\s*:\s*([^\s#]+)", robots_text)
     routes = _discover(client, headers, feed, sitemaps)
     names = {}
     if "categories" in routes:
-        for term in _pages(client, routes["categories"], "categories", "id,name"):
+        for term in _pages(client, routes["categories"],
+                           "categories", "id,name"):
             names[term["id"]] = _text(term["name"])
 
+    previous = {record["url"].rstrip("/") for record in records}
     rows = []
     visited = set()
-    closed = unsupported = 0
+    closed = unsupported = roundups = 0
+    protected = no_application = insufficient = 0
     for post in _posts(client, routes, sitemaps):
         link = _url(post["link"])
         key = link.rstrip("/")
         if key in visited:
-            continue
+            raise ValueError("Repeated article URL in archive")
         visited.add(key)
         item = feed.get(key, {})
         tags = [names[i] for i in post.get("categories", []) if i in names]
         tags = list(dict.fromkeys(tags + item.get("tags", [])))
-        title = _text(post.get("title", {}).get("rendered")) or item.get("title")
+        title = (_text(post.get("title", {}).get("rendered"))
+                 or item.get("title"))
         content = post.get("content", {})
         if content.get("protected"):
+            protected += 1
             print(f"Skipping password-protected post {post['id']}", flush=True)
             continue
         blocks = _Article(content.get("rendered") or "").blocks
@@ -495,44 +630,72 @@ def get_data(client, robots_text):
             article, _ = client.get(link)
             detail = _Article(article, full_page=True)
             if not title:
-                heading = re.search(r"<h1\b[^>]*>(.*?)</h1\s*>", article, re.I | re.S)
+                heading = re.search(r"<h1\b[^>]*>(.*?)</h1\s*>",
+                                    article, re.I | re.S)
                 title = _text(heading[1]) if heading else detail.title
             tags = list(dict.fromkeys(tags + detail.tags))
             blocks = blocks or detail.blocks
         if not title or not blocks:
-            raise ValueError(f"Missing article content at {urlsplit(link).path}")
+            raise ValueError(
+                f"Missing article content at {urlsplit(link).path}")
         text = " ".join(blocks)
-        if not re.search(r"\b(?:eligibility|eligible|applications?|apply|applicants?|"
-                         r"deadlines?|submissions?|nominations?)\b", text, re.I):
+        if not re.search(r"\b(?:eligibility|eligible|applications?"
+                         r"|apply|applicants?|"
+                         r"deadlines?|submissions?|nominations?)\b",
+                         text, re.I):
+            no_application += 1
             continue
-        if (re.search(r"\b(?:opportunities|scholarships|internships|jobs|grants|fellowships)\b",
+        if (re.search(r"\b(?:opportunities|scholarships|internships"
+                         r"|jobs|grants|fellowships)\b",
                       title, re.I)
-                and re.search(r"^(?:top\s+)?\d{1,3}\s+|\b(?:roundup|round-up|list of)\b", title, re.I)
-                and sum(bool(re.match(r"^\d+[.)]\s+", line)) for line in blocks) >= 2):
+                and re.search(r"^(?:top\s+)?\d{1,3}\s+|"
+                              r"\b(?:roundup|round-up|list of)\b",
+                              title, re.I)
+                and sum(bool(re.match(r"^\d+[.)]\s+", line))
+                        for line in blocks) >= 2):
+            roundups += 1
+            continue
+        if _event_roundup(title, blocks):
+            roundups += 1
             continue
         choices, extended = _deadlines(blocks)
         now = datetime.now(timezone.utc)
-        if _closed(title, blocks, extended) or (choices and all(expired(d, now) for d in choices)):
+        if (_closed(title, blocks, extended)
+                or (choices and all(expired(d, now) for d in choices))):
             closed += 1
             continue
         ongoing = bool(ONGOING.search(text))
-        if not choices and not item and not ongoing:
+        if not choices and _past_event(title, blocks, now):
+            closed += 1
+            continue
+        if not choices and not item and not ongoing and key not in previous:
             unsupported += 1
             continue
         editorial = EDITORIAL.intersection(tag.casefold() for tag in tags)
-        if (editorial or not (tags or post.get("categories"))) and not re.search(
-                r"\b(?:how to apply|apply (?:now|here|by)|eligibility|applications? (?:are )?open"
-                r"|call for|deadline(?=\s*:)|eligible (?:candidates|applicants))\b", text, re.I):
+        uncategorized = not (tags or post.get("categories"))
+        if (editorial or uncategorized) and not re.search(
+                r"\b(?:how to apply|apply (?:now|here|by)|eligibility"
+                r"|applications? (?:are )?open"
+                r"|call for|deadline(?=\s*:)"
+                r"|eligible (?:candidates|applicants))\b",
+                text, re.I):
+            insufficient += 1
             continue
         eligible, hosts, location = _countries(blocks)
         rows.append({"title": title, "url": item.get("url", link), "tags": tags,
-                     "published_at": _published(post, item), "deadlines": choices,
+                     "published_at": _published(post, item),
+                     "deadlines": choices,
                      "ongoing": ongoing, "eligible": eligible, "hosts": hosts,
                      "location": location})
     missing = feed.keys() - visited
     if missing:
         raise ValueError(f"{len(missing)} RSS links absent from the archive")
-    print(f"Scanned {len(visited)} post URLs, excluded {closed} closed or expired calls and "
+    print(f"Scanned {len(visited)} post URLs, excluded {closed} "
+          f"closed or expired calls, {roundups} roundups, "
+          f"{protected} protected posts, "
+          f"{no_application} posts without application language, "
+          f"{insufficient} editorial or uncategorized posts with "
+          "insufficient application evidence, "
           f"{unsupported} archive entries without availability evidence, "
           f"retained {len(rows)} individual announcements", flush=True)
     return rows
