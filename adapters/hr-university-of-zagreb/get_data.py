@@ -1441,12 +1441,51 @@ def document_track(record, label, text):
     )
 
 
+def amendment_date(text):
+    """Use a stated issue date, never the deadline or link order."""
+    dates = set()
+    for day, month, year in re.findall(
+        r"\b(?:datum (?:objave|odluke|izdavanja|potpisa)|"
+        r"objavljeno|published|issued|signed|"
+        r"(?:u )?zagrebu|zagreb)"
+        r"\s*[:,]?\s*(?:dana\s+)?"
+        r"(\d{1,2})\.\s*(\d{1,2}|[a-z]+)\.?\s*(20\d{2})",
+        folded(text),
+    ):
+        try:
+            number = int(month) if month.isdigit() else MONTHS[month]
+            dates.add(datetime(int(year), number, int(day)).date())
+        except (ValueError, KeyError):
+            continue
+    return next(iter(dates)) if len(dates) == 1 else None
+
+
+def amended_deadline(changes):
+    """Resolve conflicting deadlines by the publisher's dated decisions."""
+    deadlines = {deadline for _, deadline in changes}
+    if len(deadlines) == 1:
+        return next(iter(deadlines))
+    if all(issued for issued, _ in changes):
+        latest = max(issued for issued, _ in changes)
+        current = {
+            deadline for issued, deadline in changes if issued == latest
+        }
+        if len(current) == 1:
+            return next(iter(current))
+    raise AdapterError(
+        "Conflicting amendments without a unique latest decision"
+    )
+
+
 def document_terms(client, records, queue):
     seen = {}
     by_id = {r["id"]: r for r in records}
     failures = {}
     separate = {}
-    for target, label, amendment, ids in sorted(queue, key=lambda x: x[2]):
+    amendments = {}
+    for target, label, amendment, ids in sorted(
+        queue, key=lambda item: (item[2], item[0], item[1])
+    ):
         offers = [by_id[key] for key in ids]
         if target in failures:
             continue
@@ -1472,8 +1511,6 @@ def document_terms(client, records, queue):
             if "studentsku razmjenu" in folded(original["title"]):
                 # Each host/semester call has its own terms and closing date.
                 key = original["id"]
-                if key not in separate:
-                    separate[key] = {}
                 title = label.rsplit(" ", 1)[0].replace("_", " ")
                 if not amendment:
                     offer = live_record(
@@ -1482,14 +1519,23 @@ def document_terms(client, records, queue):
                     )
                     if ended_exchange(original["title"]):
                         offer["status"] = "expired"
-                    separate[key][target] = offer
+                    group = separate.setdefault(key, {})
+                    if target in group:
+                        if group[target]["title"] != offer["title"]:
+                            raise AdapterError("Conflicting bilateral titles")
+                        continue
+                    group[target] = offer
                     offers = [offer]
-                else:
+                elif key in separate:
                     offers = [
                         offer for offer in separate[key].values()
                         if folded(offer["title"].rsplit(" - ", 1)[-1])
                         in label.replace("_", " ")
                     ]
+                    if not offers and deadline:
+                        raise AdapterError(
+                            "Unmatched bilateral deadline amendment"
+                        )
         for record in offers:
             if len(offers) > 1 and record["url"] != SOURCE_URL:
                 name = folded(record["title"].rsplit(" - ", 1)[-1])
@@ -1501,12 +1547,17 @@ def document_terms(client, records, queue):
                 folded(text),
             ):
                 record["status"] = "expired"
-            if deadline and (amendment or not record["deadline"]):
+            if deadline and amendment:
+                changes = amendments.setdefault(record["id"], [])
+                changes.append((amendment_date(text), deadline))
+            elif deadline and not record["deadline"]:
                 record["deadline"] = deadline
             if deadline or amendment or record["status"] == "expired":
                 evidence = record["classification"]["evidence"]
-                evidence.append("Official terms: " + target)
-                evidence.extend(material_facts(text))
+                reference = "Official terms: " + target
+                if reference not in evidence:
+                    evidence.append(reference)
+                    evidence.extend(material_facts(text))
     if separate:
         records = [r for r in records if r["id"] not in separate]
         for group in separate.values():
@@ -1518,7 +1569,10 @@ def document_terms(client, records, queue):
                   reason)
         path = urllib.parse.urlsplit(next(iter(failures))).path
         raise AdapterError(f"{len(failures)} incomplete documents: {path}")
-    return records
+    for record in records:
+        if record["id"] in amendments:
+            record["deadline"] = amended_deadline(amendments[record["id"]])
+    return parse_inventory(records)
 
 
 def get_data(client):
@@ -1607,9 +1661,16 @@ def get_data(client):
 
 def parse_inventory(records):
     unique = {}
+    temporal = {
+        "created_at", "updated_at", "first_seen_at",
+        "last_seen_at", "last_checked_at",
+    }
     for record in records:
         before = unique.get(record["id"])
-        if before is not None and before["title"] != record["title"]:
+        if before is not None and any(
+            before.get(key) != record.get(key)
+            for key in before.keys() | record.keys() if key not in temporal
+        ):
             raise AdapterError("Conflicting publisher identities", "validate")
         unique.setdefault(record["id"], record)
     return list(unique.values())

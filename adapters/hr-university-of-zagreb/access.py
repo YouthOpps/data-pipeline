@@ -1,7 +1,9 @@
 """University of Zagreb request spacing and transient response handling."""
 
+from http.client import IncompleteRead
 import os
 import re
+import socket
 import ssl
 import time
 from urllib.error import HTTPError, URLError
@@ -80,6 +82,21 @@ class Budget(RateLimit):
                             now + self.robots_delay)
 
 
+def transient(error):
+    """Retry interrupted transport only, keeping TLS verification terminal."""
+    reason = error.reason if isinstance(error, URLError) else error
+    if isinstance(reason, ssl.SSLCertVerificationError):
+        return False
+    if isinstance(reason, ssl.SSLError):
+        return isinstance(reason, (
+            ssl.SSLEOFError, ssl.SSLZeroReturnError,
+            ssl.SSLWantReadError, ssl.SSLWantWriteError,
+        )) or getattr(reason, "reason", None) == "UNEXPECTED_EOF_WHILE_READING"
+    if isinstance(reason, socket.gaierror):
+        return reason.errno == socket.EAI_AGAIN
+    return isinstance(reason, (TimeoutError, ConnectionError, IncompleteRead))
+
+
 class University(Client):
     def __init__(self, website):
         super().__init__(website)
@@ -112,19 +129,12 @@ class University(Client):
         for attempt in range(2):
             self.limiter.wait(inventory)
             self.last_path = path
+            status = None
             try:
                 try:
                     response = self.opener.open(request, timeout=60)
                 except HTTPError as error:
                     response = error
-                except OSError as error:
-                    reason = (error.reason if isinstance(error, URLError)
-                              else error)
-                    if attempt or isinstance(reason, ssl.SSLError):
-                        raise RuntimeError(
-                            f"{path}: {type(reason).__name__}"
-                        ) from error
-                    continue
                 with response:
                     status, headers = response.status, response.headers
                     self.limiter.observe(status, headers)
@@ -135,6 +145,7 @@ class University(Client):
                     body = response.read(30000001)
                     if len(body) > 30000000:
                         raise ValueError(f"Oversized response at {path}")
+                    length = headers.get("Content-Length")
                     if re.search(
                         rb"<(?:title|h1)\b[^>]*>\s*(?:access denied|"
                         rb"request blocked|verify (?:that )?you are human|"
@@ -143,6 +154,9 @@ class University(Client):
                         body, re.I
                     ):
                         raise Blocked(f"Publisher challenge at {path}")
+                    if (length and length.isdigit()
+                            and len(body) != int(length)):
+                        raise IncompleteRead(body)
                 if status in (429, 503) and re.search(
                     rb"verify (?:that )?you are human|prove you are human|"
                     rb"checking your browser|complete (?:the )?captcha|"
@@ -154,5 +168,12 @@ class University(Client):
                     print(f"HTTP {status} at {path}, paced retry")
                     continue
                 return status, headers, body
+            except (OSError, IncompleteRead) as error:
+                # An unreadable quota or challenge response cannot be cleared.
+                if attempt or status in (429, 503) or not transient(error):
+                    raise RuntimeError(
+                        f"{path}: {type(error).__name__}"
+                    ) from error
+                print(f"{path}: interrupted transport, paced retry")
             finally:
                 self.limiter.complete(inventory)
