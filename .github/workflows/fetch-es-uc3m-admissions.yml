@@ -25,12 +25,27 @@ jobs:
       github.repository == 'YouthOpps/data-pipeline' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-22.04
-    timeout-minutes: 30
+    env:
+      PYTHONPATH: ${{ github.workspace }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Check access, collect and format
+        id: collect
+        run: python -B adapters/es-uc3m-admissions/main.py collect
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Save publisher timing
+        if: always() && steps.collect.outputs.timing_ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: es-uc3m-admissions-timing
+          path: ${{ runner.temp }}/timing.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
       - name: Authenticate data-source publication
         id: token
         uses: actions/create-github-app-token@v2
@@ -40,18 +55,7 @@ jobs:
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish reviewed source
-        id: collect
-        run: python -B adapters/es-uc3m-admissions/adapter.py --publish
+      - name: Publish source result
+        run: python -B adapters/es-uc3m-admissions/main.py publish
         env:
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          UC3M_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
-      - name: Preserve inert publisher pacing state
-        if: always() && steps.collect.outputs.pacing_ready == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: es-uc3m-admissions-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
