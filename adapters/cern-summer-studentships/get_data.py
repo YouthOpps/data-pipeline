@@ -115,7 +115,7 @@ class Careers(Client):
 
 
 HOST_ZONE = ZoneInfo("Europe/Zurich")
-REFERENCE = re.compile(r"(SUMM|SUM-OPENLAB)-(20[0-9]{2})")
+REFERENCE = re.compile(r"(?<![\w-])(SUMM|SUM-OPENLAB)-(20[0-9]{2})(?![\w-])")
 DEADLINE = re.compile(
     r"\bbefore\s+([0-9]{2}/[0-9]{2}/[0-9]{4})\s+at\s+([0-9]{2}:[0-9]{2})\s*"
     r"\(Geneva Time\)",
