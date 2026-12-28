@@ -16,6 +16,18 @@ from get_data import (
 )
 
 
+def content(record):
+    """Compare publisher facts independently of collection timestamps."""
+    temporal = {
+        "created_at",
+        "updated_at",
+        "first_seen_at",
+        "last_seen_at",
+        "last_checked_at",
+    }
+    return {key: value for key, value in record.items() if key not in temporal}
+
+
 def format_records(records, old, attempt, checked):
     """Match unchanged IDs first, then unambiguous title or URL changes."""
     instant = datetime.fromisoformat(checked)
@@ -29,7 +41,7 @@ def format_records(records, old, attempt, checked):
         ):
             continue
         key = record["id"]
-        if key in unique and record != unique[key]:
+        if key in unique and content(record) != content(unique[key]):
             raise ValueError(f"Conflicting IPDJ identity {key}")
         unique[key] = record
     records = list(unique.values())
@@ -58,13 +70,6 @@ def format_records(records, old, attempt, checked):
         current_urls[record["url"]] = current_urls.get(record["url"], 0) + 1
         identity = (record["url"], folded(record["title"]))
         current_identities[identity] = current_identities.get(identity, 0) + 1
-    temporal = {
-        "created_at",
-        "updated_at",
-        "first_seen_at",
-        "last_seen_at",
-        "last_checked_at",
-    }
     for record in records:
         identity = (record["url"], folded(record["title"]))
         matches = (
@@ -89,9 +94,7 @@ def format_records(records, old, attempt, checked):
             record["id"] = matches[0]["id"]
             used_ids.add(record["id"])
         before = prior.get(record["id"], {})
-        same = {k: v for k, v in before.items() if k not in temporal} == {
-            k: v for k, v in record.items() if k not in temporal
-        }
+        same = content(before) == content(record)
         record.update(
             created_at=before.get("created_at", attempt),
             first_seen_at=before.get("first_seen_at", attempt),

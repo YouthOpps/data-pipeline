@@ -26,6 +26,7 @@ jobs:
       github.ref == 'refs/heads/main'
     outputs:
       state: ${{ steps.collect.outputs.state }}
+      attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -57,8 +58,14 @@ jobs:
     if: needs.inventory.outputs.state == 'pending'
     outputs:
       state: ${{ steps.collect.outputs.state }}
+      attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-latest
     steps:
+      - name: Require a fresh inventory for this attempt
+        if: needs.inventory.outputs.attempt != github.run_attempt
+        run: |
+          echo "::error::Select Re-run all jobs to refresh the IPDJ inventory."
+          exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -92,8 +99,14 @@ jobs:
     if: needs.first.outputs.state == 'pending'
     outputs:
       state: ${{ steps.collect.outputs.state }}
+      attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-latest
     steps:
+      - name: Require first-half results from this attempt
+        if: needs.first.outputs.attempt != github.run_attempt
+        run: |
+          echo "::error::Select Re-run all jobs to refresh IPDJ collection."
+          exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -133,6 +146,16 @@ jobs:
       STEP: ${{ needs.second.result == 'success' && '2' || needs.first.result == 'success' && '1' || '0' }}
     runs-on: ubuntu-latest
     steps:
+      - name: Require collection from this attempt
+        if: >-
+          needs.inventory.outputs.attempt != github.run_attempt ||
+          (needs.first.result == 'success' &&
+          needs.first.outputs.attempt != github.run_attempt) ||
+          (needs.second.result == 'success' &&
+          needs.second.outputs.attempt != github.run_attempt)
+        run: |
+          echo "::error::Select Re-run all jobs to refresh IPDJ collection."
+          exit 1
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -155,3 +178,6 @@ jobs:
         env:
           PYTHONPATH: .
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
+      - name: Recovery guidance
+        if: failure()
+        run: echo "::notice::For IPDJ recovery select Re-run all jobs."

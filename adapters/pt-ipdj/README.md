@@ -25,6 +25,9 @@ Reconcile IDs and first-seen timestamps against the previous source pair.
 The inventory job produces one sorted, unique detail plan. Two serial
 workers read successive halves and pass forward only parsed records,
 remaining URLs, coverage counts and timing within the same run and attempt.
+For recovery, select **Re-run all jobs**. Each attempt starts with a fresh
+inventory and restores applicable publisher waits. Partial reruns cannot
+reuse another attempt's collection results.
 The final writer checks coverage and formats the complete result. Each
 worker checks robots and restores the strongest applicable publisher waits.
 

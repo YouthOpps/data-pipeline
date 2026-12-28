@@ -985,25 +985,48 @@ def news_inventory(read):
 
 
 def completed_event(title, text, today):
-    """Use a dated event or an explicit past event, never the news date."""
-    if not re.search(
+    """Require completion evidence tied to the advertised event."""
+    heading = folded(title)
+    event = re.search(
         r"webinar|seminario|workshop|conferencia|oficina|sessao",
-        folded(title),
+        heading,
+    )
+    if not event:
+        return False
+    years = set(re.findall(r"\b20\d{2}\b", heading))
+    if years and max(years) > today[:4]:
+        return False
+    # A generic date may describe the previous edition or another session.
+    if re.search(
+        r"\b(?:nova|proxima|outra) (?:edicao|sessao)\b|"
+        r"\binscricoes abertas para a segunda (?:edicao|sessao)\b",
+        text,
     ):
         return False
-    if re.search(r"inscricoes abertas|nova edicao|nova sessao", text):
-        return False
-    if re.search(r"\b(?:realizou-se|decorreu|teve lugar|aconteceu)\b", text):
-        return True
     dates = set()
     for day, month, year in re.findall(
+        rf"(?:^|[.!?] )(?:(?:o|a) (?:{re.escape(heading)}|{event[0]}) )?"
         r"(?:realiza-se|realizar-se-a|decorrera|tera lugar|acontece|"
         r"webinar|sessao) (?:no dia |a |em )?"
         r"(\d{1,2}) de ([a-z]+) de (20\d{2})\b", text
     ):
-        if month in MONTHS:
+        if month in MONTHS and (not years or year in years):
             dates.add(f"{year}-{MONTHS[month]:02d}-{int(day):02d}")
-    return bool(dates and max(dates) < today)
+    if dates:
+        return max(dates) < today
+    if re.search(
+        r"inscricoes abertas|inscreva-se|participe|"
+        r"convidamos|convite|realizar-se-a|decorrera|tera lugar|vai decorrer",
+        text,
+    ):
+        return False
+    past = r"(?:realizou-se|decorreu|teve lugar|aconteceu)"
+    return bool(
+        re.search(rf"\b{past}\b", heading)
+        or re.search(
+            rf"(?:^|[.!?] )(?:o|a) {re.escape(heading)} {past}\b", text
+        )
+    )
 
 
 def closed(value):
