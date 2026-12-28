@@ -1,22 +1,35 @@
-# ABB US Discovery graduate programmes
+# ABB US Discovery
 
-> **Current execution:** run [fetch-abb](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-abb.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+The [Discovery overview](https://careers.abb/us/en/abb-discovery) describes
+the programme. The public search page embeds a paginated global result set.
+Its first page returned ten of 2,054 results during the host check. No
+complete public API or feed was established. The
+[US sitemap index](https://careers.abb/us/en/sitemap_index.xml) supplies
+the full advertised URL inventory, including older postings.
 
+The collector reads every partition twice. It groups numeric and JR IDs,
+checks previously published IDs still present under any slug, and examines
+Discovery and related early-career listings. It uses JobPosting JSON-LD,
+ABB's embedded requisition state and the canonical link. The visible page
+state distinguishes an expired listing from the hidden expiry template.
+A new role with neither a programme nor a related career cue in its URL
+could escape selection. The US locale also includes foreign workplaces.
 
-The adapter indexes current US calls in ABB's named Discovery programme. It does not claim coverage of every ABB internship or of all countries. ABB's official US Discovery landing page is a standing overview; the advertised US sitemap index and all its partitions provide the complete current Discovery requisition frontier. The locale is not a country filter: every candidate's actual structured workplace country is checked.
+The 28 December 2026 host check covered 2,106 unique URLs and 2,039 job
+IDs on each pass. Of 21 details, 12 belonged to other programmes, three
+invited future interest and four were foreign Discovery roles. Three UK
+postings named Discovery only in their descriptions. Two US openings
+retained their IDs and first-seen dates. ABB required US work authorization
+without sponsorship, including CPT or OPT. Neither posting stated an
+application deadline. A posting date or validity field alone does not set
+an application deadline. Explicit zoned closing times retain their offset.
+Dates without a timezone use the website's conservative UTC−12 day end.
 
-Each collection reads the complete index and every advertised `sitemapN.xml` partition, validates all job identities and selects every explicit Discovery title in the URL inventory. Both legacy numeric and current JR-prefixed IDs appear in real ABB sitemaps. Identical repeated URLs across partitions are deduplicated; conflicting URLs for one ID stop reconciliation. Every candidate detail must corroborate its canonical URL, ID, ABB employer, programme title, workplace and application facts. The complete inventory is read again before publication; changed partitions or Discovery candidates stop publication. This full reconciliation captures additions, old edits and removals without assuming date ordering or a safe incremental cursor.
-
-The initial complete research found five Discovery requisitions among 2,143 unique US-locale URLs. Three explicitly say the role is not currently open and invite interest for future positions; they are excluded despite generic application footer wording. A fourth is located in Québec, Canada, and is excluded from this US scope. The remaining call is the 2027 Health, Safety and Environment rotation in Selmer, Tennessee, posted December 4, with expected graduation between December 2026 and June 2027. ABB explicitly requires valid US work authorization and no ABB visa sponsorship, including CPT or OPT, now or in the future. This is not a citizenship requirement and is not marketed as broadly eligible for international students. No application deadline is invented from the cohort year, posting date or publisher validity date. [Actual research and independent classification](https://github.com/YouthOpps/data-pipeline/issues/259#issuecomment-7448297787)
-
-Collection uses the factual catalogue scope and original links, not copied full descriptions. Actual public REP permits the reviewed routes. The adapter checks both current and retained legacy crawler groups, observes noindex exclusions, and never opens application, login or account routes. It preserves the exact four research owners and their authenticated latest state, including all 32 distinct reservation/physical-start observations, MAX timing and unknown historical constraints. The oldest research artifact expired remotely; its retained bytes were independently matched to the genuine original upload log before any continuation. No missing state was replaced with empty history.
-
-Physical requests retain at least 12.2 seconds after completion, at most five starts per rolling minute and a separate 30-second inventory-completion guard. Stronger REP, Retry-After, rate-limit and access holds remain durable. A pending or incomplete response, unknown artifact ownership or persistence failure prevents further publisher access and preserves the previous publication. Identical mature state restoration is used by native QA and production. Native QA has no publication token and emits the complete genuine collection through the sole test.
-
-The workflow runs one staggered daily refresh at 16:53 UTC and on reviewed main-branch changes. Production uses an atomic source-only data/metadata write. Successful reconciliation removes vanished, excluded and publisher-expired calls; dated expired old records are removed before the next publication. Ambiguous or absent application deadlines remain unknown. A failed refresh never substitutes an empty catalogue for the last good data. Native QA and production acceptance are recorded separately; research alone is not delivery.
-
-Run the sole nonpublishing test with `python -B adapters/abb/test_adapter.py` in its reviewed GitHub Actions environment. Production runs `python -B adapters/abb/adapter.py --publish` only through the dedicated source workflow after independent native acceptance and a real native handoff have been bound.
-
-The [complete native run](https://github.com/YouthOpps/ai-workspace/actions/runs/47588328904) completed with 18 actual HTTP 200 responses, both complete inventory passes and all five Discovery details. Independent review replayed the retained original responses and confirmed one current US call, three future-interest registrations and one Canadian call. The actual website consumer accepted the original and expiry-filtered record as well as a derived valid-empty catalogue. The retired native owner and exact seven-field artifact/state identity are bound for the first production handoff; production publication and live indexing still require separate verification. A complete, stable nonempty job inventory with no Discovery candidates can produce a healthy empty programme catalogue, so ordinary programme closure does not indefinitely retain an undated record.
-
-An explicit `Cf-Mitigated: challenge` response header places this source on hold before the adapter reads the body, including on a robots response. A simultaneous HTTP 429 also retains the source’s cooldown. An ordinary robots 403 still follows the existing unavailable-robots policy.
+The [ordinary workflow](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-abb.yml)
+runs daily at 16:53 UTC, on scoped main pushes and by manual dispatch.
+It checks robots before collection and keeps the ABB publisher queue,
+12.2-second completion gap, five starts per minute and 30-second inventory
+gap. The workflow saves timing before obtaining the publication token.
+A complete scan replaces the source pair atomically. A failed or blocked
+scan preserves the latest successful data and reports failure in metadata
+when a previous success exists. Only a content change advances updated_at.
