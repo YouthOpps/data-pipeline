@@ -1,20 +1,36 @@
 # Australian National University international admissions
 
-> **Current execution:** run [fetch-au-anu-international-admissions](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-au-anu-international-admissions.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+The [international applications page](https://study.anu.edu.au/apply/international-applications)
+lists direct undergraduate and postgraduate intakes. The December 28, 2026
+check found no advertised admissions API, RSS or Atom feed. The sitemap
+advertised in robots.txt provides URL discovery. Embedded Drupal settings
+describe the course catalogue, with no semester deadlines. The course pager
+belongs to that catalogue. Robots disallows query URLs.
 
+The calendar contains all semester choices and their application panels
+on one page. The collector matches those sets on each refresh. A missing
+panel, ambiguous date or incomplete applicant scope fails the refresh.
+Each record links to ANU and uses the existing year and semester ID.
+The December 28 check found four open intakes across 2027 and 2028.
 
-The adapter indexes the two reviewed 2027 direct international coursework intakes from ANU's [official international applications page](https://study.anu.edu.au/apply/international-applications). The publisher's original public robots response admitted this route for the YouthOpps bot and retained legacy product token. The reviewed page publishes factual application information without an observed applicable automation or indexing restriction.
+Australian and New Zealand citizens, Australian permanent residents and
+permanent humanitarian visa holders fall outside this route. ANU directs
+Australian Year 12, IB Diploma and New Zealand NCEA applicants to UAC.
+Programs with additional selection criteria can have different deadlines.
+Offer acceptance dates and individual courses fall outside this inventory.
 
-IDs contain the source slug, intake year and semester. Each record uses the published date-only application closing date and links to the ANU application guidance. The source provides no closing time or opening dates for these intakes. Programs with additional selection criteria can set different dates, and offer acceptance has a separate deadline.
+Date-only deadlines include the entire Canberra day. Explicit closing times
+use the stated offset or Canberra local time. Closed or expired intakes
+are excluded. Content changes update the modification time. Ordinary
+refreshes advance the last-seen and last-checked times.
 
-The direct route excludes Australian and New Zealand citizens and holders of Australian permanent residency or a permanent humanitarian visa. ANU routes international applicants taking Australian Year 12, the International Baccalaureate Diploma or New Zealand NCEA through UAC. The adapter covers the two reviewed direct intake panels. Degree-level listings, UAC, submission portals and future intake years fall outside this reviewed inventory.
+The Action runs daily at 03:55 UTC with manual dispatch and scoped main
+pushes. The shared ANU queue serializes runs. Each run reads robots.txt
+first and applies at least 12.2 seconds between requests and 30 seconds
+between inventory requests. Publisher rules, active quotas and cooldowns
+can extend these waits. The Action saves operational timing before obtaining
+publication credentials and restores it alongside the last metadata.
 
-Each run reads robots rules before collecting the single calendar page. The page provides no reviewed change feed or incremental boundary, so the adapter verifies both intake panels on each successful refresh. It stops when publisher access changes, pacing ownership fails, or the page stops identifying both reviewed dates. A failed refresh preserves prior records and their success timestamp. A successful refresh applies date-only expiry before publishing its source data and metadata atomically.
-
-GitHub Actions runs `python -B adapters/au-anu-international-admissions/adapter.py --publish` for default-branch production. The isolated nonpublishing QA workflow runs the sole live test in `test_adapter.py` with the same collection path. The owned pacing artifact carries forward the previous authorized attempt's state.
-
-## December 19, 2026 preflight recovery
-
-[Run 50472159814, attempt 1, job 155735482287](https://github.com/YouthOpps/data-pipeline/actions/runs/50472159814/job/155735482287) lost a connection during startup on revision `4fd2f17b0a35a73cf87bb1013b5a636e1cf00857`. The job ran for about 22 seconds. The collector ran from 09:43:09 to 09:43:26 UTC. No publisher request could start before the 60-second quiet period following history restoration. The job had no artifacts. The complete decoded UTF-8 job log including its BOM has SHA-256 `822fee8c05ccc582f76f72b2baf1d1592e9610e46158db3e93d8af7a9749faed`.
-
-Only this failed attempt, while newest and immediately preceded by successful run 50273064540 attempt 1, may restore artifact 17215158284. The adapter verifies the historical workflow, adapter, jobs, chronology and archive identity. It keeps all previous restrictions and starts a fresh 60-second wait. Other missing states still stop collection. A connection reset on a GitHub workflow metadata GET allows one retry after two seconds. Publisher requests and publication writes retain their original behavior.
+Complete scans publish the data and metadata pair atomically. Failed or
+blocked scans retain the last successful data and success time and report
+the failure in metadata when a prior successful pair exists.
