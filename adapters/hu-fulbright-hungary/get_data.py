@@ -156,7 +156,7 @@ SOURCE_ID = "hu-fulbright-hungary"
 WEBSITE_URL = SOURCE_URL
 
 
-LANGUAGE = "hu/en"
+LANGUAGE = "hu"
 
 
 PUBLISHER_COUNTRY = "HU"
@@ -506,6 +506,7 @@ def us_student_call(content):
         host_countries=["HU"],
         method="publisher-call-html",
         evidence=[SOURCE_URL + "fulbright-awards/for-us-citizens/"],
+        language="en",
     )
     record["id"] = hashlib.sha256(
         f"{SOURCE_ID}|{url}|{match[1]}".encode()
@@ -545,6 +546,15 @@ def sections(root):
             raise AdapterError("Application details before first heading")
     if block:
         yield block
+
+
+def short_summary_language(summary):
+    """Short-term programme names are English, with bilingual descriptions."""
+    if re.search(r"[áéíóöőúüű]", summary, re.I):
+        return "hu"
+    if re.search(r"\b(?:the|and|for|of|to)\b", summary, re.I):
+        return "en"
+    return "und"
 
 
 def rolling_calls(root):
@@ -622,6 +632,8 @@ def rolling_calls(root):
             host_countries=["HU"] if institutional else ["US"],
             method="publisher-call-html",
             evidence=[_SHORT_URL],
+            language="en",
+            summary_language=short_summary_language(summary),
         )
         record.update(
             summary=deadline_summary(summary[:600], clock_note),
@@ -655,6 +667,8 @@ def make_record(
     host_countries=None,
     method="editorial-review",
     evidence=None,
+    language=LANGUAGE,
+    summary_language=None,
 ):
     return {
         "id": hashlib.sha256(f"{SOURCE_ID}|{url}".encode()).hexdigest()[:24],
@@ -667,7 +681,8 @@ def make_record(
         "tags": tags or [],
         "location": None,
         "deadline": None,
-        "language": LANGUAGE,
+        "language": language,
+        "summary_language": summary_language or language,
         "category": categories[0],
         "categories": categories,
         "kind": kind,
@@ -719,7 +734,7 @@ def us_calls(root):
     record = make_record(
         f"Fulbright U.S. Scholar Program for Hungary ({cycle})",
         url, ["scholarships"], host_countries=["HU"],
-        method="publisher-call-html", evidence=[US])
+        method="publisher-call-html", evidence=[US], language="en")
     record["id"] = hashlib.sha256(
         f"{SOURCE_ID}|{url}|{cycle}".encode()).hexdigest()[:24]
     record.update(
