@@ -156,6 +156,11 @@ def closing_dates(blocks):
     ), statements
 
 
+def card_description(card):
+    """Keep a repeated heading once when it also opens the description."""
+    return re.sub(r"^(.+?) \1(?= |$)", r"\1", normalize_fact(card))
+
+
 def current_facts(blocks):
     """Extract eligibility and funding without inferred nationality."""
     sentences = list(
@@ -293,7 +298,7 @@ def format_records(pages, previous, attempt, checked):
                 "Programme has no substantive article facts: " + url
             )
         card_text = pages["cards"].get(url, [])
-        blocks.extend(card_text)
+        blocks.extend(card_description(card) for card in card_text)
         eligibility, funding, features = current_facts(blocks)
         details = list(
             dict.fromkeys(
