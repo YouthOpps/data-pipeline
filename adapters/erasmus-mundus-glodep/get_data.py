@@ -261,6 +261,35 @@ def _rounds(rows):
     return rounds
 
 
+def _scholarship_eligible(text):
+    """Require a funding offer for applicants in this round."""
+    denial = re.search(
+        r"\b(?:cannot|can['’]t|ineligible|not eligible|"
+        r"(?:can|may|must|do|does|are|is|will|should|could) not "
+        r"(?:apply|compete|qualify|receive|seek|offer|provide|award|"
+        r"accept|consider|be eligible)|"
+        r"not allowed|not permitted|not entitled)\b"
+        r"[^.!?;]*\b(?:scholarships?|funding)\b",
+        text,
+    )
+    excluded = re.search(
+        r'\b(?:only (?:for )?self[- ](?:paid|funded|financed)|'
+        r'self[- ](?:paid|funded|financed)(?: students| applicants)? only|'
+        r'no (?:\w+ )?(?:scholarships?|funding)|'
+        r'(?:scholarships?|funding) (?:is |are |will be )?'
+        r'(?:unavailable|not (?:available|offered|provided)|excluded))\b',
+        text,
+    )
+    if denial or excluded:
+        return False
+    return bool(re.search(
+        r'\b(?:applicants seeking|apply for|compete for|eligible for) '
+        r'(?:an? |the )?(?:emjm |glodep )?scholarships?\b|'
+        r'\bscholarships? (?:are|will be) (?:offered|available|awarded)\b',
+        text,
+    ))
+
+
 def parse_calendar(document, headers):
     """Reconcile the eligibility and calendar sections for each intake."""
     parser = AdmissionsPage()
@@ -312,7 +341,7 @@ def parse_calendar(document, headers):
             if previous.closed:
                 call = previous
             verified.add(intake)
-        elif 'scholarship' not in funded and not closed:
+        elif not closed and not _scholarship_eligible(funded):
             raise SourceFormatError('Funded round unclear')
         calls[intake] = call
     if verified != calls.keys():
