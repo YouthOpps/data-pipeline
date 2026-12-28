@@ -25,12 +25,22 @@ jobs:
       github.repository == 'YouthOpps/data-pipeline' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Collect and format public SAIA catalogues
+        run: python -B adapters/sk-study-in-slovakia/main.py
+        env:
+          PYTHONPATH: .
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Preserve publisher timing
+        uses: actions/upload-artifact@v4
+        with:
+          name: sk-study-in-slovakia-publisher-timing
+          path: ${{ runner.temp }}/timing.json
+          if-no-files-found: error
       - name: Authenticate data-source publication
         id: token
         uses: actions/create-github-app-token@v2
@@ -40,20 +50,8 @@ jobs:
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish reviewed source
-        run: python -B adapters/sk-study-in-slovakia/adapter.py --publish
+      - name: Publish source pair
+        run: python -B adapters/sk-study-in-slovakia/publish.py
         env:
+          PYTHONPATH: .
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
-          WEBSITE_APP_ID: ${{ vars.WEBSITE_APP_ID }}
-          WEBSITE_APP_PRIVATE_KEY: ${{ secrets.WEBSITE_APP_PRIVATE_KEY }}
-          WEBSITE_APP_INSTALLATION_ID: ${{ steps.token.outputs.installation-id }}
-          GITHUB_TOKEN: ${{ github.token }}
-          SAIA_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
-      - name: Preserve inert publisher pacing state
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: saia-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
