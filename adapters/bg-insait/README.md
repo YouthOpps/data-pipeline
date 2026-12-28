@@ -33,8 +33,9 @@ EXPLORER pages and 21 posts. The [2025 fellows](https://insait.ai/surfers-2025/)
 confirm that the historical invitation is superseded. The
 [SURF programme](https://insait.ai/surf/) gave a 2026 closing instant of
 March 8 at 21:59 UTC. The [EXPLORER application page](https://explorer.insait.ai/kandidatstvane/)
-confirmed the forthcoming 2027/28 intake. STARS gave only a past opening
-notice. Its overview retains unknown status. The faculty, PhD, postdoctoral
+confirmed the forthcoming 2027/28 intake. STARS specified attendance in
+summer 2024 without a renewed cohort. The collector excludes elapsed
+summer cohorts on attendance evidence. The faculty, PhD, postdoctoral
 and linked DeepMind routes have ongoing application evidence. MIT CSAIL
 eligibility is conditional on an INSAIT offer.
 

@@ -569,13 +569,42 @@ def programme_summary(main, title):
         main.text(),
         re.I,
     )
-    if upcoming:
+    if upcoming and upcoming[0] not in text:
         text = upcoming[0] + " " + text
     text = text.replace("<", "").replace(">", "")
-    if len(text.encode("utf-16-le")) // 2 > 600:
-        text = text.encode("utf-16-le")[:1194].decode("utf-16-le", "ignore")
-        text = text.rsplit(" ", 1)[0].rstrip(" ,;:") + "..."
-    return text
+    text = re.sub(r"\s+([.,!?])", r"\1", text)
+    text = re.sub(r"(?<=[a-z])\.(?=[A-Z])", ". ", text)
+    sentences = []
+    for sentence in re.split(r"(?<=[.!?])\s+", text):
+        if not sentence.endswith((".", "!", "?")) or sentence.endswith("..."):
+            continue
+        if "https://" in sentence or "http://" in sentence:
+            continue
+        excerpt = " ".join(sentences + [sentence])
+        if len(excerpt.encode("utf-16-le")) // 2 > 600:
+            break
+        sentences.append(sentence)
+    return " ".join(sentences) or title
+
+
+def past_summer_cohort(text):
+    """Use attendance dates, never an old application opening alone."""
+    attendance = re.search(
+        r"\b(?:students|participants|fellows)\s+will "
+        r"(?:work|attend|participate|train)\b[^.!?]*?"
+        r"\bsummer\s+(?:of\s+)?(20\d{2})\b", text, re.I,
+    )
+    if not attendance:
+        return False
+    year = datetime.now(timezone.utc).year
+    return int(attendance[1]) < year and not any(
+        int(value) >= year for value in re.findall(r"\b20\d{2}\b", text)
+    ) and not re.search(
+        r"\b(?:rolling admissions?|next cohort|new intake|"
+        r"applications? for (?:the )?new cohort (?:are )?(?:now )?open|"
+        r"applications? (?:will )?reopen|every summer|each summer)\b",
+        text, re.I,
+    )
 
 
 def record_identity(url, title, text):
@@ -629,6 +658,9 @@ def parse_inventory(programmes):
             print("No vacancies", url)
             continue
         closings = application_deadlines(main)
+        if not closings and past_summer_cohort(text):
+            print("Past summer cohort", url)
+            continue
         deadline = next(iter(closings)) if len(closings) == 1 else None
         lower = (
             title + " " + urllib.parse.unquote(urllib.parse.urlsplit(url).path)
@@ -812,7 +844,10 @@ def select_programmes(pages, posts):
             raise AdapterError("Missing programme fields at " + url)
         if url in programmes:
             raise AdapterError("Repeated programme URL at " + url)
-        programmes[public_url(url)] = (title, main, None)
+        published = None
+        if url == EXPLORER and row.get("date_gmt"):
+            published = row["date_gmt"] + "Z"
+        programmes[public_url(url)] = (title, main, published)
     if links - programmes.keys():
         raise AdapterError("Unresolved programme navigation")
     cohorts = {
