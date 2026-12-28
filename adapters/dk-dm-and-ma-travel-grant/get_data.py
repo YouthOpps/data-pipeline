@@ -1,6 +1,7 @@
 """Discover DM student programmes and extract their application terms."""
 
 from datetime import datetime
+from graphlib import CycleError, TopologicalSorter
 import hashlib
 from html.parser import HTMLParser
 import re
@@ -314,7 +315,7 @@ def read_pages(client):
     pending = list(ENTRY_URLS)
     pages = {}
     failures = []
-    next_pages = set()
+    continuations = TopologicalSorter()
     while pending:
         url = pending.pop(0)
         if url in pages:
@@ -337,17 +338,22 @@ def read_pages(client):
         for link in nodes(main, "a") + nodes(root, "link"):
             if "next" not in link.attrs.get("rel", "").split():
                 continue
-            target = own_url(link.attrs.get("href", ""), url)
-            if not target or target in pages or target in next_pages:
+            href = link.attrs.get("href", "").strip()
+            target = own_url(href, url) if href else None
+            if not target:
                 raise ValueError(f"Invalid continuation at {url}")
-            next_pages.add(target)
-            if target not in pending:
+            continuations.add(url, target)
+            if target not in pages and target not in pending:
                 pending.append(target)
         for target in discovery_links(root, url):
             if target not in pages and target not in pending:
                 pending.append(target)
     if failures:
         raise RuntimeError("Incomplete scan: " + "; ".join(failures))
+    try:
+        continuations.prepare()
+    except CycleError as error:
+        raise ValueError(f"Pagination cycle at {error.args[1][0]}") from error
     return pages
 
 
