@@ -7,6 +7,8 @@ from zoneinfo import ZoneInfo
 from common import data_source
 
 SOURCE = "sk-comenius-university"
+ATTRIBUTION = ("Comenius University, Faculty of Mathematics, "
+               "Physics and Informatics (FMFI)")
 
 
 def format_records(records, previous, checked):
@@ -30,6 +32,14 @@ def format_records(records, previous, checked):
                    else "unknown")
         row.pop("closed", None)
         row.setdefault("source_url", row["url"])
+        row.setdefault("published_at", None)
+        row.update(categories=[row["category"]], tags=[], location=None)
+        row["classification"] = {
+            "method": "faculty-programme" if row["kind"] == "programme-overview"
+                      else "faculty-call",
+            "status": "classified",
+            "evidence": [ATTRIBUTION, row["url"], row["title"], row["summary"]],
+        }
         changed = any(prior.get(k) != v for k, v in row.items())
         row.update(
             created_at=prior.get("created_at", checked),

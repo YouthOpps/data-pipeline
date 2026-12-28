@@ -500,10 +500,11 @@ def notice(title, url, page):
             and "zapísať" in text):
         return urlsplit(url).path.rstrip("/").split("/")[-1], dict(
             title=course, url=url, category="training", deadline=None,
-            summary="FMFI elective in innovation and entrepreneurship for "
-                    "students of Comenius University, including other "
-                    "faculties. Students explore practical uses for scientific "
-                    "ideas and technical solutions.",
+            summary="FMFI announced an elective in innovation and "
+                    "entrepreneurship for students across Comenius "
+                    "University. It explores practical uses for scientific "
+                    "ideas and technical solutions. Current enrollment "
+                    "dates are unconfirmed.",
             kind="programme-overview", host_countries=["SK"],
         )
     if "výberový predmet" in text and "zapísať" in text:
@@ -570,6 +571,21 @@ RESULT = re.compile(
 )
 
 
+def notice_date(title, excerpt):
+    """Use only the calendar date printed immediately after the card title."""
+    match = re.match(
+        re.escape(title) + r"\s+(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})\b",
+        excerpt
+    )
+    if match:
+        day, month, year = map(int, match.groups())
+        try:
+            return date(year, month, day).isoformat()
+        except ValueError:
+            return None
+    return None
+
+
 def collect_notices(client, entries, records):
     seen = set()
     for title, href, excerpt in entries:
@@ -595,13 +611,15 @@ def collect_notices(client, entries, records):
         if url.lower().endswith(".pdf"):
             client.page(url, inventory=False)
             page = pdf_notice(client.documents.get(url))
-            if add_visit(records, url, page.text()):
+            published_at = notice_date(title, excerpt)
+            if add_visit(records, url, page.text(), published_at):
                 continue
         else:
             page = article(client.page(url, inventory=False))
         result = notice(title, url, page)
         if result:
             key, record = result
+            record["published_at"] = notice_date(title, excerpt)
             if key in records and records[key]["url"] != url:
                 raise ValueError("Conflicting opportunity identities")
             records[key] = record
@@ -783,16 +801,18 @@ def pdf_notice(document):
     return page
 
 
-def add_visit(records, url, text):
+def add_visit(records, url, text, published_at):
     """The incubator advertises visits, with dates set separately."""
     title = "Exkurzie do firiem vo VP UK pre študentov UK"
     if title not in text or "Inkubátor VP UK" not in text:
         return False
     records["vp-uk-company-visits"] = dict(
         title=title, url=url, category="training", deadline=None,
-        summary="The Comenius University Science Park incubator offers "
-                "students visits to companies and startups to discuss "
-                "entrepreneurship. Individual dates appear in its calendar.",
+        published_at=published_at,
+        summary="The Comenius University Science Park incubator described "
+                "student visits to companies and startups to discuss "
+                "entrepreneurship. The notice directs students to its "
+                "calendar. No current visit dates are confirmed.",
         host_countries=["SK"], kind="programme-overview",
     )
     return True

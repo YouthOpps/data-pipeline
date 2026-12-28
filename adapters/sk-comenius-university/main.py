@@ -63,8 +63,7 @@ def stage(directory):
                        "The restricted employee grant archive is excluded.",
         "language": "sk", "publisher_country": "SK",
         "publisher_type": "university",
-        "attribution": "Comenius University, Faculty of Mathematics, "
-                       "Physics and Informatics (FMFI)",
+        "attribution": publication.ATTRIBUTION,
         "state": state, "status": "success" if state == "success" else "fail",
         "last_attempt_at": attempt, "record_count": len(records),
         "message": message, "timing": waits,
