@@ -724,21 +724,39 @@ def parse_programme(url, root, pages, checked):
                 if deadline < today.isoformat():
                     record["status"] = "expired"
         eligibility = " ".join(
-            value
+            value.strip()
             for key, value in blocks
             if re.search(
                 r"eligib|Requirements|Citizenship|Who can apply", key, re.I
             )
-        )
+        ).strip().rstrip(".").strip()
         if institutional:
             own_eligibility = re.search(
                 r"For host institutions:\s*(.*?)(?=For a complete|$)",
-                eligibility,
-                re.I,
+                eligibility, re.I,
             )
             eligibility = own_eligibility[1].strip() if own_eligibility else ""
+        if label == "Specialists":
+            eligibility = facts.removeprefix("For specialists:").strip()
+            facts = ""
+        if slug == "book-en-fulbright-forsker":
+            record["language"] = "da"
+        if slug == "hosts":
+            record["summary_language"] = "da"
+        incoming = (
+            slug == "fulbright-schuman" and "/grantsforamericans/" in url
+        )
+        if incoming:
+            audience = "students" if "Students" in label else "scholars"
+            if re.fullmatch(
+                r"American students and professionals\.?", eligibility
+            ):
+                eligibility = (
+                    "American students" if audience == "students"
+                    else "American professionals"
+                )
         if not institutional:
-            if re.search(
+            if re.search(r"\bDK Citizens\b", title, re.I) or re.search(
                 r"must have Danish citizenship|"
                 r"Students with Danish citizenship",
                 eligibility,
@@ -760,7 +778,7 @@ def parse_programme(url, root, pages, checked):
                     f"Historical terms ({cycle}). Current cycle unverified."
                 )
             else:
-                pieces.append("Academic year: " + cycle + ".")
+                pieces.append("Academic year: " + cycle.rstrip(".") + ".")
         if facts:
             if "inger-p-davis" in slug:
                 amount = re.match(r".*?DKK [0-9,.]+", facts)
@@ -770,7 +788,11 @@ def parse_programme(url, root, pages, checked):
         for heading in ("Amount", "Benefits", "Duration"):
             if heading in fields and not (facts and heading == "Amount"):
                 value = fields[heading]
-                if slug == "fulbright-schuman" and heading == "Benefits":
+                if incoming:
+                    value = schuman_terms(value, audience)
+                    if not value:
+                        continue
+                elif slug == "fulbright-schuman" and heading == "Benefits":
                     if "Students" in label:
                         value = re.split(r"Scholars:", value)[0]
                     elif "Scholars" in label:
@@ -780,7 +802,15 @@ def parse_programme(url, root, pages, checked):
                 pieces.append(heading + ": " + excerpt(value, 170))
         if relevant_deadlines:
             pieces.append("Deadline: " + excerpt(relevant_deadlines, 130))
-        if eligibility:
+        eligibility = re.sub(
+            r"\s*\(see (?:eligibility )?below\)|\s*\(see eligibility\)",
+            "", eligibility, flags=re.I,
+        ).strip()
+        eligibility = re.sub(
+            r",\s*which is detailed here\s*(?=\.|$)", "", eligibility,
+            flags=re.I,
+        )
+        if eligibility.strip(" ."):
             pieces.append("Eligibility: " + excerpt(eligibility, 180))
         if not pieces:
             pieces = [next((value for _, value in blocks if value), "")]
@@ -795,11 +825,33 @@ def parse_programme(url, root, pages, checked):
     return results
 
 
+def schuman_terms(value, audience):
+    """Keep the named track and any shared travel allowance."""
+    if not re.search(r"students?.*scholars?|scholars?.*students?", value, re.I):
+        return value
+    monthly = re.search(
+        rf"(EUR\s*[\d,.]+)\s+for {audience}\b", value, re.I
+    )
+    if monthly:
+        travel = re.search(r"\+\s*([^+]*travel stipend.*)", value, re.I)
+        shared = " + " + travel[1] if travel else ""
+        return "Monthly stipend of " + monthly[1] + shared
+    period = re.search(
+        rf"{audience}:\s*(.*?)(?=\s+(?:Students|Scholars):|$)",
+        value, re.I,
+    )
+    return period[1] if period else ""
+
+
 def excerpt(text, size):
     text = text.strip().rstrip(".")
     if len(text) > size:
-        return text[:size].rsplit(" ", 1)[0].rstrip(",;:") + "…"
-    return text + "."
+        text = text[:size].rsplit(" ", 1)[0].rstrip(",;:") + "…"
+    if re.search(r"\b(?:for|to|and|or|the|of|with|in|may)…$", text, re.I):
+        sentence, stop, _ = text.rpartition(". ")
+        if stop:
+            return sentence + "."
+    return text if text.endswith(("…", "!", "?")) else text + "."
 
 
 def read_pages(client, urls):
