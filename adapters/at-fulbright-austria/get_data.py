@@ -298,6 +298,34 @@ def application_window(text):
     return period, end, status
 
 
+def excerpt(value, limit, *, narrative=False):
+    """Keep whole sentences or a complete benefit before the next item."""
+    value = value.strip()
+    if (len(value.encode("utf-16-le")) <= 2 * limit
+            and not value.endswith("...")
+            and (not narrative or value.endswith((".", "!", "?")))):
+        return value
+    parts = re.split(
+        r"(?<!approx\.)(?<=[.!?])\s+(?=[A-Z])|"
+        r"\s+(?=Travel and relocation|Costs of |J-1 visa for |"
+        r"[$€]\d[\d,]* (?:monthly|gross|\(gross\)))", value
+    )
+    selected = []
+    for part in parts:
+        if narrative and not part.endswith((".", "!", "?")):
+            break
+        if part.endswith("...") or part.count("(") != part.count(")"):
+            break
+        if len(
+            " ".join(selected + [part]).encode("utf-16-le")
+        ) > 2 * limit:
+            if narrative and not selected:
+                continue
+            break
+        selected.append(part)
+    return " ".join(selected)
+
+
 def programme_record(url, root):
     content = main_content(root)
     title = one(nodes(content, "h1"), "award title").text()
@@ -388,27 +416,30 @@ def programme_record(url, root):
             for key, value in blocks.items()
             if re.search(pattern, key, re.I)
         ]
-        if values:
-            value = values[0]
-            if len(value) > 160:
-                value = value[:157].rsplit(" ", 1)[0] + "..."
-            pieces.append(label + ": " + value)
+        for value in values:
+            if label == "Eligibility" and "?" in value:
+                value = re.sub(r"[^.!?]*\?", "", value)
+                value = re.sub(r"^\s*No\.\s*", "", value, flags=re.I)
+            value = excerpt(value, 160, narrative=label != "Funding")
+            if value:
+                pieces.append(label + ": " + value)
+                break
     if not pieces:
-        values = [value for value in blocks.values() if len(value) > 40]
-        if not values:
-            raise AdapterError(
-                "Award has no substantive public description: " + url, "parse"
-            )
-        pieces.append(values[0][:500])
-    summary = " ".join(pieces)
-    if len(summary.encode("utf-16-le")) > 1200:
-        summary = (
-            summary.encode("utf-16-le")[:1188]
-            .decode("utf-16-le", errors="ignore")
-            .rsplit(" ", 1)[0]
-            + "..."
-        )
-    record["summary"] = summary
+        for value in blocks.values():
+            if len(value) <= 40:
+                continue
+            selected = excerpt(value, 500, narrative=True)
+            if not selected and len(value.encode("utf-16-le")) <= 1000:
+                # A whole paragraph can be factual without a final period.
+                selected = excerpt(value, 500)
+            if selected:
+                pieces.append(selected)
+                break
+    while len(" ".join(pieces).encode("utf-16-le")) > 1200:
+        pieces.pop()
+    record["summary"] = " ".join(pieces)
+    if not record["summary"]:
+        raise AdapterError("No complete public excerpt: " + url, "parse")
     records = [record]
     for heading in blocks:
         if (
@@ -435,9 +466,10 @@ def programme_record(url, root):
                     "Specialization(s)",
                 )
                 if label in blocks
-            )[:600]
+            )
+            arts["summary"] = excerpt(arts["summary"], 600)
             if not arts["summary"]:
-                arts["summary"] = blocks[heading][:600]
+                arts["summary"] = excerpt(blocks[heading], 600)
             records.append(arts)
     return records
 
