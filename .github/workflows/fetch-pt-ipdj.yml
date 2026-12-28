@@ -20,17 +20,150 @@ concurrency:
   queue: max
 
 jobs:
-  collect:
+  inventory:
     if: >-
       github.repository == 'YouthOpps/data-pipeline' &&
       github.ref == 'refs/heads/main'
+    outputs:
+      state: ${{ steps.collect.outputs.state }}
+      attempt: ${{ github.run_attempt }}
     runs-on: ubuntu-latest
-    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: Collect IPDJ
+        id: collect
+        run: python -B adapters/pt-ipdj/main.py collect 0
+        env:
+          PYTHONPATH: .
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Preserve publisher timing
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipdj-inventory
+          path: ${{ runner.temp }}/timing.json
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipdj-result-${{ github.run_attempt }}-0
+          path: ${{ runner.temp }}/ipdj-result.json
+          if-no-files-found: error
+          retention-days: 1
+  first:
+    needs: inventory
+    if: needs.inventory.outputs.state == 'pending'
+    outputs:
+      state: ${{ steps.collect.outputs.state }}
+      attempt: ${{ github.run_attempt }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require a fresh inventory for this attempt
+        if: needs.inventory.outputs.attempt != github.run_attempt
+        run: |
+          echo "::error::Select Re-run all jobs to refresh the IPDJ inventory."
+          exit 1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ipdj-result-${{ github.run_attempt }}-0
+          path: ${{ runner.temp }}
+      - name: Collect IPDJ
+        id: collect
+        run: python -B adapters/pt-ipdj/main.py collect 1
+        env:
+          PYTHONPATH: .
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Preserve publisher timing
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipdj-first
+          path: ${{ runner.temp }}/timing.json
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipdj-result-${{ github.run_attempt }}-1
+          path: ${{ runner.temp }}/ipdj-result.json
+          if-no-files-found: error
+          retention-days: 1
+  second:
+    needs: first
+    if: needs.first.outputs.state == 'pending'
+    outputs:
+      state: ${{ steps.collect.outputs.state }}
+      attempt: ${{ github.run_attempt }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require first-half results from this attempt
+        if: needs.first.outputs.attempt != github.run_attempt
+        run: |
+          echo "::error::Select Re-run all jobs to refresh IPDJ collection."
+          exit 1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ipdj-result-${{ github.run_attempt }}-1
+          path: ${{ runner.temp }}
+      - name: Collect IPDJ
+        id: collect
+        run: python -B adapters/pt-ipdj/main.py collect 2
+        env:
+          PYTHONPATH: .
+          GITHUB_TOKEN: ${{ github.token }}
+      - name: Preserve publisher timing
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ipdj-second
+          path: ${{ runner.temp }}/timing.json
+          if-no-files-found: error
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ipdj-result-${{ github.run_attempt }}-2
+          path: ${{ runner.temp }}/ipdj-result.json
+          if-no-files-found: error
+          retention-days: 1
+  publish:
+    needs: [inventory, first, second]
+    if: >-
+      always() && !cancelled() &&
+      needs.inventory.result == 'success' &&
+      needs.first.result != 'failure' &&
+      needs.second.result != 'failure'
+    env:
+      STEP: ${{ needs.second.result == 'success' && '2' || needs.first.result == 'success' && '1' || '0' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require collection from this attempt
+        if: >-
+          needs.inventory.outputs.attempt != github.run_attempt ||
+          (needs.first.result == 'success' &&
+          needs.first.outputs.attempt != github.run_attempt) ||
+          (needs.second.result == 'success' &&
+          needs.second.outputs.attempt != github.run_attempt)
+        run: |
+          echo "::error::Select Re-run all jobs to refresh IPDJ collection."
+          exit 1
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: ipdj-result-${{ github.run_attempt }}-${{ env.STEP }}
+          path: ${{ runner.temp }}
       - name: Authenticate data-source publication
         id: token
         uses: actions/create-github-app-token@v2
@@ -40,23 +173,11 @@ jobs:
           owner: YouthOpps
           repositories: data-source
           permission-contents: write
-      - name: Collect and publish reviewed source
-        id: collect
-        run: python -B adapters/pt-ipdj/adapter.py --publish
+      - name: Publish IPDJ
+        run: python -B adapters/pt-ipdj/main.py publish "$STEP"
         env:
+          PYTHONPATH: .
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
-          GITHUB_TOKEN: ${{ github.token }}
-          IPDJ_PACING_BOOTSTRAP: '{"schema":1,"family":"youthopps-ipdj-publisher-v1","not_before":1791664900.344191,"evidence":"https://github.com/YouthOpps/data-pipeline/issues/38#issuecomment-6101961119"}'
-          IPDJ_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
-      - name: Preserve inert publisher pacing state
-        if: >-
-          always() &&
-          steps.collect.outputs.pacing_ready == 'true' &&
-          steps.collect.outputs.pacing_run_id == github.run_id &&
-          steps.collect.outputs.pacing_run_attempt == github.run_attempt
-        uses: actions/upload-artifact@v4
-        with:
-          name: ipdj-pacing-state-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/pacing-state.json
-          if-no-files-found: error
-          retention-days: 90
+      - name: Recovery guidance
+        if: failure()
+        run: echo "::notice::For IPDJ recovery select Re-run all jobs."
