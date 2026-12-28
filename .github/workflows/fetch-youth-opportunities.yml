@@ -10,6 +10,7 @@ on:
     - cron: '35 12 * * *'
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: youthopps-youth-opportunities-publisher-v1
   queue: max
@@ -18,20 +19,28 @@ jobs:
   collect:
     if: github.repository == 'YouthOpps/data-pipeline' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 180
     env:
       PYTHONPATH: ${{ github.workspace }}
     steps:
+      - name: Record job start for publisher deferrals
+        run: echo "PUBLISHER_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Check HTTP and robots, then collect all Browse pages
+      - name: Check HTTP and robots, then collect the WordPress archive and articles
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python -B adapters/youth-opportunities/main.py collect
+      - name: Preserve publisher waits before publication
+        uses: actions/upload-artifact@v4
+        with:
+          name: youth-opportunities-publisher-timing
+          path: ${{ runner.temp }}/timing.json
+          if-no-files-found: error
+          retention-days: 7
       - name: Create the data-source publication token
         id: token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1

@@ -1,10 +1,11 @@
 """Convert current publisher facts to the YouthOpps catalog and publish them."""
 
-from datetime import datetime, timezone
-import time
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+import re
 
 from common import data_source
-from get_data import API, BROWSE, SOURCE, WEBSITE
+from get_data import API, POSTS, SOURCE, WEBSITE, closing, text
 
 TAXONOMY = {
     "Scholarships": "scholarships", "Masters/Post Graduate": "scholarships",
@@ -14,38 +15,226 @@ TAXONOMY = {
     "Summer School/Winter School": "training", "Competitions": "competitions",
     "Awards": "competitions", "Grants": "grants",
 }
-TIMES = {"created_at", "updated_at", "first_seen_at", "last_seen_at", "last_checked_at"}
+TIMES = {"created_at",
+    "updated_at", "first_seen_at", "last_seen_at", "last_checked_at"}
 
 
 def utc_now():
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    now = datetime.now(timezone.utc)
+    return now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+MONTHS = ("January February March April May June July August September October "
+          "November December").split()
+MONTH = "|".join(MONTHS)
+DATE = re.compile(
+    rf"\b(?:(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+(?P<month>{MONTH})"
+    rf"|(?P<month_first>{MONTH})\s+(?P<day_second>\d{{1,2}})(?:st|nd|rd|th)?)"
+    r",?\s+(?P<year>\d{4})\b", re.I
+)
+CLOSING = re.compile(
+    r"\b(?:application|submission|registration|enrolment|enrollment|nomination)"
+    r"\s+(?:deadline|closing date|closes?|ends?)\s*(?:is|on|:|by|at|\s)*$"
+    r"|\b(?:apply|register|submit (?:your )?applications?)"
+    r"\s+(?:by|before|until)\s*$"
+    r"|\bdeadline (?:of|for) applications?\s*(?:is|:)?\s*$"
+    r"|\b(?:applications?|nominations?|submissions?)\b.{0,55}"
+    r"\b(?:received|submitted) no later than\s*$",
+    re.I,
+)
+CLOSED = re.compile(
+    r"\b(?:applications?|submissions?|registration|nominations?) "
+    r"(?:are|is|have|has) (?:now |already )?closed\b"
+    r"|\bno longer accepting (?:applications|submissions|nominations)\b", re.I
+)
+INVITATION = re.compile(
+    r"\b(?:apply|applicants?|applications?|eligible|eligibilit(?:y|ies)|"
+    r"participate|participants?|register|registration|enrol(?:l|ment)?|"
+    r"nominate|nominations?|submit|candidates?|admission|join|sign up)\b", re.I
+)
+EVENT_PERIOD = re.compile(
+    rf"\bdate\s*:\s*(?:(?:{MONTH})\s+\d{{1,2}}|\d{{1,2}}(?:\s+(?:{MONTH}))?)"
+    rf"\s*[-–—]\s*(?:(?:{MONTH})\s+\d{{1,2}}|\d{{1,2}}(?:\s+(?:{MONTH}))?)"
+    r",?\s+(?P<year>\d{4})\b", re.I
+)
+EVENT_WINDOW = re.compile(
+    r"\b(?:event|summit|competition|world cup|festival|conference|workshop|"
+    r"symposium|tournament|camp|internship|forum|hackathon|programme)\b"
+    r"[^.!?]{0,80}?"
+    r"\b(?:will take place|will be held|takes place|is scheduled|will run)\b"
+    r"[^.!?]{0,70}?\b(?P<year>\d{4})\b", re.I
+)
+END_WINDOW = re.compile(
+    rf"\b(?:internships? (?:should|must) be completed by|"
+    rf"internships?\s*\(\s*(?:{MONTH})\s*[-–—]|time frame throughout|"
+    rf"(?:from|starting|beginning|running|between)\s+(?:in\s+)?(?:{MONTH})"
+    rf"(?:\s+\d{{4}})?\s+(?:and\s+)?(?:through|to|until|and))"
+    rf"\s*(?:(?:{MONTH})\s*[-–—]\s*)?(?:(?:{MONTH})\s+)?(?P<year>\d{{4}})\b",
+    re.I
+)
+
+
+def _article_text(row):
+    body = row["content"]["rendered"]
+    pattern = r"<(script|style)\b[^>]*>.*?</\1>"
+    return text(re.sub(pattern, " ", body, flags=re.I | re.S))
+
+
+def _event_date(value):
+    if not value:
+        return None
+    for pattern in ("%d/%m/%Y", "%Y-%m-%d"):
+        try:
+            return datetime.strptime(value, pattern).date()
+        except ValueError:
+            continue
+    return None
+
+
+def _application_date(body):
+    dates = set()
+    for match in DATE.finditer(body):
+        if not CLOSING.search(body[max(0, match.start() - 90):match.start()]):
+            continue
+        month = match["month"] or match["month_first"]
+        day = int(match["day"] or match["day_second"])
+        try:
+            number = MONTHS.index(month.title()) + 1
+            dates.add(date(int(match["year"]), number, day))
+        except ValueError:
+            continue
+    if len(dates) == 1:
+        return dates.pop()
+    return None
 
 
 def _deadline(row):
-    """Use a flagged Unix time or the Browse card's published closing instant."""
-    flag, epoch = row["has_deadline"], row["deadline"]
-    label = row["visible_deadline"]
-    if flag in (None, False, 0, "0", "") and not label:
-        return None  # The API can retain a stale epoch for an ongoing listing.
-    closing = None
-    if flag in (True, 1, "1") and str(epoch).isascii() and str(epoch).isdecimal():
-        try:
-            if int(epoch) > 0:
-                closing = datetime.fromtimestamp(int(epoch), timezone.utc)
-        except (OverflowError, OSError, ValueError):
-            pass
-    if label:
-        try:
-            visible = datetime.fromisoformat(label)
-            if visible.tzinfo:
-                if closing and closing != visible:
-                    raise RuntimeError(f"Conflicting closing times for post {row['id']}")
-                closing = visible.astimezone(timezone.utc)
-        except ValueError:
-            pass
-    if not closing:
-        raise ValueError(f"Unreadable closing time for post {row['id']}")
-    return closing.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    closing_time = closing(row)
+    if closing_time:
+        value = closing_time.isoformat(timespec="milliseconds")
+        return value.replace("+00:00", "Z")
+    day = _application_date(_article_text(row))
+    return day.isoformat() if day else None
+
+
+CYCLE = re.compile(
+    r"\b(?:deadlines? for signing up for the|fellowships will be awarded in|"
+    r"internships? should be completed by \w+|"
+    r"applications? (?:are|were) open for the|"
+    r"call for applications to the|seeking nominations for its\s+[“\"]?|"
+    r"projects? (?:will|must|should) be implemented during \w+[-–]\w+|"
+    r"starting in either \w+|deadlines? (?:are|is) from \w+ to \w+|"
+    r"\b(?:conference|summit|forum|workshop|symposium|"
+    r"internship program(?:me)?|fellowship programme|competition|contest)"
+    r"\s*\(?|"
+    r"\b(?:applications?|admissions?|registration|enrolment|enrollment)"
+    r"\s+(?:for|in|open in|open for|close in)\s+(?:the\s+)?|"
+    r"successful candidates will be announced (?:mid[- ]?)?\w+|"
+    r"commence the degree program in|courses for|"
+    r"(?:apply (?:at )?)?any time before \d{1,2}(?:st|nd|rd|th)? \w+)"
+    r"\s*(?P<year>\d{4})\b", re.I
+)
+CONTINUATION = re.compile(
+    r"\b(?:reopened|extended until|rolling admissions|"
+    r"(?:new|next|upcoming) (?:cohort|round|cycle)|"
+    r"applications? (?:are|remain) open (?:throughout|all) the year|"
+    r"applications? (?:are|is) open year.round|"
+    r"no (?:application )?deadline|apply anytime|"
+    r"continuous ongoing|any cohort throughout the year)\b", re.I
+)
+
+
+def _past_windows(body, title, today):
+    """Keep ambiguous cycles when another window may still be current."""
+    if CONTINUATION.search(body):
+        return None
+    windows = []
+    for pattern in (EVENT_PERIOD, EVENT_WINDOW):
+        for match in pattern.finditer(body):
+            windows.append((int(match["year"]), "elapsed event"))
+    if re.search(r"\bworld cup\b", title, re.I):
+        pattern = r"\bworld cup\b.{0,35}\b(\d{4})\W+will take place\b"
+        for match in re.finditer(pattern, body, re.I):
+            windows.append((int(match[1]), "elapsed event"))
+    if re.search(r"\binternships?\b|\bintern\b", title, re.I):
+        for match in END_WINDOW.finditer(body):
+            windows.append((int(match["year"]), "elapsed internship"))
+    for match in CYCLE.finditer(body):
+        windows.append((int(match["year"]), "elapsed application cycle"))
+    if not windows or any(year >= today.year for year, _ in windows):
+        return None
+    if re.search(r"\b(?:membership|join the .{1,60} association)\b",
+                 title, re.I):
+        return None
+    # A later intake may use a different wording from the past cycle.
+    years = re.finditer(r"\b(?:19|20)\d\d\b", body)
+    for match in years:
+        if int(match.group()) < today.year:
+            continue
+        nearby = body[max(0, match.start() - 40):match.end() + 40]
+        if re.search(
+                r"\b(?:intake|cycle|cohort|edition|session|registration|"
+                r"applications?|deadline|enrolment|enrollment|event|"
+                r"conference|summit|fellowship|internship|programme|"
+                r"program|apply|round)\b", nearby, re.I):
+            return None
+    return windows[0][1]
+
+
+def exclusion(row, checked):
+    """Use explicit status or invitation dates, never the title year."""
+    body = _article_text(row)
+    title = text(row["title"]["rendered"])
+    now = datetime.fromisoformat(checked)
+    today = (now - timedelta(hours=12)).date()
+    deadline = _deadline(row)
+    if deadline and (date.fromisoformat(deadline) < today if len(deadline) == 10
+                     else datetime.fromisoformat(deadline) < now):
+        return "elapsed application deadline"
+    if CLOSED.search(body):
+        return "explicitly closed"
+    if (not INVITATION.search(body) and not row.get("apply-link")
+            and not re.search(
+                r"\b(?:seeks to enlist|seeks to recruit|is hiring|"
+                r"is seeking candidates)\b", body, re.I)):
+        return "no invitation"
+    if not deadline:
+        if CONTINUATION.search(body):
+            return None
+        end = _event_date(row.get("end_date"))
+        if end and end < today:
+            if any(int(m["year"]) > today.year for pattern in
+                   (EVENT_PERIOD, EVENT_WINDOW, CYCLE)
+                   for m in pattern.finditer(body)):
+                return None
+            return "elapsed event"
+        return _past_windows(body, title, today)
+    return None
+
+
+def _summary(row, category, location, deadline):
+    body = _article_text(row)
+    facts = []
+    if location:
+        facts.append(f"Location: {location}.")
+    if deadline:
+        facts.append(f"Applications close {deadline[:10]}.")
+    if re.search(r"\b(?:online|virtual) "
+                 r"(?:course|workshop|conference|class|training)\b",
+                 text(row["title"]["rendered"]), re.I):
+        facts.append("The programme is offered online.")
+    if not deadline and re.search(
+            r"\b(?:no deadline|no application deadline)\b", body, re.I):
+        facts.append("The publisher specifies no application deadline.")
+    regions = re.search(r"\bEligible Regions\s*:?\s*(.{1,120}?)"
+                        r"(?=Application Process|Further Queries|$)",
+                        body, re.I)
+    if regions:
+        facts.append(f"Eligible regions: {regions.group(1).strip(' .')}.")
+    if not facts:
+        facts.append(f"Youth Opportunities lists this call under {category}.")
+    encoded = " ".join(facts).encode("utf-16-le")
+    return encoded[:1200].decode("utf-16-le", "ignore")
 
 
 def _records(rows, previous, checked):
@@ -55,43 +244,42 @@ def _records(rows, previous, checked):
     for row in rows:
         native_id = str(row["id"])
         record_id = SOURCE + "-" + native_id
-        if not row["title"]:
-            raise ValueError(f"{record_id} has no title")
-        deadline = _deadline(row)
-        if deadline and deadline < checked:
+        if exclusion(row, checked):
             continue
-        tags = row["tags"]
-        categories = list(dict.fromkeys(TAXONOMY[t] for t in tags if t in TAXONOMY)) or ["other"]
-        summary = "A Youth Opportunities listing"
-        if tags:
-            summary += " classified as " + ", ".join(tags)
-        summary += "."
-        if row["location"]:
-            summary += " Listed location: " + row["location"] + "."
-        if deadline:
-            summary += (" The publisher supplies a closing instant; check the linked "
-                        "announcement for eligibility and application instructions.")
-        else:
-            summary += (" No active closing instant is supplied; check the linked "
-                        "announcement for availability, eligibility and application instructions.")
+        deadline = _deadline(row)
+        tags = row["category_names"]
+        mapped = (TAXONOMY[tag] for tag in tags if tag in TAXONOMY)
+        categories = list(dict.fromkeys(mapped))
+        if not categories:
+            categories = ["other"]
+        location = text(row.get("location") or row.get("region")) or None
+        published = datetime.fromisoformat(row["date_gmt"])
+        published = published.replace(tzinfo=timezone.utc)
         record = {
-            "id": record_id, "title": row["title"], "url": row["url"],
-            "source": SOURCE, "source_url": BROWSE, "publisher_country": "BD",
-            "language": "en", "kind": "opportunity", "published_at": None,
-            "summary": summary.encode("utf-16-le")[:1200].decode("utf-16-le", "ignore"),
+            "id": record_id, "title": text(row["title"]["rendered"]),
+            "url": row["link"],
+            "source": SOURCE, "source_url": POSTS, "publisher_country": "BD",
+            "language": "en", "kind": "opportunity",
+            "published_at": published.isoformat().replace("+00:00", "Z"),
+            "summary": _summary(row, tags[0] if tags else "opportunities",
+                                location, deadline),
             "tags": tags, "category": categories[0], "categories": categories,
-            "host_countries": [], "eligible_countries": [], "location": row["location"],
+            "host_countries": [], "eligible_countries": [],
+            "location": location,
             "deadline": deadline, "status": "open" if deadline else "unknown",
             "classification": {
-                "method": "publisher-complete-browse-and-compact-facts",
-                "status": "classified", "evidence": [BROWSE, API + "posts/" + native_id],
+                "method": "publisher-wordpress-archive-and-article",
+                "status": "classified",
+                "evidence": [POSTS, API + "posts/" + native_id],
             },
         }
         old = existing.get(record_id, {})
-        same = record == {key: value for key, value in old.items() if key not in TIMES}
+        previous_content = {k: v for k, v in old.items() if k not in TIMES}
+        same = record == previous_content
         record.update(created_at=old.get("created_at", checked),
                       first_seen_at=old.get("first_seen_at", checked),
-                      updated_at=old.get("updated_at", checked) if same else checked,
+                      updated_at=(old.get("updated_at", checked)
+                                  if same else checked),
                       last_checked_at=checked, last_seen_at=checked)
         records.append(record)
     return sorted(records, key=lambda item: item["id"])
@@ -106,35 +294,46 @@ def publish(outcome):
             previous = data_source.read(SOURCE, baseline, "data.json", [])
             files["data.json"] = _records(outcome["rows"], previous, checked)
             scanned = len(outcome["rows"])
-            print(f"Scanned {scanned} records, excluded {scanned - len(files['data.json'])} expired.")
+            excluded = Counter(exclusion(row, checked)
+                               for row in outcome["rows"])
+            excluded.pop(None, None)
+            print(f"Checked {scanned} candidates, exclusions: {dict(excluded)}")
         except Exception as error:
-            outcome.update(state="failed", stage="format", error=str(error)[:250])
+            outcome.update(state="failed", stage="format",
+                           error=str(error)[:250])
     success = outcome["state"] == "success"
     if not success and not old:
         return
     count = len(files["data.json"]) if success else old.get("record_count", 0)
     metadata = {
-        "display_name": "Youth Opportunities", "attribution": "Youth Opportunities",
-        "source": SOURCE, "source_url": BROWSE, "website_url": WEBSITE,
-        "language": "en", "publisher_country": "BD", "publisher_type": "aggregator",
-        "inventory_scope": "complete-publisher-browse-opportunities",
+        "display_name": "Youth Opportunities",
+        "attribution": "Youth Opportunities",
+        "source": SOURCE, "source_url": POSTS, "website_url": WEBSITE,
+        "language": "en",
+        "publisher_country": "BD", "publisher_type": "aggregator",
+        "inventory_scope": "complete-publisher-wordpress-opportunities",
         "state": outcome["state"], "status": "success" if success else "fail",
         "last_attempt_at": outcome["attempt"],
         "last_success_at": checked if success else old.get("last_success_at"),
         "last_checked_at": checked if success else old.get("last_checked_at"),
         "record_count": count,
-        "message": f"Refresh retained {count} records" if success else "Last good data retained",
+        "message": (f"Refresh retained {count} records" if success
+                    else "Last good data retained"),
         "error": outcome.get("error"),
     }
     if not success:
         metadata["failure_stage"] = outcome["stage"]
-        if outcome["rate_limit_strikes"]:
-            metadata["rate_limit_strikes"] = outcome["rate_limit_strikes"]
-    if outcome["retry_at"] > time.time():
-        metadata["retry_at"] = outcome["retry_at"]
+        metadata["source_url"] = old.get("source_url", POSTS)
+        metadata["inventory_scope"] = old.get(
+            "inventory_scope", metadata["inventory_scope"]
+        )
+    metadata.update(outcome["timing"])
+    if metadata["strikes"]:
+        metadata["rate_limit_strikes"] = metadata["strikes"]
     files["metadata.json"] = metadata
     revision = data_source.commit(SOURCE, baseline, files)
     if success:
         print(f"Published {count} records at data-source revision {revision}")
     else:
-        print(f"Published {outcome['state']} metadata at {revision}, retained {count} records")
+        print(f"Published {outcome['state']} metadata at {revision}, "
+              f"retained {count} records")
