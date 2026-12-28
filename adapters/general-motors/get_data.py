@@ -1,0 +1,621 @@
+"""Collect the official GM featured vacancies and their structured details."""
+
+from dataclasses import dataclass, field
+from datetime import date, datetime
+import gzip
+from html.parser import HTMLParser
+from http.client import HTTPException
+import json
+import re
+import ssl
+import time
+from urllib.error import HTTPError
+from urllib.parse import urljoin, urlsplit
+from urllib.request import Request
+
+from common import http_access, rate_limit
+from common.robots import Blocked
+
+ORIGIN = 'https://search-careers.gm.com'
+NATIVE_ID = re.compile(r'jr-[0-9]+', re.I)
+YOUTH_TEAM = 'Students & Recent Graduates'
+
+
+class RequestError(RuntimeError):
+    """Publisher failure with a path and a sanitized reason."""
+
+
+class GMClient(http_access.Client):
+    """Keep the GM floors even when a shorter publisher window applies."""
+
+    def __init__(self):
+        super().__init__(ORIGIN)
+        self.limiter.physical_gap = 12.2
+        self.limiter.inventory_gap = 30
+        self.limiter.inventory_at = 0
+        self.limiter.collect_until = time.monotonic() + 6 * 3600
+
+    def _request(self, url, inventory):
+        limiter = self.limiter
+        path = urlsplit(url).path
+        if path not in ('/robots.txt', urlsplit(FEATURED_URL).path) and not (
+                JOB_PATH.fullmatch(path)):
+            raise RequestError('Unexpected careers redirect path')
+        request = Request(url, headers={'User-Agent': http_access.USER_AGENT})
+        previous = ''
+        for attempt in range(2):
+            if inventory:
+                limiter.retry_at = max(
+                    limiter.retry_at, limiter.inventory_at +
+                    limiter.inventory_gap)
+            try:
+                limiter.wait(inventory)
+            except RuntimeError as error:
+                raise RequestError(
+                    f'{path}: {previous}deferred until {limiter.retry_at}'
+                ) from error
+            print(f'GET {path} attempt {attempt + 1}', flush=True)
+            status = None
+            try:
+                try:
+                    response = self.opener.open(request, timeout=30)
+                except HTTPError as error:
+                    response = error
+                except (OSError, HTTPException) as error:
+                    reason = getattr(error, 'reason', error)
+                    limiter.physical_gap += 1
+                    if inventory:
+                        limiter.inventory_gap += 1
+                    previous = f'connection {type(reason).__name__}; '
+                    if attempt or isinstance(reason, ssl.SSLError):
+                        raise RequestError(
+                            f'{path}: connection {type(reason).__name__}'
+                        ) from error
+                    continue
+                with response:
+                    status = response.status
+                    headers = response.headers
+                    retry = rate_limit._retry_delay(
+                        headers.get('Retry-After'))
+                    limiter.observe(status, headers)
+                    if status == 429:
+                        if retry is None and limiter.strikes > 7:
+                            delay = 1800 * 2 ** (limiter.strikes - 1)
+                            limiter.retry_at = max(
+                                limiter.retry_at, time.time() + delay)
+                        limiter.physical_gap = max(
+                            limiter.physical_gap,
+                            min(300, limiter.physical_gap * 2))
+                        limiter.inventory_gap = max(
+                            limiter.inventory_gap,
+                            min(600, limiter.inventory_gap * 2))
+                    if status in (401, 403, 451):
+                        raise Blocked(f'HTTP {status} at {path}')
+                    if headers.get('cf-mitigated') == 'challenge':
+                        raise Blocked(f'Publisher challenge at {path}')
+                    body = response.read()
+                    if body.startswith(b'\x1f\x8b'):
+                        body = gzip.decompress(body)
+            except (OSError, HTTPException, EOFError) as error:
+                phase = f'HTTP {status} response' if status else 'connection'
+                raise RequestError(
+                    f'{path}: {phase} {type(error).__name__}'
+                ) from error
+            finally:
+                limiter.complete(inventory)
+                now = time.time()
+                if inventory:
+                    limiter.inventory_at = now
+                limiter.retry_at = max(
+                    limiter.retry_at, now + limiter.physical_gap,
+                    now + limiter.robots_delay,
+                    now + (limiter.quota_interval or 0))
+                print(f'Completed {path} at {now}', flush=True)
+            if re.search(
+                    rb'\b(access denied|verify (?:that )?you are human|'
+                    rb'checking your browser|enable cookies to continue|'
+                    rb'request blocked|unusual traffic)\b|just a moment\.\.\.',
+                    body, re.I):
+                raise Blocked(f'Publisher refusal at {path}')
+            if status == 429 or 500 <= status < 600:
+                print(f'HTTP {status} {path}, retry_at={limiter.retry_at}')
+                reason = 'HTTP 429 quota' if status == 429 else f'HTTP {status}'
+                if not attempt:
+                    previous = reason + '; '
+                    continue
+                raise RequestError(f'{path}: {reason}')
+            if status in (301, 302, 303, 307, 308) and headers.get('Location'):
+                target = urlsplit(urljoin(url, headers['Location']))
+                if target.scheme != 'https' or target.netloc != self.host:
+                    raise RequestError(f'{path}: HTTP {status} outside origin')
+            if status >= 400 and not (
+                    path == '/robots.txt' and status in (404, 410)):
+                raise RequestError(f'{path}: HTTP {status}')
+            return status, headers, body
+
+
+FEATURED_URL = 'https://search-careers.gm.com/en/early-careers/'
+
+FEATURED_ATTRIBUTION = 'General Motors official featured early-career vacancies'
+
+VOID = {
+    'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta',
+    'param', 'source', 'track', 'wbr'
+}
+
+
+class InventoryError(ValueError):
+    pass
+
+
+@dataclass
+class Card:
+    identifier: str = ''
+    href: str = ''
+    team: list[str] = field(default_factory=list)
+    title: list[str] = field(default_factory=list)
+    team_markers: int = 0
+
+
+class VisibleMarkup(HTMLParser):
+    """Skip hidden subtrees before reading visible publisher facts."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.stack = []
+        self.parts = []
+
+    def hidden(self):
+        return bool(self.stack and self.stack[-1][1])
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        style = re.sub(r"\s+", "", values.get("style") or "").lower()
+        hidden = (
+            self.hidden() or tag in {'template', 'noscript'}
+            or 'hidden' in values or 'inert' in values
+            or (values.get('aria-hidden') or '').lower() == 'true'
+            or re.search(
+                r'(?:^|;)(?:display:none|visibility:hidden|'
+                r'visibility:collapse)(?:!important)?(?:;|$)', style))
+        if not hidden:
+            self.parts.append(self.get_starttag_text())
+        if tag not in VOID:
+            self.stack.append((tag, bool(hidden)))
+
+    def handle_startendtag(self, tag, attrs):
+        depth = len(self.stack)
+        self.handle_starttag(tag, attrs)
+        del self.stack[depth:]
+
+    def handle_endtag(self, tag):
+        hidden = self.hidden()
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                break
+        if not hidden:
+            self.parts.append("</" + tag + ">")
+
+    def handle_data(self, value):
+        if not self.hidden():
+            self.parts.append(value)
+
+    def handle_entityref(self, name):
+        self.handle_data("&" + name + ";")
+
+    def handle_charref(self, name):
+        self.handle_data("&#" + name + ";")
+
+
+def visible_markup(body):
+    parser = VisibleMarkup()
+    parser.feed(body)
+    parser.close()
+    return "".join(parser.parts)
+
+
+class InventoryParser(HTMLParser):
+    """Bind a visible team and canonical link to the card's own native ID."""
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.tags = []
+        self.cards = []
+        self.current = None
+        self.grid = False
+
+    def handle_starttag(self, tag, attrs):
+        attrs = dict(attrs)
+        classes = (attrs.get('class') or '').split()
+        role = None
+        if self.has('results') and tag == 'div' and 'card-job' in classes:
+            if self.current:
+                raise InventoryError('Nested job card')
+            self.current = Card()
+            role = 'card'
+        elif self.current:
+            if 'js-job' in classes:
+                identifier = attrs.get('data-id', '')
+                if self.current.identifier or not NATIVE_ID.fullmatch(
+                        identifier):
+                    raise InventoryError('Invalid job card identity')
+                self.current.identifier = identifier.upper()
+            elif tag == 'li' and 'list-inline-item' in classes:
+                role = 'metadata'
+            elif tag == 'use' and (attrs.get('xlink:href') or attrs.get(
+                    'href', '')).endswith('#briefcase'):
+                self.current.team_markers += 1
+                if self.current.team_markers != 1:
+                    raise InventoryError(
+                        'Conflicting team markers on a job card')
+                for frame in reversed(self.tags):
+                    if frame[1] == 'metadata':
+                        frame[1] = 'team'
+                        break
+            elif tag == 'a' and 'stretched-link' in classes:
+                if self.current.href:
+                    raise InventoryError('Duplicate job card link')
+                self.current.href = attrs.get('href', '')
+                role = 'title'
+        if tag not in VOID:
+            self.tags.append([tag, role])
+
+    def has(self, role):
+        return any(frame[1] == role for frame in self.tags)
+
+    def handle_endtag(self, tag):
+        # The site uses HTML void elements and SVG. Unmatched closing tags
+        # outside the search inventory do not define the result structure.
+        for index in range(len(self.tags) - 1, -1, -1):
+            if self.tags[index][0] == tag:
+                removed = self.tags[index:]
+                del self.tags[index:]
+                if any(frame[1] == 'card' for frame in removed):
+                    if self.current.team_markers != 1:
+                        raise InventoryError('Missing job card team')
+                    self.cards.append(self.current)
+                    self.current = None
+                return
+
+    def handle_data(self, value):
+        if self.current and self.has('team'):
+            self.current.team.append(value)
+        if self.current and self.has('title'):
+            self.current.title.append(value)
+
+
+def text(parts):
+    return ' '.join(' '.join(parts).split())
+
+
+class FeaturedParser(InventoryParser):
+    """Read the publisher's whole visible latest early-career job section."""
+
+    def __init__(self):
+        super().__init__()
+        self.next_links = set()
+        self.pagination = False
+        self.last_page = False
+        self.empty = []
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        classes = (values.get('class') or '').split()
+        if tag == 'section' and 'js-jobs-block' in classes:
+            if self.grid or 'section-jobs' not in classes:
+                raise InventoryError('Ambiguous featured-jobs section')
+            self.grid = True
+            self.tags.append([tag, 'results'])
+            return
+        if self.has('results'):
+            if tag == 'a' and 'next' in (values.get('rel') or '').split():
+                self.next_links.add(values.get('href') or '')
+            if values.get('aria-disabled') == 'true' and (
+                    'next' in classes or values.get('aria-label') == 'Next'):
+                self.last_page = True
+            if tag == 'nav' and values.get('aria-label') == 'Pagination':
+                self.pagination = True
+            if tag in ('p', 'div') and 'no-results' in classes:
+                self.tags.append([tag, 'empty'])
+                return
+        super().handle_starttag(tag, attrs)
+
+    def handle_data(self, value):
+        if self.has('empty'):
+            self.empty.append(value)
+        super().handle_data(value)
+
+
+def parse_featured_hub(body):
+    """Return every featured card, without imposing a count or title filter."""
+    parser = FeaturedParser()
+    parser.feed(visible_markup(body))
+    parser.close()
+    if (not parser.grid or parser.current or parser.has('results') or
+            (not parser.cards and not text(parser.empty))):
+        raise InventoryError(
+            'Incomplete official featured early-career section')
+    rows = {}
+    for card in parser.cards:
+        title, team = text(card.title), text(card.team)
+        link = urlsplit(card.href)
+        path = JOB_PATH.fullmatch(link.path)
+        if (not path or link.query or link.fragment or
+                link.scheme not in ('', 'https') or
+                link.netloc not in ('', 'search-careers.gm.com') or
+                card.identifier != path[1].upper() or
+                not title or not team):
+            raise InventoryError('Invalid featured requisition identity')
+        if card.identifier in rows:
+            raise InventoryError('Duplicate requisition')
+        rows[card.identifier] = {
+            'title': title,
+            'team': team,
+            'url': 'https://search-careers.gm.com' + link.path,
+        }
+    if len(parser.next_links) > 1 or '' in parser.next_links:
+        raise InventoryError('Ambiguous featured pagination')
+    if parser.pagination and not parser.next_links and not parser.last_page:
+        raise InventoryError('Unverified end of featured pagination')
+    return rows, next(iter(parser.next_links), None)
+
+
+class DetailError(ValueError):
+    pass
+
+
+JOB_PATH = re.compile(r'/en/jobs/(jr-[0-9]+)/[^\W_]+(?:-[^\W_]+)*/',
+                      re.IGNORECASE)
+
+def normalized(parts):
+    return ' '.join(''.join(parts).split())
+
+
+class DetailParser(HTMLParser):
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.stack = []
+        self.canonical = []
+        self.scripts = []
+        self.detail_ids = []
+        self.titles = []
+        self.teams = []
+        self.posting_dates = []
+        self.meta = []
+        self.statements = []
+        self.apply = []
+
+    def active(self, role):
+        return any(role == frame[1] for frame in self.stack)
+
+    def handle_starttag(self, tag, pairs):
+        attrs = dict(pairs)
+        classes = (attrs.get('class') or '').split()
+        role, parts = None, None
+        if tag == 'link' and 'canonical' in (attrs.get('rel') or '').split():
+            self.canonical.append(attrs.get('href'))
+        if tag == 'div' and attrs.get('id') == 'js-job-detail':
+            self.detail_ids.append((attrs.get('data-id') or '').upper())
+            role = 'detail'
+        elif tag == 'section' and 'hero-job' in classes:
+            role = 'hero'
+        elif self.active('hero') and tag == 'h1' and 'hero-heading' in classes:
+            role, parts = 'title', []
+            self.titles.append(parts)
+        elif self.active(
+                'hero') and tag == 'p' and 'hero-sub-heading' in classes:
+            role, parts = 'team', []
+            self.teams.append(parts)
+        elif self.active('hero') and tag == 'ul' and 'job-meta' in classes:
+            role = 'meta'
+        elif self.active('meta') and tag == 'li':
+            role, parts = 'meta_item', []
+            self.meta.append(parts)
+        elif self.active('meta_item') and tag == 'time':
+            self.posting_dates.append(attrs.get('datetime'))
+        elif self.active(
+                'detail') and tag == 'article' and 'cms-content' in classes:
+            role = 'article'
+        elif self.active('article') and tag in ('p', 'li'):
+            role, parts = 'statement', []
+            self.statements.append(parts)
+        elif self.active('detail') and tag == 'a' and attrs.get(
+                'id') == 'js-apply-external':
+            role, parts = 'apply', []
+            self.apply.append((attrs.get('href'), parts))
+        elif tag == 'script' and attrs.get('type') == 'application/ld+json':
+            role, parts = 'schema', []
+            self.scripts.append(parts)
+        if tag == 'br':
+            self.handle_data(' ')
+        if tag not in VOID:
+            self.stack.append((tag, role, parts))
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, -1, -1):
+            if self.stack[index][0] == tag:
+                del self.stack[index:]
+                return
+
+    def handle_data(self, value):
+        for tag, role, parts in reversed(self.stack):
+            if tag in ('style', 'script') and role != 'schema':
+                return
+            if parts is not None:
+                parts.append(value)
+                return
+
+
+def job_schemas(value):
+    if isinstance(value, list):
+        for member in value:
+            yield from job_schemas(member)
+    elif isinstance(value, dict):
+        types = value.get('@type', [])
+        if types == 'JobPosting' or (isinstance(types, list) and
+                                     'JobPosting' in types):
+            yield value
+        if '@graph' in value:
+            yield from job_schemas(value['@graph'])
+
+
+def gm_timestamp(value):
+    if not isinstance(value, str):
+        raise DetailError('Missing posting timestamp')
+    if re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
+        date.fromisoformat(value)
+    else:
+        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        if parsed.tzinfo is None:
+            raise DetailError('Ambiguous local timestamp')
+    return value
+
+
+def detail_identity(body, url, identifier):
+    """Check the native requisition against its visible and structured data."""
+    ref = urlsplit(url)
+    path = JOB_PATH.fullmatch(ref.path)
+    if (not NATIVE_ID.fullmatch(identifier) or
+            identifier != identifier.upper() or not path or
+            path[1].upper() != identifier or ref.scheme != 'https' or
+            ref.netloc != 'search-careers.gm.com' or ref.query or ref.fragment):
+        raise DetailError('Unexpected source reference')
+    page = DetailParser()
+    page.feed(visible_markup(body))
+    page.close()
+    schemas = [
+        job for chunk in page.scripts
+        for job in job_schemas(json.loads(''.join(chunk)))
+    ]
+    if (page.canonical != [url] or page.detail_ids != [identifier] or
+            len(schemas) != 1 or len(page.titles) != 1 or len(page.teams) > 1):
+        raise DetailError('Missing unique visible title or team')
+    title = normalized(page.titles[0])
+    industry = schemas[0].get('industry')
+    if (not isinstance(industry, list) or len(industry) != 1 or
+            not isinstance(industry[0], str) or not industry[0].strip()):
+        raise DetailError('Missing unique structured publisher team')
+    team = normalized(page.teams[0]) if page.teams else industry[0].strip()
+    if team != industry[0].strip():
+        raise DetailError('Visible and structured publisher team disagree')
+    if not title or not team:
+        raise DetailError(
+            'Visible identity or source team does not match inventory')
+    job = schemas[0]
+    structured_title = job.get('title')
+    if (job.get('identifier') != identifier or
+            not isinstance(structured_title, str) or
+            normalized((structured_title,)) != title or
+            job.get('url') != url or job.get('mainEntityOfPage') != url):
+        raise DetailError('Structured posting identity mismatch')
+    meta = [normalized(item) for item in page.meta]
+    if meta.count('Job Requisition ' + identifier) != 1:
+        raise DetailError('Visible requisition mismatch')
+    posted = gm_timestamp(job.get('datePosted'))
+    if page.posting_dates != [posted[:10]]:
+        raise DetailError(
+            'Visible posted date disagrees with structured posting')
+    return page, job, title, team, posted
+
+
+def us_locations(job):
+    """Use explicit postal countries, never infer them from a city or title."""
+    locations = job.get('jobLocation')
+    if not isinstance(locations, list) or not locations:
+        raise DetailError('Missing structured job locations')
+    selected = []
+    for location in locations:
+        if not isinstance(location, dict) or location.get('@type') != 'Place':
+            raise DetailError('Unreviewed job-location representation')
+        addresses = location.get('address')
+        if not isinstance(addresses, list) or not addresses:
+            raise DetailError('Missing postal country evidence')
+        for address in addresses:
+            if (not isinstance(address, dict) or
+                    address.get('@type') != 'PostalAddress' or
+                    not isinstance(address.get('addressCountry'), str) or
+                    not address['addressCountry'].strip()):
+                raise DetailError('Unreviewed postal-country representation')
+            if address['addressCountry'] not in ('United States of America',
+                                                 'United States', 'US', 'USA'):
+                continue
+            components = []
+            for field in ('addressLocality', 'addressRegion'):
+                value = address.get(field)
+                if not isinstance(value, str) or not value.strip():
+                    raise DetailError('Incomplete US posting location')
+                components.append(value.strip())
+            label = ', '.join(components)
+            if label not in selected:
+                selected.append(label)
+    return selected
+
+
+def validate_application_link(apply_url, identifier):
+    apply_ref = urlsplit(apply_url)
+    if (apply_ref.scheme != 'https' or
+            apply_ref.netloc != 'generalmotors.wd5.myworkdayjobs.com' or
+            not re.fullmatch(
+                r'/Careers_GM/job/[^/?#]+/[^/?#]+_' + identifier + '/apply',
+                apply_ref.path) or apply_ref.query or apply_ref.fragment):
+        raise DetailError(
+            'Application link does not identify this official requisition')
+
+
+def inventory(client):
+    """Read the entire featured block, following explicit next links."""
+    url = FEATURED_URL
+    visited = set()
+    cards = {}
+    while url:
+        if url in visited:
+            raise InventoryError('Repeated featured page')
+        visited.add(url)
+        try:
+            body, _ = client.get(url, inventory=True)
+        except (ValueError, OSError, HTTPException) as error:
+            raise InventoryError(
+                f'{urlsplit(url).path}: {type(error).__name__}') from error
+        rows, following = parse_featured_hub(body)
+        print(f'Featured page {len(visited)}: {len(rows)} cards')
+        for identifier, card in rows.items():
+            if identifier in cards and cards[identifier] != card:
+                raise InventoryError('Conflicting featured requisition')
+            cards[identifier] = card
+        url = urljoin(url, following) if following else None
+        if url and urlsplit(url).path != urlsplit(FEATURED_URL).path:
+            raise InventoryError('Unexpected featured pagination target')
+    return cards
+
+
+def get_data(client):
+    cards = inventory(client)
+    details = {}
+    errors = []
+    for identifier, card in cards.items():
+        try:
+            body, _ = client.get(card['url'])
+            details[identifier] = detail_identity(
+                body, card['url'], identifier)
+        except Blocked:
+            raise
+        except (ValueError, RuntimeError, OSError, HTTPException) as error:
+            if isinstance(error, RequestError):
+                reason = str(error)
+            else:
+                path = urlsplit(card['url']).path
+                cause = str(error) if isinstance(error, DetailError) else (
+                    type(error).__name__)
+                reason = f'{path}: {cause}'
+            print(f'{identifier}: {reason}')
+            errors.append(reason)
+    try:
+        if inventory(client) != cards:
+            errors.append('Featured inventory changed during collection')
+    except (RequestError, InventoryError) as error:
+        errors.append(str(error))
+    if errors:
+        raise InventoryError('Incomplete scan: ' + '; '.join(errors))
+    return cards, details
