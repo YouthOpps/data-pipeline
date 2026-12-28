@@ -40,22 +40,27 @@ When no usable public posts collection is advertised, the collector can
 follow sitemap links published in robots.txt or in the HTML head. It follows
 listed WordPress post maps, or a single sitemap containing dated article URLs.
 It never generates numbered sitemap filenames. Each article would require
-one public page read, so this fallback stops before fetching details if even
-the minimum time for the known URLs exceeds the remaining budget. HTTP access
-refusals, throttling and failures midway through an API scan stop collection.
+one public page read. The collector stops if the minimum request intervals
+alone exceed the Actions job limit.
 
-[Rate limits](../../common/rate_limit.py) honor active server quotas, robots
-delays and Retry-After. Defaults allow five starts per minute with 12.2
-seconds after completion and 30 seconds between inventory requests. A 429
-stops the run and retains the cooldown. Without a usable Retry-After the
-fallback starts at 30 minutes and doubles on repeated throttling.
+[Publisher access](access.py) uses the shared limiter and honors current
+quotas, robots delays and Retry-After. Defaults allow five starts per minute
+with 12.2 seconds after completion and 30 seconds between inventory requests.
+A transient server error or 429 permits one paced retry after checking the
+response for an access challenge. Without a usable Retry-After the fallback
+starts at 30 minutes and doubles on repeated throttling. The workflow saves
+timing before token creation and restores the strongest applicable waits from
+the source metadata and trusted main workflow timing. Missing timing history
+permits a fresh robots check after any known cooldown.
 
-The 350-minute job reserves 20 minutes beyond the collection budget for
-publishing and reporting. At default pacing, every 10,000 posts need at
-least 100 requests and roughly 50 minutes before response time. The scan
-fails early if even the remaining default intervals cannot fit. A missing
-archive, incomplete page or exhausted budget cannot replace the catalog
-with a feed window or a partial archive.
+The workflow measures elapsed time from its first step. The shared limiter
+defers requests that cannot fit within the six-hour runner limit, reserving
+20 minutes for timing upload and publication. A deferred wait keeps the
+publisher's retry time and the last successful catalog.
+
+At default pacing, every 10,000 posts need at least 100 requests and roughly
+50 minutes before response time. A missing archive or incomplete page cannot
+replace the catalog with a feed window or a partial archive.
 
 ## Records
 
@@ -67,10 +72,19 @@ the end of its day in UTC−12 when no publisher zone is known. Recognized
 UTC, GMT and US Eastern closing times produce UTC timestamps. An explicit
 extension supersedes an earlier date. If several deadlines apply, keep the
 call until all have elapsed, without assigning one date to all applicants.
+Dates covered by the website's existing Opportunity Desk review rule retain
+the reported value and receive unknown status until verified. The website
+keeps these references out of active applications. No year is inferred.
 An editorial tag alone does not exclude a genuine announcement. A missing
 date stays unknown for current feed calls and explicitly rolling or ongoing
-applications. Archive entries with no such availability evidence are counted
-separately. No publication date or title year determines expiry.
+applications. Previously published calls still present in the archive retain
+unknown availability when they leave RSS and lack a closing date. The current
+article must still qualify as an individual call. New archive entries without
+availability evidence are counted separately. A dated schedule for the
+advertised event can establish that an undated call has concluded.
+The collector requires consistent dates and retains incomplete schedules.
+No publication date or title year determines expiry. A list of independently
+dated conferences is a roundup even without numbered headings.
 
 IDs remain the first 24 hexadecimal characters of SHA-256 over
 `opportunitydesk|<original article URL>`. Matching first-seen timestamps

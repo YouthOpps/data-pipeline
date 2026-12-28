@@ -6,19 +6,18 @@ from pathlib import Path
 import sys
 import time
 
-from common import data_source
-from common.http_access import Blocked, Client
+from common import data_source, timing
+from common.http_access import Blocked
+from access import DeskClient
 from get_data import ENTRY, SOURCE, WEBSITE, get_data
 from publish import publish, utc_now
 
 
-def collect():
-    baseline = data_source.snapshot(SOURCE)
-    previous = data_source.read(SOURCE, baseline, "metadata.json", {})
-    client = Client(WEBSITE, retry_at=previous.get("retry_at"),
-                    strikes=previous.get("rate_limit_strikes", 0))
-    client.limiter.collect_until = time.monotonic() + 330 * 60
-    result = {"baseline": baseline, "previous": previous, "attempt": utc_now()}
+def collect(previous, backup, records, collect_until=float("inf")):
+    client = DeskClient(WEBSITE, strikes=previous.get("rate_limit_strikes", 0))
+    client.limiter.collect_until = collect_until
+    timing.apply(client.limiter, previous, backup)
+    result = {"previous": previous, "attempt": utc_now()}
     stage = "http"
     try:
         response = client.check_access()
@@ -27,14 +26,13 @@ def collect():
         client.rules.check(ENTRY)
         print("robots.txt permits the Opportunity Desk feed", flush=True)
         stage = "get_data"
-        result.update(rows=get_data(client, response[0]), state="success")
+        rows = get_data(client, response[0], records)
+        result.update(rows=rows, state="success")
     except Exception as error:
-        result.update(state="blocked" if isinstance(error, Blocked) else "failed",
+        state = "blocked" if isinstance(error, Blocked) else "failed"
+        result.update(state=state,
                       stage=stage, error=" ".join(str(error).split())[:250])
-    timer = client.limiter
-    gap = timer.quota_interval or (0 if timer.explicit_delay else 30)
-    result["retry_at"] = max(timer.retry_at, time.time() + max(timer.robots_delay, gap))
-    result["rate_limit_strikes"] = client.limiter.strikes
+    result["timing"] = timing.snapshot(client.limiter)
     return result
 
 
@@ -44,14 +42,26 @@ def report(result):
         line += f" during {result['stage']}: {result['error']}"
     print(line)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+        path = os.environ["GITHUB_STEP_SUMMARY"]
+        with open(path, "a", encoding="utf-8") as summary:
             print("    " + line, file=summary)
 
 
 def main():
     handoff = Path(os.environ["RUNNER_TEMP"]) / "opportunitydesk.json"
     if sys.argv[1:] == ["collect"]:
-        outcome = collect()
+        # Reserve time for timing upload, token creation and publication.
+        elapsed = time.time() - float(os.environ["JOB_STARTED"])
+        collect_until = time.monotonic() + 6 * 3600 - elapsed - 20 * 60
+        baseline = data_source.snapshot(SOURCE)
+        previous = data_source.read(SOURCE, baseline, "metadata.json", {})
+        backup = timing.restore(378391285, "opportunitydesk-publisher-timing")
+        records = data_source.read(SOURCE, baseline, "data.json", [])
+        outcome = collect(previous, backup, records, collect_until)
+        outcome["baseline"] = baseline
+        handoff.with_name("timing.json").write_text(
+            json.dumps(outcome["timing"]), encoding="utf-8"
+        )
         handoff.write_text(json.dumps(outcome), encoding="utf-8")
     elif sys.argv[1:] == ["publish"]:
         try:
