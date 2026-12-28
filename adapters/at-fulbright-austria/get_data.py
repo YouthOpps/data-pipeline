@@ -1,0 +1,577 @@
+"""Collect Fulbright Austria programmes and teaching positions."""
+
+from datetime import datetime, timedelta, timezone
+import hashlib
+from html.parser import HTMLParser
+import re
+import urllib.parse
+
+SOURCE_ID = "at-fulbright-austria"
+SOURCE_URL = (
+    "https://www.fulbright.at/programs/in-austria/students/"
+    "full-time-study-research-grants"
+)
+WEBSITE_URL = "https://www.fulbright.at/"
+LANGUAGE = "en"
+PUBLISHER_COUNTRY = "AT"
+PUBLISHER_TYPE = "non-profit"
+ATTRIBUTION = "Fulbright Austria — Austrian-American Educational Commission"
+
+
+class Node:
+    """Minimal HTML tree retaining official links and structural boundaries."""
+
+    def __init__(self, tag="", attrs=()):
+        self.tag = tag
+        self.attrs = dict(attrs)
+        self.children = []
+
+    def text(self):
+        if self.tag in ("script", "style", "noscript"):
+            return ""
+        parts = []
+        for child in self.children:
+            parts.append(child.text() if isinstance(child, Node) else child)
+        return " ".join(" ".join(parts).split())
+
+    def walk(self):
+        yield self
+        for child in self.children:
+            if isinstance(child, Node):
+                yield from child.walk()
+
+
+class PublisherHTML(HTMLParser):
+    """Small structural parser retaining the publisher's content boundaries."""
+
+    def __init__(self, document):
+        super().__init__(convert_charrefs=True)
+        self.root = Node()
+        self.stack = [self.root]
+        self.feed(document)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        node = Node(tag, attrs)
+        self.stack[-1].children.append(node)
+        if tag not in (
+            "area",
+            "base",
+            "br",
+            "col",
+            "embed",
+            "hr",
+            "img",
+            "input",
+            "link",
+            "meta",
+            "param",
+            "source",
+            "track",
+            "wbr",
+        ):
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self.handle_starttag(tag, attrs)
+        self.handle_endtag(tag)
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, 0, -1):
+            if self.stack[index].tag == tag:
+                del self.stack[index:]
+                break
+
+    def handle_data(self, data):
+        self.stack[-1].children.append(data)
+
+
+def nodes(node, tag=None, class_name=None):
+    return [
+        n
+        for n in node.walk()
+        if (tag is None or n.tag == tag)
+        and (
+            class_name is None or class_name in n.attrs.get("class", "").split()
+        )
+    ]
+
+
+def one(values, description):
+    if len(values) != 1:
+        raise AdapterError("Expected one " + description, "parse")
+    return values[0]
+
+
+def page(client, url, *, inventory=False):
+    document, _ = client.get(url, inventory)
+    if not re.search(
+        r"</body\s*>\s*</html\s*>\s*(?:<!--[\s\S]*?-->\s*)*$", document, re.I
+    ):
+        raise AdapterError("Incomplete publisher document", "parse")
+    root = PublisherHTML(document).root
+    title = " ".join(n.text() for n in nodes(root, "title")).lower()
+    if re.match(
+        r"just a moment|access denied|attention required|checking your browser",
+        title,
+    ):
+        raise AdapterError("Publisher access challenge", "access")
+    return root
+
+
+def main_content(root):
+    return one(nodes(root, "main"), "complete public programme content")
+
+
+_MONTHS = {
+    name.lower(): index
+    for index, name in enumerate(
+        (
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ),
+        1,
+    )
+}
+_MONTH_PATTERN = "(?:" + "|".join(_MONTHS) + ")"
+
+
+def own_url(value, base=WEBSITE_URL):
+    """Normalize public publisher links without admitting external portals."""
+    url = urllib.parse.urljoin(base, value)
+    parsed = urllib.parse.urlsplit(url)
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname != "www.fulbright.at"
+        or parsed.username
+        or parsed.password
+        or parsed.query
+    ):
+        return None
+    return urllib.parse.urlunsplit(
+        ("https", parsed.netloc, parsed.path.rstrip("/"), "", "")
+    )
+
+
+def sections(content):
+    """Keep programme paragraphs under their live headings, excluding people."""
+    result = {}
+    heading = "Introduction"
+    for node in content.walk():
+        if node.tag in ("h1", "h2", "h3", "h4"):
+            heading = node.text()
+            if re.search(
+                r"recipients|contact person|related content", heading, re.I
+            ):
+                break
+        elif node.tag in ("p", "li") and node.text():
+            text = node.text()
+            if "@" not in text and "Contact now" not in text:
+                result.setdefault(heading, []).append(text)
+    return {
+        key: " ".join(dict.fromkeys(values)) for key, values in result.items()
+    }
+
+
+def calendar_dates(text):
+    """Read explicit English dates; do not invent a year or a closing hour."""
+    expression = (
+        rf"\b(\d{{1,2}})\s+({_MONTH_PATTERN})\s+(20\d{{2}})\b"
+        rf"|\b({_MONTH_PATTERN})\s+(\d{{1,2}}),?\s+(20\d{{2}})\b"
+    )
+    dates = []
+    for match in re.finditer(expression, text, re.I):
+        day, month, year = match.group(1, 2, 3)
+        if day is None:
+            month, day, year = match.group(4, 5, 6)
+        try:
+            dates.append(
+                datetime(int(year), _MONTHS[month.lower()], int(day))
+                .date()
+                .isoformat()
+            )
+        except ValueError as error:
+            raise AdapterError(
+                "Invalid published application date", "parse"
+            ) from error
+    return dates
+
+
+def application_window(text):
+    match = re.search(r"Application Period\s*:?(.*?)Grant Length", text, re.I)
+    if not match:
+        return None, None, "unknown"
+    period = match[1].strip()
+    now = utc_now()
+    today = (datetime.now(timezone.utc) - timedelta(hours=12)).date()
+    today = today.isoformat()
+    closed = re.compile(
+        r"no applications (?:are |will be )?accepted|"
+        r"applications (?:are )?(?:closed|not accepted)|"
+        r"not (?:offered|available)|currently inactive", re.I
+    )
+    windows = []
+    # A sentence break alone does not establish a separate application round.
+    for part in re.split(r";|(?=\bPeriod \d+:)", period, flags=re.I):
+        if closed.search(part):
+            continue
+        dates = calendar_dates(part)
+        if not dates:
+            continue
+        end = dates[-1]
+        start = dates[0] if len(dates) > 1 else None
+        if start is None:
+            opening = re.search(
+                rf"\b(\d{{1,2}})\s+({_MONTH_PATTERN})\s*[–—-]", part, re.I
+            )
+            if opening:
+                start = (
+                    datetime(
+                        int(end[:4]),
+                        _MONTHS[opening[2].lower()],
+                        int(opening[1]),
+                    )
+                    .date()
+                    .isoformat()
+                )
+                if start > end:
+                    start = (
+                        datetime(
+                            int(end[:4]) - 1,
+                            _MONTHS[opening[2].lower()],
+                            int(opening[1]),
+                        )
+                        .date()
+                        .isoformat()
+                    )
+        clock = re.search(
+            r"(?:(\d{1,2}):(\d{2})\s*(?:\(noon\))?|\b(noon))"
+            r"\s*(CET|CEST|UTC|GMT)\b",
+            re.split(r"20\d{2}", part)[-1],
+            re.I,
+        )
+        if clock:
+            offset = {"CET": 1, "CEST": 2, "UTC": 0, "GMT": 0}[clock[4].upper()]
+            end = (
+                datetime.fromisoformat(end)
+                .replace(
+                    hour=12 if clock[3] else int(clock[1]),
+                    minute=0 if clock[3] else int(clock[2]),
+                    tzinfo=timezone(timedelta(hours=offset)),
+                )
+                .astimezone(timezone.utc)
+                .isoformat(timespec="seconds")
+                .replace("+00:00", "Z")
+            )
+        windows.append((start, end))
+    if not windows:
+        return period, None, "closed" if closed.search(period) else "unknown"
+
+    def remains_open(end):
+        if len(end) == 10:
+            return end >= today
+        return datetime.fromisoformat(
+            end.replace("Z", "+00:00")
+        ) > datetime.fromisoformat(now.replace("Z", "+00:00"))
+
+    start, end = next(
+        (window for window in windows if remains_open(window[1])), windows[-1]
+    )
+    status = "unknown" if remains_open(end) else "expired"
+    if (
+        start
+        and start <= now[:10]
+        and remains_open(end)
+        and (len(end) > 10 or today < end)
+    ):
+        status = "open"
+    return period, end, status
+
+
+def programme_record(url, root):
+    content = main_content(root)
+    title = one(nodes(content, "h1"), "award title").text()
+    blocks = sections(content)
+    text = content.text().split("Recipients of", 1)[0]
+    slug = url.rsplit("/", 1)[-1]
+    track = {
+        "fulbright-austria-expert-award": "expert",
+        "fulbright-prize-in-american-studies": "american-studies-prize",
+    }.get(slug, slug)
+    institutional = bool(
+        re.search(r"Austrian institutions(?: of [\w ,]+)? apply", text, re.I)
+    )
+    category = "grants" if institutional else "scholarships"
+    if "us-teaching-assistant-program" == slug:
+        category = "jobs"
+    elif "/awards/" in url or re.fullmatch(
+        r"/programs/[^/]+-award", urllib.parse.urlsplit(url).path
+    ):
+        category = "competitions"
+    hosts = []
+    if "schuman" not in slug and "/grant-details/" in url:
+        hosts = [
+            (
+                "US"
+                if "/in-the-usa/" in url or "foreign-langauge" in slug
+                else "AT"
+            )
+        ]
+    record = make_record(
+        title,
+        url,
+        [category],
+        kind="institutional-grant" if institutional else "opportunity",
+        host_countries=hosts,
+        method="publisher-html",
+        evidence=[ATTRIBUTION, url],
+    )
+    record["id"] = hashlib.sha256(f"{SOURCE_ID}|{track}".encode()).hexdigest()[
+        :24
+    ]
+    period, record["deadline"], record["status"] = application_window(text)
+    eligibility = " ".join(
+        value
+        for key, value in blocks.items()
+        if re.search(r"eligib|qualification|requirements to apply", key, re.I)
+    )
+    if not institutional:
+        answers = re.sub(r"[^.!?]*\?", "", eligibility)
+        for country, name in (("US", r"U\.?S\.?"), ("AT", "Austrian")):
+            pattern = (
+                rf"(?:must have|requires?) {name} citizenship|"
+                rf"(?<!non-){name} citizenship (?:is )?"
+                rf"(?:required|mandatory|one of the requirements)"
+            )
+            if re.search(pattern, answers, re.I):
+                record["eligible_countries"].append(country)
+    if record["status"] == "unknown" and record["deadline"] is None:
+        deadlines = []
+        timeline = re.search(
+            rf"(\d{{1,2}} (?:{_MONTH_PATTERN}) 20\d{{2}})\s*:"
+            r"\s*(?:submission|nomination|application) deadline", text, re.I
+        )
+        if timeline:
+            deadlines = calendar_dates(timeline[1])
+        for value in (() if timeline else blocks.values()):
+            for sentence in re.split(r"(?<=[.!?])\s+", value):
+                if re.search(r"deadline|apply by|submit.*by", sentence, re.I):
+                    deadlines.extend(calendar_dates(sentence))
+        if len(set(deadlines)) == 1:
+            record["deadline"] = deadlines[0]
+            today = datetime.now(timezone.utc) - timedelta(hours=12)
+            if deadlines[0] < today.date().isoformat():
+                record["status"] = "expired"
+    pieces = []
+    if period:
+        pieces.append("Application period: " + period + ".")
+    for label, pattern in (
+        ("Funding", r"amount.*benefits|^benefits$"),
+        ("Eligibility", r"qualification|eligib"),
+        (
+            "Programme",
+            r"grant summary|quick facts|candidate profile|award details",
+        ),
+    ):
+        values = [
+            value
+            for key, value in blocks.items()
+            if re.search(pattern, key, re.I)
+        ]
+        if values:
+            value = values[0]
+            if len(value) > 160:
+                value = value[:157].rsplit(" ", 1)[0] + "..."
+            pieces.append(label + ": " + value)
+    if not pieces:
+        values = [value for value in blocks.values() if len(value) > 40]
+        if not values:
+            raise AdapterError(
+                "Award has no substantive public description: " + url, "parse"
+            )
+        pieces.append(values[0][:500])
+    summary = " ".join(pieces)
+    if len(summary.encode("utf-16-le")) > 1200:
+        summary = (
+            summary.encode("utf-16-le")[:1188]
+            .decode("utf-16-le", errors="ignore")
+            .rsplit(" ", 1)[0]
+            + "..."
+        )
+    record["summary"] = summary
+    records = [record]
+    for heading in blocks:
+        if (
+            heading
+            == "Fulbright Specialist in Music, Performing Arts and Visual Arts"
+        ):
+            arts = make_record(
+                heading,
+                url,
+                ["grants"],
+                kind="institutional-grant",
+                host_countries=["AT"],
+                method="publisher-html",
+                evidence=[ATTRIBUTION, url],
+            )
+            arts["id"] = hashlib.sha256(
+                f"{SOURCE_ID}|specialist-arts".encode()
+            ).hexdigest()[:24]
+            arts["summary"] = " ".join(
+                label + ": " + blocks[label]
+                for label in (
+                    "Length of grant",
+                    "Benefits",
+                    "Specialization(s)",
+                )
+                if label in blocks
+            )[:600]
+            if not arts["summary"]:
+                arts["summary"] = blocks[heading][:600]
+            records.append(arts)
+    return records
+
+
+DIRECTORY = re.compile(
+    r"/programs/in-(?:austria|the-usa)/"
+    r"(?:students|scholars|teaching-assistants)|/programs/us-eu-[^/]+"
+)
+
+
+def get_data(client):
+    sitemap_url = WEBSITE_URL + "sitemap"
+    sitemap = page(client, sitemap_url, inventory=True)
+    hubs, awards = set(), set()
+    for link in nodes(main_content(sitemap), "a"):
+        url = own_url(link.attrs.get("href", ""))
+        if not url:
+            continue
+        path = urllib.parse.urlsplit(url).path
+        if DIRECTORY.fullmatch(path):
+            hubs.add(url)
+        elif path.startswith("/awards/") or re.fullmatch(
+            r"/programs/[^/]+-award", path
+        ):
+            awards.add(url)
+    if not hubs:
+        raise AdapterError(
+            "No programme directories in publisher sitemap", "parse"
+        )
+    pending = sorted(hubs)
+    visited = set()
+    while pending:
+        url = pending.pop(0)
+        visited.add(url)
+        root = page(client, url, inventory=True)
+        content = main_content(root)
+        for link in nodes(root, "a"):
+            target = own_url(link.attrs.get("href", ""), url)
+            if not target:
+                continue
+            path = urllib.parse.urlsplit(target).path
+            if DIRECTORY.fullmatch(path) and target not in hubs:
+                raise AdapterError("Directory missing from sitemap: " + target)
+            if re.fullmatch(r"/programs/[^/]+-award", path):
+                awards.add(target)
+        found = set()
+        for link in nodes(content, "a"):
+            href = link.attrs.get("href", "")
+            if "next" in link.attrs.get("rel", "").split():
+                following = urllib.parse.urljoin(url, href)
+                if following in visited or following in pending:
+                    raise AdapterError("Repeated inventory page: " + url)
+                pending.append(following)
+            target = own_url(href, url)
+            if target and "/grant-details/" in target:
+                found.add(target)
+        if not found:
+            raise AdapterError("No programme links in " + url)
+        print("Directory", url, len(found))
+        awards.update(found)
+    print("Inventory", len(hubs), len(awards))
+    if not awards:
+        raise AdapterError(
+            "No awards discovered in programme directories", "parse"
+        )
+    records = {}
+    for url in sorted(awards):
+        for record in programme_record(url, page(client, url)):
+            # Both directions link to the same EU Schuman programme.
+            if record["id"] in records and not url.endswith(
+                "/fulbright-schuman-program"
+            ):
+                raise AdapterError(
+                    "Duplicate discovered award identity: " + url, "validate"
+                )
+            records[record["id"]] = record
+    result = sorted(records.values(), key=lambda record: record["id"])
+
+    return result
+
+
+class AdapterError(Exception):
+    def __init__(self, message, stage="parse", status=None):
+        super().__init__(message)
+        self.stage, self.status = stage, status
+
+
+def utc_now():
+    return (
+        datetime.now(timezone.utc)
+        .isoformat(timespec="milliseconds")
+        .replace("+00:00", "Z")
+    )
+
+
+def make_record(
+    title,
+    url,
+    categories,
+    kind="opportunity",
+    published_at=None,
+    tags=None,
+    host_countries=None,
+    method="editorial-review",
+    evidence=None,
+):
+    now = utc_now()
+    return {
+        "id": hashlib.sha256(f"{SOURCE_ID}|{url}".encode()).hexdigest()[:24],
+        "title": title,
+        "url": url,
+        "source": SOURCE_ID,
+        "source_url": SOURCE_URL,
+        "published_at": published_at,
+        "summary": "",
+        "tags": tags or [],
+        "location": None,
+        "deadline": None,
+        "language": LANGUAGE,
+        "category": categories[0],
+        "categories": categories,
+        "kind": kind,
+        "host_countries": host_countries or [],
+        "eligible_countries": [],
+        "publisher_country": PUBLISHER_COUNTRY,
+        "created_at": now,
+        "updated_at": now,
+        "first_seen_at": now,
+        "last_seen_at": now,
+        "last_checked_at": now,
+        "status": "unknown",
+        "classification": {
+            "method": method,
+            "status": "unknown" if categories == ["other"] else "classified",
+            "evidence": evidence or [],
+        },
+    }
