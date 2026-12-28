@@ -1,0 +1,333 @@
+"""Collect the global BMW Jobfinder inventory."""
+
+from datetime import datetime
+import gzip
+from html import unescape
+from html.parser import HTMLParser
+from http.client import HTTPException
+import re
+import ssl
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request
+
+from common import http_access, rate_limit, timing
+from common.robots import Blocked
+
+WEBSITE = "https://www.bmwgroup.jobs/"
+SOURCE_URL = WEBSITE + "en.html"
+
+
+class Client(http_access.Client):
+    """Keep BMW's minimum gaps even with explicit publisher rate headers."""
+
+    def __init__(self, *sources):
+        super().__init__(WEBSITE)
+        limit = self.limiter
+        limit.physical_gap = 12.2
+        limit.inventory_gap = 30
+        limit.inventory_at = 0
+        limit.collect_until = time.monotonic() + 5.5 * 3600
+        timing.apply(limit, *sources)
+
+    def _slow_down(self):
+        limit = self.limiter
+        limit.physical_gap = max(
+            limit.physical_gap, min(60, limit.physical_gap * 2)
+        )
+        limit.inventory_gap = max(
+            limit.inventory_gap, min(120, limit.inventory_gap * 2)
+        )
+
+    def _request(self, url, inventory):
+        limit = self.limiter
+        path = urlsplit(url).path
+        request = Request(url, headers={"User-Agent": http_access.USER_AGENT})
+        for attempt in range(2):
+            if inventory:
+                limit.retry_at = max(limit.retry_at, limit.inventory_at)
+            limit.wait(inventory)
+            print(f"GET {path} (attempt {attempt + 1})", flush=True)
+            try:
+                try:
+                    response = self.opener.open(request, timeout=90)
+                except HTTPError as error:
+                    response = error
+                except (OSError, HTTPException) as error:
+                    reason = getattr(error, "reason", error)
+                    self._slow_down()
+                    if attempt or isinstance(reason, ssl.SSLError):
+                        raise RuntimeError(
+                            f"{path}: {type(reason).__name__}"
+                        ) from error
+                    continue
+                with response:
+                    status, headers = response.status, response.headers
+                    limit.observe(status, headers)
+                    delays = [rate_limit._retry_delay(value) for value in
+                              headers.get_all("Retry-After", [])]
+                    for delay in delays:
+                        if delay is not None:
+                            limit.retry_at = max(limit.retry_at,
+                                                 time.time() + delay)
+                    if status == 429 or 500 <= status < 600:
+                        self._slow_down()
+                    if status == 429 and all(d is None for d in delays):
+                        delay = 1800 * 2 ** (limit.strikes - 1)
+                        limit.retry_at = max(
+                            limit.retry_at, time.time() + delay
+                        )
+                    if status in (401, 403, 451):
+                        raise Blocked(f"HTTP {status} at {path}")
+                    if headers.get("cf-mitigated", "").lower() == "challenge":
+                        raise Blocked(f"Publisher challenge at {path}")
+                    try:
+                        body = response.read()
+                    except (OSError, HTTPException):
+                        self._slow_down()
+                        raise
+                    if body.startswith(b"\x1f\x8b"):
+                        body = gzip.decompress(body)
+                    if re.search(
+                        rb"verify (?:that )?you are human|"
+                        rb"checking your browser|"
+                        rb"just a moment\.\.\.|<title>\s*access denied|"
+                        rb"\b(?:request blocked|access denied)\b"
+                        rb"(?=\s*(?:<|$))",
+                        body, re.I,
+                    ):
+                        raise Blocked(f"Publisher challenge at {path}")
+                if attempt or not (status == 429 or 500 <= status < 600):
+                    return status, headers, body
+                print(f"HTTP {status} at {path}, paced retry", flush=True)
+            finally:
+                limit.complete(inventory)
+                now = time.time()
+                limit.retry_at = max(limit.retry_at, now + limit.physical_gap)
+                if inventory:
+                    limit.inventory_at = now + limit.inventory_gap
+
+
+PAGE_SIZE = 50
+YOUTH_TYPES = {
+    "APPRENTICESHIP": ("Apprenticeship", "training"),
+    "INTERNSHIP": ("Internship", "internships"),
+    "GRADUATE_JOB": ("Recent Graduate", "jobs"),
+    "SUMMER_JOB": ("Talent Programs", "training"),
+}
+
+
+def clean(value):
+    if not isinstance(value, str):
+        raise ValueError("Invalid publisher text")
+    text = " ".join(unescape(value).split())
+    if not text or re.search(r"<[^>]+>", text):
+        raise ValueError("Empty or nonliteral publisher text")
+    return text
+
+
+class Element:
+    def __init__(self, tag, attrs=None):
+        self.tag, self.attrs, self.children = tag, dict(attrs or []), []
+
+    def text(self):
+        return " ".join(
+            child if isinstance(child, str) else child.text()
+            for child in self.children
+        )
+
+    def find(self, tag=None, css=None):
+        result = []
+        for child in self.children:
+            if isinstance(child, Element):
+                if (tag is None or child.tag == tag) and (
+                    css is None or css in child.attrs.get("class", "").split()
+                ):
+                    result.append(child)
+                result.extend(child.find(tag, css))
+        return result
+
+
+class NativeHTML(HTMLParser):
+    def __init__(self, text):
+        super().__init__(convert_charrefs=True)
+        self.root = Element("document")
+        self.stack = [self.root]
+        self.feed(text)
+        self.close()
+
+    def handle_starttag(self, tag, attrs):
+        node = Element(tag, attrs)
+        self.stack[-1].children.append(node)
+        if tag not in {
+            "area",
+            "base",
+            "br",
+            "col",
+            "embed",
+            "hr",
+            "img",
+            "input",
+            "link",
+            "meta",
+            "param",
+            "source",
+            "track",
+            "wbr",
+        }:
+            self.stack.append(node)
+
+    def handle_startendtag(self, tag, attrs):
+        self.stack[-1].children.append(Element(tag, attrs))
+
+    def handle_endtag(self, tag):
+        for index in range(len(self.stack) - 1, 0, -1):
+            if self.stack[index].tag == tag:
+                del self.stack[index:]
+                break
+
+    def handle_data(self, data):
+        self.stack[-1].children.append(data)
+
+
+def single(values, label):
+    if len(values) != 1:
+        raise ValueError("Expected one native " + label)
+    return values[0]
+
+
+def home_configuration(text):
+    root = NativeHTML(text).root
+    path = single(root.find(css="grp-jobfinder"), "jobfinder").attrs.get(
+        "data-jobfinder-path", ""
+    )
+    if not re.fullmatch(
+        r"/_jcr_content/[A-Za-z0-9_/-]+\.jobfinder_table\.content\.html", path
+    ):
+        raise ValueError("Publisher jobfinder path changed")
+    types = {
+        n.attrs.get("value")
+        for n in root.find("input")
+        if n.attrs.get("name") == "jobtype"
+        and n.attrs.get("type") == "checkbox"
+    }
+    if not set(YOUTH_TYPES) <= types:
+        raise ValueError("Publisher career taxonomy changed")
+    locations = {}
+    for node in root.find("input"):
+        attrs = node.attrs
+        if attrs.get("name") != "location":
+            continue
+        match = re.fullmatch(r"([A-Z]{2})/(.+)", attrs.get("value", ""))
+        if match:
+            label = clean(attrs.get("aria-label")).casefold()
+            locations.setdefault(label, set()).add(match[1])
+    area = single(root.find(css="grp-jobfinder-filter-area"), "global filter")
+    if area.attrs.get("data-prefilter", ""):
+        raise ValueError("Global inventory acquired a regional prefilter")
+    return SOURCE_URL.removesuffix(".html") + path, locations
+
+
+def inventory_url(route, offset):
+    filters = ["jobType_" + value for value in YOUTH_TYPES]
+    return (
+        route
+        + "?"
+        + urlencode(
+            {
+                "filterSearch": ",".join(filters),
+                "rowIndex": offset,
+                "blockCount": PAGE_SIZE,
+            }
+        )
+    )
+
+
+def parse_inventory_page(text):
+    root = NativeHTML(text).root
+    table = single(root.find(css="grp-jobfinder__table"), "inventory table")
+    total_text = table.attrs.get("data-counter", "")
+    if not re.fullmatch(r"[0-9]+", total_text):
+        raise ValueError("Missing inventory total")
+    rows = []
+    for wrapper in table.find(css="grp-jobfinder__wrapper"):
+        identifier = wrapper.attrs.get("data-job-id", "")
+        if not re.fullmatch(r"[1-9][0-9]*", identifier):
+            raise ValueError("Invalid native job identity")
+        cell = single(
+            wrapper.find(css="grp-jobfinder-cell-refno"), "job facts"
+        )
+        link = single(
+            wrapper.find("a", "grp-jobfinder__link-jobdescription"),
+            "original link",
+        )
+        expected = "/en/jobfinder/job-description-copy." + identifier + ".html"
+        if (link.attrs.get("href") != expected
+                or clean(cell.text()) != identifier):
+            raise ValueError("Conflicting native job identity/link")
+        facts = tuple(
+            clean(cell.attrs.get(key))
+            for key in (
+                "data-job-title",
+                "data-job-location",
+                "data-job-legal-entity",
+                "data-job-field",
+                "data-posting-date",
+                "data-job-type",
+            )
+        )
+        if facts[-1] not in {value[0] for value in YOUTH_TYPES.values()}:
+            raise ValueError("Non-youth item in filtered inventory")
+        try:
+            datetime.strptime(facts[4], "%Y%m%d")
+        except ValueError:
+            raise ValueError(
+                "Invalid native publication date"
+            ) from None
+        rows.append((identifier, expected) + facts)
+    return int(total_text), rows
+
+
+def read_frontier(client, route):
+    records = {}
+    total = None
+    offset = 0
+    failures = []
+    while total is None or offset < total:
+        url = inventory_url(route, offset)
+        try:
+            text, _ = client.get(url, inventory=True)
+            count, rows = parse_inventory_page(text)
+            if total is None:
+                total = count
+            if count != total or len(rows) != min(PAGE_SIZE, total - offset):
+                raise ValueError("Inconsistent total or partial page")
+            for row in rows:
+                if row[0] in records:
+                    raise ValueError("Duplicate vacancy ID")
+                records[row[0]] = row
+            print(f"Offset {offset}: {len(rows)} of {total}", flush=True)
+        except Blocked:
+            raise
+        except (ValueError, RuntimeError, OSError, HTTPException) as error:
+            print(f"Offset {offset}: {type(error).__name__}", flush=True)
+            failures.append(offset)
+            if total is None or (
+                    client.limiter.retry_at - time.time() + 90
+                    > client.limiter.collect_until - time.monotonic()):
+                break
+        offset += PAGE_SIZE
+    if failures or len(records) != total:
+        raise ValueError(f"Incomplete inventory, failed offsets {failures}")
+    return records
+
+
+def get_data(client):
+    """Check all youth vacancies twice, including older postings."""
+    home, _ = client.get(SOURCE_URL, inventory=True)
+    route, locations = home_configuration(home)
+    first = read_frontier(client, route)
+    if first != read_frontier(client, route):
+        raise ValueError("BMW inventory changed during collection")
+    return first, locations
