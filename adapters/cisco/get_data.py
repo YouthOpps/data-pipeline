@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import Request
 from xml.etree import ElementTree
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.rate_limit import RateLimit
@@ -21,6 +22,10 @@ SOURCE_URL = "https://careers.cisco.com/global/en/sitemap_index.xml"
 WEBSITE_URL = "https://careers.cisco.com/global/en/entry-level-careers"
 ENTRY_URL = "https://careers.cisco.com/global/en/entry-level-jobs"
 HOST = "careers.cisco.com"
+
+
+class PublisherDeferred(RuntimeError):
+    """The shared publisher budget prevents further requests this run."""
 
 
 class Pacing(RateLimit):
@@ -41,8 +46,11 @@ class Pacing(RateLimit):
             self.retry_at = max(self.retry_at, self.inventory_at +
                                 self.inventory_gap)
         if self.retry_at - time.time() >= 6 * 3600:
-            raise RuntimeError(f"Publisher deferred until {self.retry_at}")
-        super().wait(inventory)
+            raise PublisherDeferred(f"Publisher deferred until {self.retry_at}")
+        try:
+            super().wait(inventory)
+        except RuntimeError as error:
+            raise PublisherDeferred(str(error)) from error
 
     def complete(self, inventory, transport_error=False):
         super().complete(inventory, transport_error)
@@ -75,6 +83,7 @@ class Cisco(Client):
         for attempt in range(2):
             self.limiter.wait(inventory)
             print("GET", path, "attempt", attempt + 1, flush=True)
+            status = None
             try:
                 try:
                     response = self.opener.open(request, timeout=90)
@@ -99,8 +108,11 @@ class Cisco(Client):
                             self.limiter.physical_gap, 30)
                     elif 500 <= status < 600:
                         self.limiter.backoff()
+                    if path == "/robots.txt" and status in (404, 410):
+                        return status, headers, b""
                     body = response.read()
-                    if body.startswith(b"\x1f\x8b"):
+                    if (body.startswith(b"\x1f\x8b") or
+                            headers.get("Content-Encoding") == "gzip"):
                         body = gzip.decompress(body)
                 if re.search(
                     rb"<(?:title|h1)\b[^>]*>\s*(?:just a moment|"
@@ -116,13 +128,19 @@ class Cisco(Client):
                         body, re.I):
                     raise Blocked(f"Publisher challenge at {path}")
                 missing = status == 404 and path != "/robots.txt"
+                if attempt and status == 429:
+                    raise PublisherDeferred(
+                        f"HTTP 429 at {path} — publisher cooldown")
                 if attempt or not (
                         missing or status == 429 or 500 <= status < 600):
                     return status, headers, body
                 print("HTTP", status, path, "retry after",
                       self.limiter.retry_at, flush=True)
-            except (OSError, HTTPException) as error:
+            except (OSError, HTTPException, EOFError, zlib.error) as error:
                 self.limiter.backoff()
+                if status == 429:
+                    raise PublisherDeferred(
+                        f"HTTP 429 at {path} — publisher cooldown") from error
                 raise RuntimeError(
                     f"{path} response: {type(error).__name__}"
                 ) from error
@@ -162,21 +180,28 @@ def locations(client, url, kind):
     namespace = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
     child = namespace + ("sitemap" if kind == "sitemapindex" else "url")
     entries = []
+    valid = root.tag == namespace + kind
     for item in root:
         nodes = item.findall(namespace + "loc")
-        if item.tag != child or len(nodes) != 1 or not nodes[0].text:
-            raise ValueError("Invalid Cisco sitemap entry")
+        if (item.tag != child or len(nodes) != 1 or
+                not (nodes[0].text or "").strip()):
+            valid = False
+            continue
         entries.append(nodes[0].text.strip())
-    if root.tag != namespace + kind or not entries:
-        raise ValueError("Invalid Cisco sitemap")
     print(url, len(entries), flush=True)
-    return list(dict.fromkeys(entries))
+    return list(dict.fromkeys(entries)), valid and bool(entries)
 
 
 def catalog(client):
-    partitions = locations(client, SOURCE_URL, "sitemapindex")
+    try:
+        partitions, valid = locations(client, SOURCE_URL, "sitemapindex")
+    except (Blocked, PublisherDeferred):
+        raise
+    except (RuntimeError, ValueError, ElementTree.ParseError) as error:
+        print("Cisco sitemap index", type(error).__name__)
+        return {}, False
     jobs = {}
-    errors = 0
+    errors = int(not valid)
     for partition in partitions:
         if not re.fullmatch(
                 r"https://careers\.cisco\.com/global/en/sitemap\d+\.xml",
@@ -185,8 +210,9 @@ def catalog(client):
             errors += 1
             continue
         try:
-            urls = locations(client, partition, "urlset")
-        except Blocked:
+            urls, valid = locations(client, partition, "urlset")
+            errors += int(not valid)
+        except (Blocked, PublisherDeferred):
             raise
         except (RuntimeError, ValueError, ElementTree.ParseError) as error:
             print("Partition", urlsplit(partition).path, type(error).__name__)
@@ -209,9 +235,11 @@ def catalog(client):
 class Pagination(HTMLParser):
     """Follow only the publisher's advertised next link."""
 
-    def __init__(self, text):
+    def __init__(self, text, url):
         super().__init__()
-        self.next = None
+        self.url = url
+        self.next = set()
+        self.invalid = False
         self.jobs = {}
         self.feed(text)
         self.close()
@@ -225,14 +253,42 @@ class Pagination(HTMLParser):
                 return
             self.jobs.setdefault(key, set()).add(url)
         if tag == "link" and attrs.get("rel") == "next":
-            if self.next or not attrs.get("href"):
-                raise ValueError("Ambiguous Cisco search pagination")
-            self.next = attrs["href"]
+            try:
+                target = urljoin(self.url, attrs.get("href") or "")
+                if not attrs.get("href") or target.split("?")[0] != ENTRY_URL:
+                    raise ValueError("Invalid Cisco next link")
+                self.next.add(target)
+            except ValueError:
+                self.invalid = True
+
+
+def search_page(text):
+    match = re.search(r"phApp\.ddo\s*=\s*", text)
+    if not match:
+        raise ValueError("Missing Cisco search data")
+    data = json.JSONDecoder().raw_decode(text[match.end():])[0]
+    result = data["eagerLoadRefineSearch"]
+    items = result["data"]["jobs"]
+    if not isinstance(items, list):
+        raise ValueError("Invalid Cisco search rows")
+    try:
+        countries = next(
+            facet["value"] for facet in result["data"]["aggregations"]
+            if facet["field"] == "country"
+        )
+        counts = (result["totalHits"],
+                  countries.get("United States of America", 0))
+    except (KeyError, TypeError, AttributeError, StopIteration):
+        return items, None, False
+    complete = (result.get("status") == 200 and
+                result.get("hits") == len(items) and
+                all(type(count) is int and count >= 0 for count in counts))
+    return items, counts, complete
 
 
 def entry_pass(client):
     """Follow advertised pages and measure coverage against current facets."""
-    url = ENTRY_URL
+    pending = {ENTRY_URL}
     visited = set()
     selected = set()
     seen = {}
@@ -240,38 +296,53 @@ def entry_pass(client):
     rows = 0
     counts = None
     changed = False
-    while url:
-        if url in visited or url.split("?")[0] != ENTRY_URL:
-            raise ValueError("Unexpected Cisco search pagination")
+    while pending:
+        url = pending.pop()
         visited.add(url)
         try:
             text, _ = client.get(url, inventory=True)
-        except Blocked:
+        except (Blocked, PublisherDeferred):
             raise
         except (RuntimeError, ValueError) as error:
             print("Cisco search page", len(visited), type(error).__name__)
-            return selected, seen, links, None
-        match = re.search(r"phApp\.ddo\s*=\s*", text)
-        if not match:
-            raise ValueError("Missing Cisco search data")
-        data = json.JSONDecoder().raw_decode(text[match.end():])[0]
-        result = data["eagerLoadRefineSearch"]
-        items = result["data"]["jobs"]
-        if result["status"] != 200 or result["hits"] != len(items):
-            raise ValueError("Incomplete Cisco search page")
-        countries = next(
-            facet["value"] for facet in result["data"]["aggregations"]
-            if facet["field"] == "country")
-        current = (result["totalHits"],
-                   countries.get("United States of America", 0))
+            changed = True
+            continue
+        page = Pagination(text, url)
+        for key, urls in page.jobs.items():
+            links.setdefault(key, set()).update(urls)
+        changed |= (page.invalid or len(page.next) > 1 or
+                    bool(page.next & visited))
+        pending.update(page.next - visited)
+        try:
+            items, current, complete = search_page(text)
+        except (ValueError, KeyError, TypeError) as error:
+            print("Cisco search data", len(visited), type(error).__name__)
+            changed = True
+            continue
+        changed |= not complete
         changed |= counts is not None and counts != current
         counts = current
         rows += len(items)
         for item in items:
-            key = str(item["reqId"])
-            if (not re.fullmatch(r"[1-9][0-9]*", key) or
-                    str(item["jobId"]) != key):
-                raise ValueError("Invalid Cisco search identity")
+            if not isinstance(item, dict):
+                changed = True
+                continue
+            key = str(item.get("reqId"))
+            valid_id = (re.fullmatch(r"[1-9][0-9]*", key) and
+                        str(item.get("jobId")) == key)
+            for value in item.values():
+                if not isinstance(value, str) or "/job/" not in value:
+                    continue
+                try:
+                    link_id, candidate = search_link(value)
+                except ValueError:
+                    continue
+                if not valid_id or link_id == key:
+                    links.setdefault(link_id, set()).add(candidate)
+            if not valid_id:
+                print("Invalid Cisco search identity", len(visited))
+                changed = True
+                continue
             country = item.get("country")
             places = item.get("multi_location")
             if not isinstance(country, str):
@@ -283,24 +354,15 @@ def entry_pass(client):
                 seen[key] = None
                 selected.discard(key)
             elif key not in seen or seen[key] is not None:
+                is_us = any(re.search(r"United States|\bUS(?:A)?\b|U\.S\.",
+                                      place, re.I) for place in [country, *places])
+                if key in seen and is_us != (key in selected):
+                    seen[key] = None
+                    selected.discard(key)
+                    continue
                 seen[key] = country
-                if any(re.search(r"United States|\bUS(?:A)?\b|U\.S\.",
-                                 place, re.I) for place in [country, *places]):
+                if is_us:
                     selected.add(key)
-            for value in item.values():
-                if not isinstance(value, str) or "/job/" not in value:
-                    continue
-                try:
-                    link_id, candidate = search_link(value)
-                    if link_id == key:
-                        links.setdefault(key, set()).add(candidate)
-                except ValueError:
-                    continue
-        page = Pagination(text)
-        for key, urls in page.jobs.items():
-            links.setdefault(key, set()).update(urls)
-        next_page = page.next
-        url = urljoin(url, next_page) if next_page else None
     print("Entry-level pages", len(visited), "rows", rows, "distinct", len(seen),
           "US IDs", len(selected), "expected", counts, "changed", changed)
     expected = counts[1] if not changed and rows == counts[0] else None
@@ -343,7 +405,7 @@ def fetch_candidates(client, jobs, links, known, required, details, attempted):
             try:
                 details[key] = (url, client.get(url)[0])
                 break
-            except Blocked:
+            except (Blocked, PublisherDeferred):
                 raise
             except (RuntimeError, ValueError, OSError, HTTPException) as error:
                 print("Cisco detail", key, type(error).__name__, flush=True)
@@ -366,6 +428,8 @@ def get_data(client, previous=()):
         for key in entry | (extra - foreign):
             links.setdefault(key, set())
         required = candidates(jobs, entry, known) | (extra - foreign)
+        if expected is None:
+            required.update(links.keys() - seen.keys())
         fetch_candidates(client, jobs, links, known, required, details,
                          attempted)
         missing = required - details.keys()
@@ -377,6 +441,10 @@ def get_data(client, previous=()):
             continue
         closing, valid = catalog(client)
         if not valid:
+            # Only a complete inventory can supersede a cached URL.
+            partial = candidates(closing, entry, known) - details.keys()
+            fetch_candidates(client, closing, links, known, partial, details,
+                             attempted)
             catalog_complete = False
             continue
         if catalog_complete and closing == jobs and covered and not missing:

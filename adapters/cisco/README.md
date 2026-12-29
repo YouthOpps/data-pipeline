@@ -28,6 +28,11 @@ locations. [Run 52412832344](https://github.com/YouthOpps/data-pipeline/actions/
 fell short twice. Up to four traversals independently check the row and
 US counts. One complete traversal must account for every advertised US ID
 because membership can change between passes even with identical totals.
+The collector reads next links independently of search rows. Identical
+links count once. Conflicting links, repeated cursors and invalid rows
+leave the traversal incomplete. It checks other advertised pages and
+available details even when a row, sitemap entry or compressed response
+is unreadable. Conflicting US location evidence requires a detail check.
 The collector checks available details between passes and retries a missing
 content URL once. Persistent gaps in pages, search coverage
 or required details fail the refresh. Logs report counts and requisition IDs
