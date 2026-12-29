@@ -33,7 +33,7 @@ def collect():
     try:
         pages = get_data(client)
         records = format_records(pages, previous, attempt, now())
-        message = f"Collected {len(records)} IBM programmes"
+        message = "Completed IBM programme collection"
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
         message = str(error) if isinstance(error, RuntimeError) else (

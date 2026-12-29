@@ -36,7 +36,10 @@ class IBMClient(Client):
                     limiter.retry_at,
                     limiter.inventory_at + limiter.inventory_gap,
                 )
-            limiter.wait(inventory)
+            try:
+                limiter.wait(inventory)
+            except RuntimeError as error:
+                raise Throttled(str(error)) from error
             print(f"GET {path} (attempt {attempt + 1})")
             status = None
             try:
@@ -69,14 +72,19 @@ class IBMClient(Client):
                     data = response.read()
                     if data.startswith(b"\x1f\x8b"):
                         data = gzip.decompress(data)
-                    if status == 200 and not data and path != "/robots.txt":
-                        raise AdapterError(f"Empty response at {path}")
                 if re.search(
                     rb"verify (?:that )?you are human|checking your browser|"
-                    rb"captcha challenge|please complete the captcha",
+                    rb"captcha challenge|please complete the captcha|"
+                    rb"<(?:title|h1)\b[^>]*>\s*(?:access denied|request blocked|"
+                    rb"just a moment\.\.\.)",
                     data, re.I,
                 ):
                     raise Blocked(f"Publisher challenge at {path}")
+                if status == 200 and not data and path != "/robots.txt":
+                    if not attempt:
+                        self._backoff()
+                        continue
+                    raise AdapterError(f"Empty response at {path}")
                 if status == 429 or 500 <= status < 600:
                     if re.search(
                         rb"access denied|request blocked|just a moment\.\.\.",
@@ -94,6 +102,11 @@ class IBMClient(Client):
             except (OSError, HTTPException) as error:
                 if status == 429:
                     raise Throttled(f"HTTP 429 at {path}") from error
+                if status == 200 and not attempt and not isinstance(
+                    error, ssl.SSLError
+                ):
+                    self._backoff()
+                    continue
                 raise RuntimeError(
                     f"Response failed at {path}: {type(error).__name__}"
                 ) from error
@@ -366,6 +379,8 @@ def discover_programmes(read):
         raise AdapterError("IBM early-career hub not discovered")
     listings = {}
     seen_cards = {}
+    failures = []
+    failed_listings = set()
 
     def listing(url):
         if url in listings:
@@ -374,13 +389,17 @@ def discover_programmes(read):
         cards = programme_cards(root)
         print(f"{urlsplit(url).path}: {len(cards)} programme cards")
         for card in cards:
-            targets = {
-                linked_url(url, node.attrs["href"])
-                for node in nodes(card, "a")
-                if node.attrs.get("href")
-            }
-            targets.discard(None)
-            target = one(list(targets), "public programme card destination")
+            try:
+                targets = {
+                    linked_url(url, node.attrs["href"])
+                    for node in nodes(card, "a")
+                    if node.attrs.get("href")
+                }
+                targets.discard(None)
+                target = one(list(targets), "public programme card destination")
+            except (AdapterError, ValueError) as error:
+                failures.append(f"{urlsplit(url).path}: {error}")
+                continue
             programmes.setdefault(target, {target})
             seen_cards.setdefault(target, []).append(card.text())
         listings[url] = pagination(root, url)
@@ -394,21 +413,31 @@ def discover_programmes(read):
             url = min(frontier)
             frontier.remove(url)
             visited.add(url)
-            targets, total = listing(url)
+            if url in failed_listings:
+                continue
+            try:
+                targets, total = listing(url)
+            except (Blocked, Throttled):
+                raise
+            except (RuntimeError, ValueError, LookupError) as error:
+                failed_listings.add(url)
+                reason = f"{urlsplit(url).path}: {error}"
+                print(f"Failed {reason}")
+                failures.append(reason)
+                continue
             expected = max(expected, total)
             if targets & (visited | frontier):
-                raise AdapterError("Repeated IBM listing page")
-            frontier.update(targets)
+                failures.append("Repeated IBM listing page")
+            frontier.update(targets - visited)
         if len(visited) < expected:
-            raise AdapterError("Incomplete IBM listing pagination")
+            failures.append("Incomplete IBM listing pagination")
 
     pending = set(programmes)
     scanned = set()
-    failures = []
     while pending:
         url = min(pending)
         pending.remove(url)
-        if url in scanned:
+        if url in scanned or url in failed_listings:
             continue
         scanned.add(url)
         try:
@@ -416,15 +445,20 @@ def discover_programmes(read):
             body = article_body(root) if "/blog/" in url else root
         except (Blocked, Throttled):
             raise
-        except RuntimeError as error:
-            print(f"Failed {urlsplit(url).path}: {error}")
-            failures.append(str(error))
+        except (RuntimeError, ValueError, LookupError) as error:
+            reason = f"{urlsplit(url).path}: {error}"
+            print(f"Failed {reason}")
+            failures.append(reason)
             continue
         for node in nodes(body, "a"):
             href = node.attrs.get("href")
             if not href:
                 continue
-            target = linked_url(url, href)
+            try:
+                target = linked_url(url, href)
+            except (AdapterError, ValueError) as error:
+                failures.append(f"{urlsplit(url).path}: {error}")
+                continue
             if not target or target == url or "/blog/" not in target:
                 continue
             if not re.search(
@@ -442,7 +476,7 @@ def discover_programmes(read):
             if target not in scanned:
                 pending.add(target)
     if failures:
-        raise AdapterError("Incomplete IBM articles: " + ", ".join(failures))
+        raise AdapterError("Incomplete IBM inventory: " + ", ".join(failures))
     return programmes, seen_cards
 
 

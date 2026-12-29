@@ -219,6 +219,7 @@ def current_facts(blocks):
 
 def format_records(pages, previous, attempt, checked):
     documents, programmes = pages["documents"], pages["programmes"]
+    prior = {record["id"]: record for record in previous}
     records = []
     # IBM's global pages give no common time zone. Match the site's AoE bound.
     now = datetime.fromisoformat(checked).astimezone(timezone.utc)
@@ -316,18 +317,25 @@ def format_records(pages, previous, attempt, checked):
             )
         )
         deadline, deadline_text = closing_dates(blocks)
-        if deadline and (
+        record_id = profile_identity({"url": url})
+        expired = deadline and (
             datetime.fromisoformat(deadline) <= now if "T" in deadline
             else deadline < today.isoformat()
-        ):
-            print(f"Expired {url} on {deadline}")
-            continue
-        if any(re.search(
+        )
+        closed = any(re.search(
             r"\bapplications? (?:are |have )?(?:now )?closed\b|"
             r"\bno longer accepting applications\b", block, re.I
-        ) for block in blocks):
-            print(f"Closed {url}")
+        ) for block in blocks)
+        if (expired or closed) and record_id not in prior:
+            print(f"Excluded closed or expired programme {url}")
             continue
+        if closed and not deadline:
+            deadline = prior[record_id].get("deadline")
+            if not deadline:
+                print(f"Closed {url} without a verified deadline")
+                continue
+            if not deadline_text:
+                deadline_text = prior[record_id].get("deadline_text", [])
         title_key = normalize_fact(title + " " + urlsplit(url).path).lower()
         if "apprentic" in title_key:
             categories = ["training", "jobs"]
@@ -417,7 +425,7 @@ def format_records(pages, previous, attempt, checked):
             "host_countries": sorted(set(host_countries)),
             "eligible_countries": [],
             "publisher_country": PUBLISHER_COUNTRY,
-            "status": "unknown",
+            "status": "expired" if expired or closed else "unknown",
             "programme_cards": card_text,
             "application_guidance": instructions,
             "application_links": guidance,
@@ -436,15 +444,14 @@ def format_records(pages, previous, attempt, checked):
                 ],
             },
         }
-        record["id"] = profile_identity(record)
+        record["id"] = record_id
         records.append(record)
     print(f"Read {len(programmes)}, excluded {len(programmes) - len(records)}")
-    fresh_records(records, previous, attempt, checked)
+    fresh_records(records, prior, attempt, checked)
     return records
 
 
-def fresh_records(records, old, attempt, checked):
-    prior = {record["id"]: record for record in old}
+def fresh_records(records, prior, attempt, checked):
     temporal = {
         "created_at",
         "updated_at",
@@ -494,8 +501,13 @@ def publish(result):
     files = {"metadata.json": metadata}
     if success:
         files["data.json"] = result["records"]
-    revision = data_source.commit(SOURCE_ID, result["baseline"], files)
-    print(f"{state}: {result['message']} at {revision}")
+    revision = data_source.commit(
+        SOURCE_ID, result["baseline"], files,
+        date_zone=data_source.LATEST_DAY if success else None,
+    )
+    confirmed = files["metadata.json"]
+    print(f"{state}: {confirmed['message']} at {revision} "
+          f"({confirmed['record_count']} stored)")
     if not success:
         raise SystemExit(result["message"])
 
