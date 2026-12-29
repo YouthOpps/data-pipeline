@@ -249,7 +249,6 @@ def enlight_records(content, cells):
         raise ValueError("ENLIGHT parent and article deadlines disagree")
     host = ""
     records = []
-    links_seen = set()
     for node in content.walk():
         if node.tag == "h2":
             host = node.text()
@@ -269,9 +268,6 @@ def enlight_records(content, cells):
             or not host
         ):
             raise ValueError("Unexpected ENLIGHT course URL or host")
-        if url in links_seen:
-            raise ValueError("Duplicate ENLIGHT course")
-        links_seen.add(url)
         record = make_record(
             links[0].text(),
             url,
@@ -439,9 +435,27 @@ def programme_closed(record, pages, period):
 def format_records(sections, pages, previous, checked):
     """Resolve monitored panels and preserve the original identity and dates."""
     records = []
+    closures = {}
     for section, rows in sections.items():
         for links, cells in rows:
-            if closed(cells[3].text()):
+            period = cells[3].text()
+            if closed(period):
+                dates = {partner_deadline(value) for value in re.findall(
+                    _PARTNER_DATE, period, re.I
+                )}
+                targets = [set(links)]
+                if all(_PARTNER_ANCHOR.fullmatch(url) for url in links):
+                    targets = [{url} for url in links]
+                for target in targets:
+                    matches = [
+                        record for record in previous
+                        if record.get("deadline")
+                        and set(record["classification"]["evidence"][1:]) == target
+                        and (not dates or record["deadline"] in dates)
+                    ]
+                    if len(matches) == 1:
+                        match = matches[0]
+                        closures[match["id"]] = dict(match, status="expired")
                 continue
             if links == [_ENLIGHT_URL]:
                 records.extend(enlight_records(pages[_ENLIGHT_URL], cells))
@@ -454,9 +468,10 @@ def format_records(sections, pages, previous, checked):
                 )
             else:
                 record = programme(links, cells, section == "upcoming")
-                if not programme_closed(record, pages, cells[3].text()):
-                    records.append(record)
-    return refresh(records, previous, checked)
+                if programme_closed(record, pages, period):
+                    record["status"] = "expired"
+                records.append(record)
+    return refresh(records, previous, checked, closures)
 
 
 def partner_identity(record, panels):
@@ -479,7 +494,7 @@ def partner_identity(record, panels):
     return matches[0] if matches else None
 
 
-def refresh(records, previous, checked):
+def refresh(records, previous, checked, closures):
     """Keep date-only deadlines through the last day in Estonia."""
     now = datetime.fromisoformat(checked)
     today = now.astimezone(DATE_ZONE).date().isoformat()
@@ -497,6 +512,8 @@ def refresh(records, previous, checked):
             if prior and match != prior:
                 raise ValueError("Conflicting partner identity")
             prior = match
+        if record["status"] == "expired" and not deadline and prior:
+            deadline = record["deadline"] = prior.get("deadline")
         if deadline and deadline < today:
             if not prior:
                 continue
@@ -510,9 +527,15 @@ def refresh(records, previous, checked):
             if any(value != prior.get(key) for key, value in record.items()
                    if key not in ("last_checked_at", "last_seen_at")):
                 record["updated_at"] = checked
-        if record["id"] in result:
+        if record["id"] in result and result[record["id"]] != record:
             raise ValueError("Repeated mobility round")
         result[record["id"]] = record
+    for key, closure in closures.items():
+        if key not in result:
+            closure.update(last_checked_at=checked, last_seen_at=checked)
+            if old[key]["status"] != "expired":
+                closure["updated_at"] = checked
+            result[key] = closure
     return [result[key] for key in sorted(result)]
 
 
