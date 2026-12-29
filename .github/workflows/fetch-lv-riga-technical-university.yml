@@ -39,6 +39,7 @@ jobs:
         env:
           DATA_SOURCE_TOKEN: ${{ steps.data-token.outputs.token }}
           GITHUB_TOKEN: ${{ github.token }}
+          PYTHONPATH: ${{ github.workspace }}
           RTU_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
         run: python -B adapters/lv-riga-technical-university/adapter.py --publish
       - name: Preserve source pacing and refusal state
