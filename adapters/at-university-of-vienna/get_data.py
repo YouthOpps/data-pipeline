@@ -9,6 +9,7 @@ import time
 from urllib.error import HTTPError, URLError
 import urllib.parse
 from urllib.request import Request
+import zlib
 
 from common import http_access, rate_limit, robots
 
@@ -51,6 +52,14 @@ class AdapterError(ValueError):
     """Incomplete exchange inventory."""
 
 
+class CollectionDeferred(Exception):
+    """The shared publisher budget prevents further requests."""
+
+
+READ_ERRORS = (OSError, HTTPException, EOFError, zlib.error)
+LOCAL_ERRORS = (ValueError, RuntimeError, OSError, HTTPException)
+
+
 class Pacing(rate_limit.RateLimit):
     """Keep both origins on one completion-based allowance."""
 
@@ -65,7 +74,10 @@ class Pacing(rate_limit.RateLimit):
     def wait(self, inventory):
         if inventory:
             self.retry_at = max(self.retry_at, self.inventory_at)
-        super().wait(inventory)
+        try:
+            super().wait(inventory)
+        except RuntimeError as error:
+            raise CollectionDeferred(str(error)) from error
 
     def complete(self, inventory, transport_error=False):
         super().complete(inventory, transport_error)
@@ -147,23 +159,39 @@ class Client(http_access.Client):
                     status = response.status
                     headers = response.headers
                     self.limiter.observe(status, headers)
+                    if status in (401, 403, 451):
+                        path = urllib.parse.urlsplit(url).path
+                        raise robots.Blocked(f"HTTP {status} at {path}")
+                    if headers.get("cf-mitigated", "").lower() == "challenge":
+                        raise robots.Blocked("Publisher challenge")
                     try:
                         body = response.read()
-                    except (OSError, HTTPException):
+                        if (body.startswith(b"\x1f\x8b")
+                                or headers.get("Content-Encoding") == "gzip"):
+                            body = gzip.decompress(body)
+                    except READ_ERRORS as error:
                         self.limiter.backoff()
+                        if status == 429:
+                            raise CollectionDeferred(
+                                "HTTP 429 — publisher cooldown"
+                            ) from error
+                        if status in (404, 410) and self.rules is None:
+                            return status, headers, b""
+                        if isinstance(error, (EOFError, zlib.error)):
+                            raise AdapterError("Invalid gzip body") from error
                         raise
-                if body.startswith(b"\x1f\x8b"):
-                    body = gzip.decompress(body)
-                if (headers.get("cf-mitigated", "").lower() == "challenge"
-                        or re.search(
-                            rb"verify (?:that )?you are human|"
-                            rb"checking your browser|just a moment\.\.\.|"
-                            rb"access denied|request blocked|"
-                            rb"<title>\s*(?:login|sign in)\b|"
-                            rb'id="challenge-form"', body, re.I)):
+                if re.search(
+                    rb"verify (?:that )?you are human|"
+                    rb"checking your browser|just a moment\.\.\.|"
+                    rb"access denied|request blocked|"
+                    rb"<title>\s*(?:login|sign in)\b|"
+                    rb'id="challenge-form"', body, re.I
+                ):
                     raise robots.Blocked("Publisher challenge")
                 if 500 <= status < 600:
                     self.limiter.backoff()
+                if status == 429 and attempt:
+                    raise CollectionDeferred("HTTP 429 — publisher cooldown")
                 if attempt or not (status == 429 or 500 <= status < 600):
                     return status, headers, body
                 print("Retry after HTTP", status)
@@ -203,7 +231,10 @@ class InventoryHTML(HTMLParser):
         if tag in ("script", "style"):
             self.skip += 1
         if tag == "base" and attributes.get("href"):
-            self.base = urllib.parse.urljoin(SOURCE_URL, attributes["href"])
+            try:
+                self.base = urllib.parse.urljoin(SOURCE_URL, attributes["href"])
+            except ValueError:
+                self.base = ""
         if tag == "a":
             self.anchor = attributes.get("href", "")
             self.label = []
@@ -219,7 +250,7 @@ class InventoryHTML(HTMLParser):
             self.option_text = []
         if (
             tag == "table"
-            and "datatable" in attributes.get("class", "").split()
+            and "datatable" in (attributes.get("class") or "").split()
         ):
             self.inventory = True
         if self.inventory and tag == "tbody":
@@ -298,7 +329,7 @@ class AgreementHTML(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attributes = dict(attrs)
         if tag == "td":
-            css = attributes.get("class", "").split()
+            css = (attributes.get("class") or "").split()
             self.mode = (
                 "label"
                 if "colLabel" in css
@@ -308,7 +339,7 @@ class AgreementHTML(HTMLParser):
             self.images = []
         if tag == "img" and self.mode == "value":
             self.images.append(
-                urllib.parse.urlsplit(attributes.get("src", "")).path
+                urllib.parse.urlsplit(attributes.get("src") or "").path
             )
 
     def handle_data(self, data):
@@ -340,12 +371,12 @@ class AgreementHTML(HTMLParser):
 
 
 def agreement_signature(links, client):
-    details = [urllib.parse.urljoin(PORTAL, link) for link in links]
+    details = {urllib.parse.urljoin(PORTAL, link) for link in links}
     if len(details) != 1:
         raise AdapterError(
             "Expected one public bilateral agreement detail link"
         )
-    url = details[0]
+    url = details.pop()
     parsed = urllib.parse.urlsplit(url)
     if (
         parsed.scheme != "https"
@@ -378,7 +409,7 @@ def parse_page(url, client):
     return page
 
 
-def regional_links(programme):
+def regional_links(programme, errors):
     """Match advertised areas to outgoing search forms, including repeats."""
     text = " ".join(" ".join(programme.text).split())
     directory = re.search(
@@ -391,11 +422,16 @@ def regional_links(programme):
     labels = {}
     for href, label in programme.links:
         label = " ".join(label.split()).casefold()
-        url = urllib.parse.urljoin(programme.base, href)
-        parts = urllib.parse.urlsplit(url)
+        try:
+            url = urllib.parse.urljoin(programme.base, href)
+            parts = urllib.parse.urlsplit(url)
+        except ValueError as error:
+            if label and label in advertised:
+                errors.append(error)
+            continue
         if parts._replace(query="", fragment="").geturl() != PORTAL:
             if label and label in advertised and not href:
-                raise AdapterError("Unlinked regional inventory")
+                errors.append(AdapterError("Unlinked regional inventory"))
             continue
         query = urllib.parse.parse_qs(parts.query)
         if (query.get("kz_bew_art") != ["OUT"]
@@ -403,12 +439,13 @@ def regional_links(programme):
             continue
         ids = query.get("aust_prog_id", [])
         if len(ids) != 1 or not ids[0]:
-            raise AdapterError("Missing regional programme identifier")
+            errors.append(AdapterError("Missing regional programme ID"))
+            continue
         if label:
             remaining = remaining.replace(label, " ")
             if (label in advertised
                     and labels.setdefault(ids[0], label) != label):
-                raise AdapterError("Different areas share a regional form")
+                errors.append(AdapterError("Different areas share a form"))
         links.setdefault(ids[0], parts._replace(fragment="").geturl())
     # A missing anchor can leave an advertised area as plain text.
     remaining = re.sub(
@@ -416,8 +453,10 @@ def regional_links(programme):
         r"only|summer|semester|available|at|in|by|region|regions)\b",
         "", remaining
     )
-    if not links or re.search(r"[^\W\d_]", remaining):
-        raise AdapterError("Missing advertised regional inventory")
+    if not links:
+        raise AdapterError("Missing regional inventory")
+    if re.search(r"[^\W\d_]", remaining):
+        errors.append(AdapterError("Missing advertised regional inventory"))
     return sorted(links.values())
 
 
@@ -425,14 +464,15 @@ def get_data(limiter):
     office = Client(WEBSITE_URL, limiter)
     office.check_robots(office.check_access())
     programme = parse_page(SOURCE_URL, office)
-    links = regional_links(programme)
+    errors = []
+    links = regional_links(programme, errors)
     print("Regional inventories", len(links))
     portal = Client(PORTAL, limiter)
     portal.check_robots(portal.check_access())
-    return collect_inventory(portal, links)
+    return collect_inventory(portal, links, errors)
 
 
-def regional_tables(client, url):
+def regional_tables(client, url, errors):
     form = parse_page(url, client)
     years = {
         key: value
@@ -441,96 +481,117 @@ def regional_tables(client, url):
     }
     if not years:
         raise AdapterError("No published academic years in inventory")
+    params = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
     for year_id, year in years.items():
-        query = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(url).query))
-        page = form
-        if query.get("studj_id") != year_id:
-            query["studj_id"] = year_id
-            page = parse_page(
-                PORTAL + "?" + urllib.parse.urlencode(query), client
-            )
-        if (page.options.get("studj_id", {}).get(year_id) != year
-                or page.selected.get("studj_id") != year_id
-                or page.selected.get("aust_prog_id") != query["aust_prog_id"]):
-            raise AdapterError("Unexpected regional programme or year")
-        programme = page.options.get("aust_prog_id", {}).get(
-            query["aust_prog_id"]
-        )
-        if not programme:
-            raise AdapterError("Missing regional programme label")
-        homes = page.options.get("inst_id_heim", {})
-        if len(homes) != 1 or next(iter(homes.values())) != "Universität Wien":
-            raise AdapterError("Unexpected home institution")
-        partners = {
-            name: key
-            for key, name in page.options.get("inst_id_partner", {}).items()
-            if key not in ("0", "-1")
-        }
-        count = re.search(
-            r"(\d+)\s+Exchange possibilities\b", " ".join(page.text), re.I
-        )
-        if count is None:
-            raise AdapterError("Missing regional allocation count")
-        query.update(
-            inst_id_heim=next(iter(homes)),
-            readNew="0",
-            kz_search="A",
-            org_id="31",
-            lcd_id="0",
-            inst_id_partner="0",
-        )
-        result_url = PORTAL + "?" + urllib.parse.urlencode(query)
-        listing = parse_page(result_url, client)
-        print(query["aust_prog_id"], year, count[1], len(listing.rows))
-        required = [
-            "Home institution", "Host country", "Partner institution",
-            "Study field", "Program", "Teaching language", "Total number",
-            "Qty. free spots",
-        ]
-        if not listing.rows and int(count[1]) == 0:
-            continue
-        columns = [listing.headers.index(label) for label in required]
-        for row in listing.rows:
-            if len(row) != len(listing.headers):
-                raise AdapterError("Incomplete allocation")
-            row[:] = [row[index] for index in columns]
-            if row[4] != programme:
-                raise AdapterError("Allocation outside selected programme")
-        if int(count[1]) != len(listing.rows):
-            raise AdapterError("Regional inventory count differs from table")
-        yield query, year, partners, result_url, listing
-
-
-def collect_inventory(client, links):
-    tables = []
-    errors = []
-    for url in links:
         try:
-            tables.extend(regional_tables(client, url))
+            table = regional_table(
+                client, form, params.copy(), year_id, year, errors
+            )
         except robots.Blocked:
             raise
-        except (ValueError, RuntimeError, OSError, HTTPException) as error:
+        except LOCAL_ERRORS as error:
+            print("Incomplete regional year", year, type(error).__name__)
+            errors.append(error)
+            continue
+        if table:
+            yield table
+
+
+def regional_table(client, form, query, year_id, year, errors):
+    page = form
+    if query.get("studj_id") != year_id:
+        query["studj_id"] = year_id
+        page = parse_page(
+            PORTAL + "?" + urllib.parse.urlencode(query), client
+        )
+    if (page.options.get("studj_id", {}).get(year_id) != year
+            or page.selected.get("studj_id") != year_id
+            or page.selected.get("aust_prog_id") != query["aust_prog_id"]):
+        raise AdapterError("Unexpected regional programme or year")
+    programme = page.options.get("aust_prog_id", {}).get(
+        query["aust_prog_id"]
+    )
+    if not programme:
+        raise AdapterError("Missing regional programme label")
+    homes = page.options.get("inst_id_heim", {})
+    if len(homes) != 1 or next(iter(homes.values())) != "Universität Wien":
+        raise AdapterError("Unexpected home institution")
+    partners = {
+        name: key
+        for key, name in page.options.get("inst_id_partner", {}).items()
+        if key not in ("0", "-1")
+    }
+    count = re.search(
+        r"(\d+)\s+Exchange possibilities\b", " ".join(page.text), re.I
+    )
+    if count is None:
+        raise AdapterError("Missing regional allocation count")
+    query.update(
+        inst_id_heim=next(iter(homes)),
+        readNew="0",
+        kz_search="A",
+        org_id="31",
+        lcd_id="0",
+        inst_id_partner="0",
+    )
+    result_url = PORTAL + "?" + urllib.parse.urlencode(query)
+    listing = parse_page(result_url, client)
+    print(query["aust_prog_id"], year, count[1], len(listing.rows))
+    required = [
+        "Home institution", "Host country", "Partner institution",
+        "Study field", "Program", "Teaching language", "Total number",
+        "Qty. free spots",
+    ]
+    if not listing.rows and int(count[1]) == 0:
+        return None
+    columns = [listing.headers.index(label) for label in required]
+    if int(count[1]) != len(listing.rows):
+        errors.append(AdapterError("Regional count differs from table"))
+    return query, year, partners, result_url, listing, columns, programme
+
+
+def collect_inventory(client, links, errors):
+    tables = []
+    for url in links:
+        try:
+            tables.extend(regional_tables(client, url, errors))
+        except robots.Blocked:
+            raise
+        except LOCAL_ERRORS as error:
             print("Incomplete regional inventory", type(error).__name__)
             errors.append(error)
-    if errors:
-        raise errors[0]
     allocations = []
-    for query, year, partners, result_url, listing in tables:
-        for cells, flags, links in zip(
+    for table in tables:
+        query, year, partners, result_url, listing, columns, programme = table
+        for row, flags, details in zip(
             listing.rows, listing.flags, listing.details
         ):
-            if not flags:
-                raise AdapterError("Incomplete allocation")
-            if cells[0] != "University of Vienna" or not cells[4]:
-                raise AdapterError("Unexpected home institution or programme")
-            if not all(re.fullmatch(r"-?\d+", value) for value in cells[6:8]):
-                raise AdapterError("Unreadable exchange quantities")
-            partner = cells[2]
-            signature = qualification = ""
-            if partner == "University of Ottawa":
-                signature, qualification = agreement_signature(links, client)
+            try:
+                if len(row) != len(listing.headers) or not flags:
+                    raise AdapterError("Incomplete allocation")
+                cells = [row[index] for index in columns]
+                if cells[0] != "University of Vienna" or cells[4] != programme:
+                    raise AdapterError("Unexpected institution or programme")
+                if not all(re.fullmatch(r"-?\d+", v) for v in cells[6:8]):
+                    raise AdapterError("Unreadable exchange quantities")
+                partner = cells[2]
+                if partner not in partners:
+                    raise AdapterError("Unknown partner institution")
+                signature = qualification = ""
+                if partner == "University of Ottawa":
+                    signature, qualification = agreement_signature(
+                        details, client
+                    )
+            except robots.Blocked:
+                raise
+            except LOCAL_ERRORS as error:
+                print("Incomplete allocation", year, type(error).__name__)
+                errors.append(error)
+                continue
             allocation = (
                 cells, flags, partners[partner], signature, qualification
             )
             allocations.append((query, year, result_url, allocation))
+    if errors:
+        raise errors[0]
     return allocations
