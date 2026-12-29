@@ -16,9 +16,12 @@ Earlier interview and document dates in the procedure text describe 2026.
 The general intake ID uses the cohort month and year. Programme rounds add
 the programme and round number. A date-only application deadline includes
 the whole day in Europe/Warsaw. Announced rounds with provisional months
-have unknown status and a null deadline. Closed and expired rounds are
-excluded. Successful refreshes preserve creation and first-seen times and
-advance the update time only when content changes.
+have unknown status and a null deadline. Successful publication retains
+previously published rounds as expired for six calendar months after their
+application deadline, even if they disappear from the calendar. A renewed
+round takes precedence. Unseen past rounds are excluded. The stored count
+includes retained rounds. Successful refreshes preserve creation and
+first-seen times and advance the update time only when content changes.
 
 The [daily Action](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-pl-warsaw-tech-msc-admissions.yml)
 runs at 19:39 UTC in the Warsaw publisher queue. It checks robots first and
