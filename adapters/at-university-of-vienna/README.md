@@ -28,6 +28,13 @@ from 1 January to 2 February 2027. The portal gives no timezone for those
 times. The records keep a null deadline and unknown status. A positive
 availability indicator and free places give open status.
 
+For a previously published allocation, an unavailable application with a
+past period supplies the closing date. An explicit closure also confirms
+the date when the period ends today. The portal gives no timezone, so
+the closing day ends in UTC−12. The shared writer retains expired records
+for six calendar months after that date. A closure without a dated period
+supplies no deadline.
+
 The ID uses the source, programme, academic year, partner and field.
 Ottawa agreements also use the study-cycle and duration signature from
 the public detail page. The five agreements checked distinguished Bachelor
