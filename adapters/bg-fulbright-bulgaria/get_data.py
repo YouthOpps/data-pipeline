@@ -1553,6 +1553,16 @@ def api_programme(client, api, url, stats):
     return root
 
 
+def page_failure(url, error, bad):
+    """Continue only for local failures. Propagate publisher-wide stops."""
+    if isinstance(error, Blocked) or str(error).startswith((
+            "HTTP 429 at ", "Publisher requests deferred until ")):
+        raise error
+    reason = str(error) if isinstance(error, RuntimeError) else type(error).__name__
+    print("Unresolved page", urlsplit(url).path, reason, flush=True)
+    bad.add(url)
+
+
 def read_inventory(client, stats, prior):
     """Traverse all listing pages and follow distinct programme leaves once."""
     pending = deque((PAGES[key], key) for key in INVENTORIES)
@@ -1564,7 +1574,11 @@ def read_inventory(client, stats, prior):
     api = None
     while pending:
         url, key = pending.popleft()
-        root = read_page(client, url, True, stats)
+        try:
+            root = read_page(client, url, True, stats)
+        except (RuntimeError, ValueError, LookupError) as error:
+            page_failure(url, error, bad)
+            continue
         if key == "home":
             api = next((node.attrs.get("href") for node in nodes(root, "link")
                         if "https://api.w.org/" in node.attrs.get("rel", "")), None)
@@ -1590,7 +1604,7 @@ def read_inventory(client, stats, prior):
     for key in INVENTORIES:
         numbers = {n for listing, n in cursors if listing == key}
         if len(numbers) != max(numbers):
-            raise AdapterError("Missing listing page")
+            page_failure(PAGES[key], AdapterError("Missing listing page"), bad)
     # Direct official programme pages can remain current after a menu change.
     direct = {PAGES[key] for key in PROGRAMMES if not key.startswith("fis")}
     for record in prior:
@@ -1617,7 +1631,7 @@ def read_inventory(client, stats, prior):
                 root = api_programme(client, api, url, stats)
             if root is None:
                 root = read_page(client, url, False, stats)
-        except RuntimeError as error:
+        except (RuntimeError, ValueError, LookupError) as error:
             if str(error).startswith(("HTTP 500 at ", "HTTP 502 at ",
                                       "HTTP 503 at ", "HTTP 504 at ")):
                 if url not in deferred:
@@ -1625,19 +1639,26 @@ def read_inventory(client, stats, prior):
                     print("Deferred detail", urlsplit(url).path, flush=True)
                     continue
                 del deferred[url]
-                root = (api_programme(client, api, url, stats)
-                        if key != "leaders" else None)
+                try:
+                    root = (api_programme(client, api, url, stats)
+                            if key != "leaders" else None)
+                except (RuntimeError, ValueError, LookupError) as fallback_error:
+                    page_failure(url, fallback_error, bad)
+                    continue
                 if root is None:
                     bad.add(url)
                     print("Unresolved detail", str(error), flush=True)
                     continue
-            elif (url not in discovered and str(error).startswith(
-                    ("HTTP 404 at ", "HTTP 410 at "))):
+            elif (url not in discovered and str(error) in {
+                    f"HTTP 404 at {urlsplit(url).path}",
+                    f"HTTP 410 at {urlsplit(url).path}"}):
                 removed.add(url)
                 deferred.pop(url, None)
                 continue
             else:
-                raise
+                deferred.pop(url, None)
+                page_failure(url, error, bad)
+                continue
         deferred.pop(url, None)
         try:
             article(root)
@@ -1765,7 +1786,8 @@ def course_rows(key, url, root, now):
             continue
         deadline = deadline_for(key, text)
         if expired(deadline, now):
-            yield {"track": identity, "excluded": "deadline"}
+            yield {"track": identity, "excluded": "deadline",
+                   "deadline": deadline}
             continue
         fee = benefit(text, r"(?:€|EUR\s*)([\d,]+)", "course fee")
         facts = [f"{title} preparation in Sofia. {period}."]
@@ -1930,7 +1952,10 @@ def known_rows(key, url, root, now):
         label = TRACK_SECTIONS.get(track)
         own = scopes.get(track, "")
         if reason and not own:
-            yield {"track": track, "excluded": reason}
+            exclusion = {"track": track, "excluded": reason}
+            if reason == "deadline":
+                exclusion["deadline"] = common_deadline
+            yield exclusion
             continue
         if label and not own:
             yield {"track": track, "excluded": "removed track"}
@@ -1944,7 +1969,7 @@ def known_rows(key, url, root, now):
             if not own_deadline and expired(deadline, now):
                 deadline = None
         if expired(deadline, now):
-            yield {"track": track, "excluded": "deadline"}
+            yield {"track": track, "excluded": "deadline", "deadline": deadline}
             continue
         if reason_for_track or currently_closed(own, own, today):
             yield {"track": track,
@@ -1978,7 +2003,10 @@ def dynamic_row(url, root, now):
     identity = "call-" + urlsplit(url).path.strip("/").replace("/", "-")
     reason = closed_programme(root, text, deadline, now)
     if reason:
-        return {"track": identity, "excluded": reason}
+        exclusion = {"track": identity, "excluded": reason}
+        if reason == "deadline":
+            exclusion["deadline"] = deadline
+        return exclusion
     if re.search(r"nominees|awardees|winners|recap|report|alumni news|"
                  r"orientation|information session|info session", title, re.I):
         return None
