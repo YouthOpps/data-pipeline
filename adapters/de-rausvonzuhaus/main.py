@@ -34,7 +34,7 @@ def main(directory):
         records = format_records(page, records, attempt)
         files["data.json"] = records
         state = "success"
-        message = f"Validated refresh retains {len(records)} records"
+        message = "Validated complete vacancy inventory"
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
         cause = type(error).__name__

@@ -385,6 +385,10 @@ def utc_now():
     )
 
 
+class PageError(RuntimeError):
+    """A local request failure that leaves other inventory pages scannable."""
+
+
 class Publisher(Client):
     """Apply the publisher gap to every completed request, including errors."""
 
@@ -404,6 +408,7 @@ class Publisher(Client):
     def _request(self, url, inventory):
         limiter = self.limiter
         request = Request(url, headers={"User-Agent": USER_AGENT})
+        transient = (408, 500, 502, 503, 504)
         for attempt in range(2):
             if inventory:
                 limiter.retry_at = max(
@@ -418,9 +423,11 @@ class Publisher(Client):
                     response = error
                 except (OSError, HTTPException) as error:
                     reason = getattr(error, "reason", error)
-                    if attempt or isinstance(reason, ssl.SSLError):
+                    if isinstance(reason, ssl.SSLError):
+                        raise RuntimeError("Publisher TLS failure") from error
+                    if attempt:
                         path = urllib.parse.urlsplit(url).path
-                        raise RuntimeError(
+                        raise PageError(
                             f"Connection at {path}: {type(reason).__name__}"
                         ) from error
                     continue
@@ -445,7 +452,16 @@ class Publisher(Client):
                         if headers.get("Content-Encoding") == "gzip":
                             body = gzip.decompress(body)
                     except (OSError, HTTPException, EOFError) as error:
-                        raise RuntimeError(
+                        if isinstance(error, ssl.SSLError):
+                            raise RuntimeError("Publisher TLS failure") from error
+                        if status == 429:
+                            raise RuntimeError(
+                                f"HTTP 429 at {path}: cooldown"
+                            ) from error
+                        if not attempt and (status == 200 or status in transient):
+                            print(f"HTTP {status} read at {path}, paced retry")
+                            continue
+                        raise PageError(
                             f"HTTP {status} response at {path}: "
                             f"{type(error).__name__}"
                         ) from error
@@ -466,7 +482,11 @@ class Publisher(Client):
                     raise Blocked(f"HTTP {status} challenge at {path}")
                 if status == 429 and attempt:
                     raise RuntimeError(f"HTTP 429 at {path}: cooldown")
-                if attempt or status not in (429, 500, 502, 503, 504):
+                if attempt or (status != 429 and status not in transient):
+                    if inventory and (
+                        status in (404, 408, 410) or 500 <= status < 600
+                    ):
+                        raise PageError(f"HTTP {status} at {path}")
                     return status, headers, body
                 print(f"HTTP {status} at {path}, paced retry")
             finally:
@@ -489,13 +509,30 @@ def get_data(client):
     visited = set()
     next_links = {}
     cards = {}
+    failure = None
     while pending:
         url = pending.pop()
         if url in visited:
             continue
-        document, _ = client.get(url, inventory=True)
-        page = VacancyCards(document, url)
         visited.add(url)
+        try:
+            document, _ = client.get(url, inventory=True)
+        except PageError as error:
+            reason = str(error)
+        except (UnicodeError, LookupError):
+            reason = "Invalid inventory encoding"
+        else:
+            try:
+                page = VacancyCards(document, url)
+            except ValueError as error:
+                reason = str(error)
+            else:
+                reason = None
+        if reason:
+            path = urllib.parse.urlsplit(url).path
+            print(f"Inventory page {path}: {reason}", flush=True)
+            failure = failure or f"{path}: {reason}"
+            continue
         if len(page.next_pages) > 1:
             raise ValueError("Ambiguous vacancy next page")
         if page.next_pages:
@@ -512,4 +549,6 @@ def get_data(client):
                 raise ValueError("Conflicting duplicate vacancy")
             cards[key] = card
         print(f"Page {len(visited)}: {len(page.cards)} cards")
+    if failure:
+        raise RuntimeError(failure)
     return list(cards.values())

@@ -1,6 +1,6 @@
 """Format the complete inventory and publish the source pair."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 import json
 from pathlib import Path
 import sys
@@ -14,7 +14,7 @@ from .get_data import (
 
 def format_records(cards, previous, attempt):
     """Retain identity and change timestamps across complete refreshes."""
-    today = datetime.now(timezone(timedelta(hours=-12))).date()
+    today = datetime.now(data_source.LATEST_DAY).date()
     prior = {item["id"]: item for item in previous}
     seen = set()
     records = []
@@ -24,9 +24,9 @@ def format_records(cards, previous, attempt):
         if key in seen:
             raise ValueError("Duplicate vacancy identity")
         seen.add(key)
-        if record["status"] == "expired":
-            continue
         old = prior.get(key, {})
+        if record["status"] == "expired" and not (old and record["deadline"]):
+            continue
         record.update(
             created_at=old.get("created_at", attempt),
             first_seen_at=old.get("first_seen_at", attempt),
@@ -38,8 +38,7 @@ def format_records(cards, previous, attempt):
             record["updated_at"] = attempt
         record["last_seen_at"] = record["last_checked_at"] = attempt
         records.append(record)
-    print(f"Unique cards {len(seen)}, retained {len(records)}, "
-          f"expired {len(seen) - len(records)}")
+    print(f"Unique cards {len(seen)}, excluded {len(seen) - len(records)}")
     return sorted(records, key=lambda record: record["id"])
 
 
@@ -60,10 +59,12 @@ def metadata(previous, attempt, state, count, message, timing):
 def publish(path):
     """Consume only the prepared pair for this run."""
     payload = json.loads(Path(path).read_text(encoding="utf-8"))
+    files = payload["files"]
     revision = data_source.commit(
-        SOURCE_ID, payload["baseline"], payload["files"]
+        SOURCE_ID, payload["baseline"], files, date_zone=data_source.LATEST_DAY
     )
-    print(f"Data revision {revision}")
+    count = files["metadata.json"]["record_count"]
+    print(f"Data revision {revision}, {count} records")
 
 
 if __name__ == "__main__":
