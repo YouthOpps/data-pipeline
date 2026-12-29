@@ -38,7 +38,7 @@ def collect(directory):
         inventory = get_data(publisher)
         stage = "format"
         records = format_records(inventory, old, attempt, now())
-        print(f"Read {len(inventory)} records, retained {len(records)}")
+        print(f"Read {len(inventory)} records, formatted {len(records)} candidates")
     except Exception as exc:
         state = "blocked" if isinstance(exc, Blocked) else "failed"
         path = urlsplit(publisher.path).path
