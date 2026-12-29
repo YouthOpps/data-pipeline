@@ -9,6 +9,11 @@ accordions and lists calls in native subsections. Read the local navigation
 across the full document, including outside the main content. Follow links and
 pagination through older notices. External application portals, NGO directories,
 general vacancy referrals, brochures and cooperation leave are outside scope.
+Collect each URL once. Skip disabled pager controls. A broken link or a next
+link back to the same page leaves a coverage gap while other permitted pages
+continue. An unresolved
+gap fails collection before publication. Identical records count once.
+Conflicting records with the same ID fail formatting.
 
 The Directorate for Development Cooperation and Humanitarian Affairs is the
 attribution. Programme IDs use the programme mechanism and call IDs use the
@@ -18,7 +23,8 @@ belongs to that programme. Unknown availability stays unknown. Calls expire
 at the end of the closing day in Europe/Luxembourg or at the stated instant.
 Complete refreshes retain previously published calls as expired for six
 calendar months after expiry, even if they disappear from the index.
-Renewals take precedence. Exclude unseen expired calls and early closures.
+Renewals take precedence. Exclude unseen expired calls. For a previously
+published early closure, retain the current or last verified deadline.
 Preserve creation and first-seen dates and change the modification time only
 when record content changes.
 

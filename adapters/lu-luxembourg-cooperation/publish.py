@@ -297,20 +297,18 @@ def calls(pages, now, prior):
             now >= closing if isinstance(closing, datetime)
             else closing is not None and now.date() > closing
         )
-        if expired:
-            print("Expired:", title, closing)
-            key = record_id(f"{SOURCE}|{url}")
-            if key in prior:
-                yield dict(
-                    prior[key], deadline=closing.isoformat(), status="expired"
-                )
-            continue
-        if re.search(
+        closed = re.search(
             r"applications? (?:are |have )?closed|no longer accepting "
             r"applications|call (?:is |has been )?(?:closed|cancelled)",
             body, re.I,
-        ):
-            print("Closed:", title)
+        )
+        if expired or closed:
+            print("Expired:" if expired else "Closed:", title, closing)
+            old = prior.get(record_id(f"{SOURCE}|{url}"))
+            if old:
+                date = closing.isoformat() if closing else old.get("deadline")
+                if date:
+                    yield dict(old, deadline=date, status="expired")
             continue
         category = "jobs"
         if re.search(r"volunteers?|\bUNV\b", title, re.I):
@@ -351,8 +349,10 @@ def format_records(inventory, previous, checked):
     result = {}
     for item in [*programmes(hub), *calls(pages, local, prior)]:
         key = item["id"]
-        if key in result:
-            raise ValueError("Duplicate opportunity identity")
+        if key in result and result[key] != item:
+            raise ValueError("Conflicting opportunity identity")
+        result[key] = item
+    for key, item in result.items():
         old = prior.get(key, {})
         item.update(
             created_at=old.get("created_at", checked),
@@ -367,7 +367,6 @@ def format_records(inventory, previous, checked):
         item["updated_at"] = (
             old.get("updated_at", checked) if unchanged else checked
         )
-        result[key] = item
     return sorted(result.values(), key=lambda item: item["id"])
 
 
