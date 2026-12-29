@@ -83,7 +83,19 @@ replace the catalog with a feed window or a partial archive.
 ## Records
 
 The source indexes individual announcements and excludes editorial articles
-and numbered roundups. Publisher categories and application content identify
+and roundups. A collection title, including a count after a colon, prompts
+inspection of the rendered article. Separate application destinations,
+distinct linked listings or separate item deadlines support exclusion.
+The collector checks list items, headings and numbered entries in memory.
+An application or deadline shared across all items protects a single scheme.
+Differences in track eligibility, repeated identical deadlines and guidance
+links are insufficient. Counts,
+funding amounts and edition years alone cannot establish a roundup. The
+Action reports aggregate exclusions by evidence type and the number of
+retained calls with collection-like titles. Explicit job IDs distinguish
+application links on a shared path. Tracking parameters are ignored.
+Publisher categories
+and application content identify
 calls. Unfamiliar types may use `other`. Explicit closure or an elapsed
 deadline ends active availability. The shared writer retains previously
 published calls as expired for six calendar months after their actual
