@@ -6,4 +6,6 @@ Read every counted general page using one-based pg, including international volu
 
 Read details for every project, including older calls. Use canonical links, native IDs, optional publication JSON-LD and labeled application deadlines. Date-only deadlines remain open through the last civil day in UTC-12. Preserve existing creation and first-seen timestamps. A title explicitly identifying an internship takes precedence over the generic volunteering type. Retain volunteering as a secondary category for volunteer English teaching.
 
+After a complete scan, the shared writer keeps previously published calls as expired through the date six calendar months after their deadline. Renewals take precedence. Calls first encountered after their deadline are excluded.
+
 The ordinary Action runs at 05:40 UTC. It checks robots, paces requests, collects and formats before requesting publication credentials. A small timing backup carries delays and quota windows across failed publications. Failed collection preserves the previous data and success time. Only the source pair is published.
