@@ -19,12 +19,12 @@ def main():
     client = Access(backup, previous.get("timing", {}))
     records = []
     try:
-        calls = get_data(client)
+        calls = get_data(client, old)
         client.stage = "formatting"
         client.path = SOURCE_ID
         records = format_records(calls, old)
         state = "success"
-        message = f"Complete refresh retains {len(records)} records"
+        message = "Complete refresh"
     except Blocked as error:
         state = "blocked"
         message = f"{client.stage} {client.path}: {error}"
