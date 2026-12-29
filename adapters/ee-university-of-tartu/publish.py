@@ -16,6 +16,7 @@ LANGUAGE = "en"
 PUBLISHER_COUNTRY = "EE"
 PUBLISHER_TYPE = "university"
 ATTRIBUTION = "University of Tartu"
+DATE_ZONE = ZoneInfo("Europe/Tallinn")
 _COUNTRIES = {
     "Australia": "AU", "Chile": "CL", "Georgia": "GE", "Japan": "JP",
     "Mexico": "MX", "South Korea": "KR", "USA": "US",
@@ -481,7 +482,7 @@ def partner_identity(record, panels):
 def refresh(records, previous, checked):
     """Keep date-only deadlines through the last day in Estonia."""
     now = datetime.fromisoformat(checked)
-    today = now.astimezone(ZoneInfo("Europe/Tallinn")).date().isoformat()
+    today = now.astimezone(DATE_ZONE).date().isoformat()
     old = {r["id"]: r for r in previous}
     panels = [
         r for r in previous
@@ -490,14 +491,16 @@ def refresh(records, previous, checked):
     result = {}
     for record in records:
         deadline = record["deadline"]
-        if deadline and deadline < today:
-            continue
         prior = old.get(record["id"])
         if deadline and record["url"].startswith(_PARTNERS_URL):
             match = partner_identity(record, panels)
             if prior and match != prior:
                 raise ValueError("Conflicting partner identity")
             prior = match
+        if deadline and deadline < today:
+            if not prior:
+                continue
+            record["status"] = "expired"
         record.update(last_checked_at=checked, last_seen_at=checked,
                       updated_at=checked, first_seen_at=checked,
                       created_at=checked)
@@ -533,4 +536,6 @@ def publish(baseline, previous, records, state, message, timing):
     files = {"metadata.json": metadata}
     if success:
         files["data.json"] = records
-    print("Published", data_source.commit(SOURCE_ID, baseline, files))
+        data_source.commit(SOURCE_ID, baseline, files, date_zone=DATE_ZONE)
+    else:
+        print("Published", data_source.commit(SOURCE_ID, baseline, files))
