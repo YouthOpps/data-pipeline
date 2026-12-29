@@ -1296,9 +1296,15 @@ def programme_inventory(read, failures):
 
 def news_candidate(item):
     """Retain invitations and notices about programmes across all editions."""
-    text = folded(" ".join([
-        item["title"], item.get("summary") or "", *item.get("tags", [])
-    ]))
+    summary = item.get("summary")
+    tags = item.get("tags")
+    if summary is not None and not isinstance(summary, str):
+        return True
+    if tags is not None and (
+        not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags)
+    ):
+        return True
+    text = folded(" ".join([item["title"], summary or "", *(tags or [])]))
     if re.search(
         r"candidat|inscri|inscrev|participa|participe|bolsa|estagio|"
         r"voluntari|curso|formacao|oficina|workshop|summit|webinar|"
@@ -1366,13 +1372,18 @@ def detail_urls(programmes, archive, old, failures):
     details = dict.fromkeys(programmes)
     for index, (slug, item) in enumerate(archive.items(), 1):
         try:
+            segment = urllib.parse.unquote(slug, errors="strict")
+            if (
+                re.search(r"%(?![0-9a-fA-F]{2})", slug)
+                or segment.strip() in ("", ".", "..")
+                or re.search(r"[/\\\x00-\x1f\x7f]", segment)
+            ):
+                raise ValueError("Invalid news slug")
             url = public_url(NEWS_URL + "/" + urllib.parse.quote(slug, safe="%"))
-        except (AdapterError, UnicodeEncodeError):
+        except (AdapterError, ValueError):
             failures.append(f"Unsupported news URL at archive entry {index}")
             continue
-        if news_candidate(item) or folded(urllib.parse.unquote(slug)) in (
-            prior_slugs
-        ):
+        if news_candidate(item) or folded(segment) in prior_slugs:
             details[url] = (
                 publication_date(item.get("publishedAt"))
                 or publication_date(item.get("date"))
