@@ -28,6 +28,10 @@ class AccessRestriction(Blocked):
     """A continuing challenge or explicit prohibition."""
 
 
+class UnavailableWindow(RuntimeError):
+    """The search window exhausted its paced HTTP retry."""
+
+
 class Node:
     """Minimal HTML tree retaining official links and structural boundaries."""
 
@@ -133,7 +137,7 @@ def challenge_text(node):
     )
 
 
-def check_challenge(text, status=200):
+def check_challenge(text):
     """Recognize visible access interstitials before considering a retry."""
     root = PublisherHTML(text).root
     title = " ".join(n.text() for n in nodes(root, "title")).lower()
@@ -176,7 +180,7 @@ def check_challenge(text, status=200):
     )
     if security_check or title_challenge or body_challenge:
         raise AccessRestriction("Mercedes-Benz publisher access challenge")
-    if status == 200 and (body_denial or title.startswith("access denied")):
+    if body_denial or title.startswith("access denied"):
         raise Blocked("Mercedes-Benz access denied")
     return root
 
@@ -245,23 +249,25 @@ def search_url(first):
     return f"{API}/search?{encoded}"
 
 
-def _parse_page(body, first):
+def _parse_page(result, first):
     """Validate all descriptors and the complete sorted pagination window."""
+    field = "page counts"
+    offset = first
     try:
-        result = json.loads(body)["SearchResult"]
         items = result["SearchResultItems"]
         total = result["SearchResultCountAll"]
         if (
             type(total) is not int
             or total < 0
             or not isinstance(items, list)
-            or len(items) != min(100, total - first + 1)
+            or len(items) != min(100, max(0, total - first + 1))
             or type(result["SearchResultCount"]) is not int
             or result["SearchResultCount"] != len(items)
         ):
             raise ValueError()
         ids, positions, descriptors = set(), [], []
-        for item in items:
+        for offset, item in enumerate(items, first):
+            field = "variant identity"
             descriptor = item["MatchedObjectDescriptor"]
             identity = str(descriptor["ID"])
             position = descriptor["PositionID"]
@@ -276,12 +282,14 @@ def _parse_page(body, first):
                 raise ValueError()
             ids.add(identity)
             positions.append(position)
-            for key in ["PositionTitle", "PositionURI", "OrganizationName"]:
+            for key in ["PositionTitle", "PositionURI"]:
+                field = key
                 if (
                     not isinstance(descriptor[key], str)
                     or not descriptor[key].strip()
                 ):
                     raise ValueError()
+            field = "PositionURI"
             uri = urllib.parse.urlsplit(descriptor["PositionURI"])
             if (
                 uri.scheme != "https"
@@ -290,6 +298,7 @@ def _parse_page(body, first):
                 or uri.password
             ):
                 raise ValueError()
+            field = "CareerLevel"
             levels = descriptor["CareerLevel"]
             if (
                 not isinstance(levels, list)
@@ -302,27 +311,38 @@ def _parse_page(body, first):
                 )
             ):
                 raise ValueError()
-            if not isinstance(descriptor["PublicationLanguage"], dict):
+            field = "PublicationLanguage"
+            if descriptor.get(field) is None:
+                descriptor[field] = {}
+            if not isinstance(descriptor[field], dict):
                 raise ValueError()
+            field = "PositionLocation"
             locations = descriptor["PositionLocation"]
             if (
                 not isinstance(locations, list)
                 or not locations
                 or any(
                     not re.fullmatch(r"[A-Z]{2}", x["CountryCode"])
-                    or not isinstance(x["CityName"], str)
+                    or (x.get("CityName") is not None
+                        and not isinstance(x["CityName"], str))
                     for x in locations
                 )
             ):
                 raise ValueError()
-            blocks = descriptor["PositionFormattedDescription"]
+            for location in locations:
+                if location.get("CityName") is None:
+                    location["CityName"] = ""
+            field = "PositionFormattedDescription"
+            blocks = descriptor[field]
             if (
                 not isinstance(blocks, list)
-                or not blocks
                 or any(
                     not isinstance(block, dict)
-                    or not isinstance(block.get("Qualifications"), str)
-                    or not isinstance(block.get("Tasks"), str)
+                    or any(
+                        block.get(key) is not None
+                        and not isinstance(block[key], str)
+                        for key in ("Tasks", "Qualifications")
+                    )
                     for block in blocks
                 )
             ):
@@ -332,15 +352,17 @@ def _parse_page(body, first):
                 "PublicationStartDate",
                 "PublicationEndDate",
             ]:
+                field = key
                 value = descriptor.get(key)
                 if value not in (None, ""):
                     datetime.fromisoformat(value.replace("Z", "+00:00"))
             descriptors.append(descriptor)
+        field = "PositionID order"
         if positions != sorted(positions):
             raise ValueError()
         return total, descriptors
     except (ValueError, KeyError, TypeError, AttributeError):
-        raise ValueError("Invalid job-search page or descriptor") from None
+        raise ValueError(f"Invalid {field} at search item {offset}") from None
 
 
 def material(descriptor):
@@ -361,7 +383,7 @@ def material(descriptor):
     descriptions = []
     for block in descriptor["PositionFormattedDescription"]:
         for field in ("Tasks", "Qualifications"):
-            root = PublisherHTML(block[field]).root
+            root = PublisherHTML(block.get(field) or "").root
             descriptions.append(root.text())
             for node in nodes(root, "a"):
                 href = node.attrs.get("href")
@@ -374,30 +396,62 @@ def material(descriptor):
     return facts
 
 
+def _page(client, stats, first):
+    """Retry an isolated response once, retaining a usable paging bound."""
+    total = None
+    for _ in range(2):
+        try:
+            body, headers = client.get(search_url(first), inventory=True)
+            stats["pages"] += 1
+            if headers.get_content_type() not in ("application/json", "text/json"):
+                raise ValueError("Expected official job-search JSON")
+            result = json.loads(body)["SearchResult"]
+            count = result["SearchResultCountAll"]
+            if type(count) is int and count >= 0:
+                total = count
+            return _parse_page(result, first)
+        except UnavailableWindow as error:
+            print(f"/search FirstItem={first}: {error}", flush=True)
+            break
+        except (KeyError, TypeError):
+            print(f"/search FirstItem={first}: invalid envelope", flush=True)
+        except ValueError as error:
+            print(f"/search FirstItem={first}: {error}", flush=True)
+    return total, None
+
+
 def _frontier(client, stats):
-    """Validate all windows, including exact overlap and stable ordering."""
+    """Scan all reachable windows and reject gaps or movement within a pass."""
     seen = {}
     total = None
     first = 1
     overlap = []
     last_position = ""
+    issue = None
+    missing = []
     while total is None or first <= total:
-        body, headers = client.get(search_url(first), inventory=True)
-        stats["pages"] += 1
-        if headers.get_content_type() not in ("application/json", "text/json"):
-            raise ValueError("Expected official job-search JSON")
-        count, descriptors = _parse_page(body, first)
-        if total is None:
+        count, descriptors = _page(client, stats, first)
+        if count is not None:
+            if total is None:
+                print(f"API inventory: {count} variants", flush=True)
+            elif count != total:
+                issue = f"Job total changed at FirstItem={first}"
             total = count
-            print(f"API inventory: {total} variants", flush=True)
+        if descriptors is None:
+            missing.append(first)
+            if total is None:
+                break
+            overlap = []
+            first += 97
+            continue
         boundary = [material(d) for d in descriptors[:len(overlap)]]
-        if count != total or boundary != overlap:
-            raise ValueError("Job total or overlap changed")
+        if boundary != overlap:
+            issue = f"Job overlap changed at FirstItem={first}"
         for descriptor in descriptors[len(overlap):]:
             identity = str(descriptor["ID"])
             position = descriptor["PositionID"]
             if identity in seen or position < last_position:
-                raise ValueError("Repeated variant or unstable job ordering")
+                issue = f"Repeated variant or unstable order at FirstItem={first}"
             seen[identity] = descriptor
             stats["records_read"] += 1
             last_position = position
@@ -405,20 +459,35 @@ def _frontier(client, stats):
             break
         overlap = [material(d) for d in descriptors[-3:]]
         first += 97
-    if len(seen) != total:
-        raise ValueError("Incomplete youth vacancy inventory")
+    if missing:
+        raise ValueError(f"Unresolved /search FirstItem offsets: {missing}")
+    if issue or len(seen) != total:
+        raise ValueError(issue or "Incomplete youth vacancy inventory")
     return seen
 
 
 def get_data(api, stats):
-    """Reconcile the complete official inventory by position."""
-    initial = _frontier(api, stats)
-    confirmed = _frontier(api, stats)
-    if initial.keys() != confirmed.keys() or any(
-        material(row) != material(confirmed[key])
-        for key, row in initial.items()
-    ):
-        raise ValueError("Job inventory changed between traversals")
+    """Require two consecutive complete, matching inventories after rotation."""
+    previous = None
+    for attempt in range(4):
+        try:
+            confirmed = _frontier(api, stats)
+        except ValueError as error:
+            print(f"Traversal {attempt + 1}: {error}", flush=True)
+            if attempt == 3:
+                raise
+            previous = None
+            continue
+        if previous is not None and previous.keys() == confirmed.keys() and all(
+            material(row) == material(confirmed[key])
+            for key, row in previous.items()
+        ):
+            break
+        if previous is not None:
+            print("Job inventory changed between traversals", flush=True)
+        previous = confirmed
+    else:
+        raise ValueError("No matching complete job inventories")
     by_position = {}
     for descriptor in confirmed.values():
         by_position.setdefault(descriptor["PositionID"], []).append(descriptor)

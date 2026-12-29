@@ -20,7 +20,7 @@ from common.robots import Blocked, Robots
 from get_data import (
     AccessRestriction, API, check_challenge, check_group_page, get_data,
     GROUP, GROUP_PAGES,
-    SOURCE_ID,
+    SOURCE_ID, UnavailableWindow,
 )
 from publish import publish, utc_now
 
@@ -116,6 +116,23 @@ def _plain_robots(text):
     return "\n".join(rules)
 
 
+def _check_response(text, inventory):
+    """Inspect JSON error messages without treating vacancy prose as a gate."""
+    if text.lstrip().startswith(("{", "[")):
+        def envelope(fields):
+            if inventory:
+                fields.pop("MatchedObjectDescriptor", None)
+            return fields
+
+        try:
+            data = json.loads(text, object_hook=envelope)
+        except json.JSONDecodeError:
+            pass
+        else:
+            text = json.dumps(data, ensure_ascii=False)
+    check_challenge(text)
+
+
 class PublisherClient(Client):
     """Check each response on the approved origin and route."""
 
@@ -170,10 +187,11 @@ class PublisherClient(Client):
                             and headers.get_content_type() == "text/plain"):
                         text = _plain_robots(text)
                         body = text.encode("utf-8")
-                    is_json = text.lstrip().startswith(("{", "["))
-                    if status != 200 or not inventory or not is_json:
-                        check_challenge(text, status)
-                    if status == 503 and not attempt:
+                    _check_response(text, inventory)
+                    transient = status in (500, 502, 503, 504)
+                    if not inventory and self.rules is not None:
+                        transient |= status in (404, 410)
+                    if transient and not attempt:
                         self.limiter.retry_at = max(
                             self.limiter.retry_at, time.time() + 30
                         )
@@ -219,7 +237,11 @@ class PublisherClient(Client):
         self.rules.check(url)
         status, headers, body = self._request(url, inventory=True)
         print(f"HTTP {status} /search", flush=True)
+        if status in (500, 502, 503, 504):
+            raise UnavailableWindow(f"HTTP {status} after retry")
         if status != 200:
+            if status in (404, 410):
+                raise ValueError(f"HTTP {status} at {self.host}/search")
             raise RuntimeError(f"HTTP {status} at {self.host}/search")
         return body.decode("utf-8-sig"), headers
 
@@ -240,9 +262,20 @@ def _collect(result, timer):
     try:
         group = _access(GROUP, timer)
         for url in GROUP_PAGES:
-            body, headers = group.get(url)
-            result["stats"]["pages"] += 1
-            check_group_page(url, body, headers)
+            try:
+                body, headers = group.get(url)
+                result["stats"]["pages"] += 1
+                check_group_page(url, body, headers)
+            except Blocked as error:
+                if not str(error).startswith("robots.txt disallows"):
+                    raise
+                result["group_restriction"] = str(error)
+                print(f"Group path skipped: {error}", flush=True)
+            except (ValueError, RuntimeError) as error:
+                if not re.match(r"HTTP (404|410) at ", str(error)):
+                    raise
+                result["group_restriction"] = str(error)
+                print(f"Group page unavailable: {error}", flush=True)
     except AccessRestriction:
         raise
     except Blocked as error:

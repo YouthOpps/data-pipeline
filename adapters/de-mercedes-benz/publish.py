@@ -58,6 +58,12 @@ def _deadline(variants):
     return next(iter(deadlines), None)
 
 
+def _position_id(position):
+    return hashlib.sha256(
+        (SOURCE_ID + "|mercedes-public-position|" + position).encode()
+    ).hexdigest()[:24]
+
+
 def _record(variants):
     """Normalize the current publisher fields for a single position."""
     selected = next(
@@ -158,9 +164,7 @@ def _record(variants):
             for url in material(descriptor)["criteria"]
         )
     return {
-        "id": hashlib.sha256(
-            (SOURCE_ID + "|mercedes-public-position|" + position).encode()
-        ).hexdigest()[:24],
+        "id": _position_id(position),
         "title": title,
         "url": selected["PositionURI"],
         "source": SOURCE_ID,
@@ -232,15 +236,24 @@ def _records(outcome, previous, checked):
             and str(row.get("ApplicationStatus", "")).casefold() != "closed"
             and not _expired(_deadline([row]), now)
         ]
-        if not active:
-            continue
-        record = _record(active)
-        identity = record["id"]
+        identity = _position_id(variants[0]["PositionID"])
+        old = previous.get(identity, {})
+        if active:
+            record = _record(active)
+        else:
+            # Only transfer an established position deadline to the shared
+            # retention path. A closure alone supplies no date.
+            if not old:
+                continue
+            deadline = _deadline(variants)
+            if not _expired(deadline, now):
+                continue
+            record = _record(variants)
+            record["status"] = "expired"
         if identity in records:
             raise ValueError("Duplicate Mercedes-Benz position")
         if re.search(r"<[^>]+>|[\x00-\x1f\x7f]", record["summary"]):
             raise ValueError("Invalid factual summary")
-        old = previous.get(identity, {})
         before = {key: value for key, value in old.items() if key not in TIMES}
         updated = old.get("updated_at") if before == record else checked
         record.update(
@@ -251,7 +264,9 @@ def _records(outcome, previous, checked):
             last_checked_at=checked,
         )
         records[identity] = record
-    outcome["stats"]["excluded"] = len(outcome["rows"]) - len(records)
+    outcome["stats"]["excluded"] = len(outcome["rows"]) - sum(
+        record["status"] != "expired" for record in records.values()
+    )
     return [records[key] for key in sorted(records)]
 
 
@@ -292,7 +307,7 @@ def publish(outcome):
         "last_checked_at": checked if success else old.get("last_checked_at"),
         "record_count": count,
         "message": (
-            f"Collected {count} current Mercedes-Benz vacancies" if success
+            "Mercedes-Benz vacancy inventory refreshed" if success
             else "Last good Mercedes-Benz records retained"
         ),
         "error": outcome.get("error"),
@@ -306,6 +321,8 @@ def publish(outcome):
         if outcome.get("publisher_refusal"):
             metadata["publisher_refusal"] = outcome["publisher_refusal"]
     files["metadata.json"] = metadata
-    outcome["revision"] = data_source.commit(SOURCE_ID, baseline, files)
+    outcome["revision"] = data_source.commit(
+        SOURCE_ID, baseline, files, date_zone=data_source.LATEST_DAY
+    )
     if success:
-        outcome["stats"]["published"] = count
+        outcome["stats"]["published"] = metadata["record_count"]
