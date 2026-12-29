@@ -13,6 +13,7 @@ import time
 from urllib.error import HTTPError
 import urllib.parse
 from urllib.request import Request
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.rate_limit import _retry_delay
@@ -149,7 +150,10 @@ class Publisher(Client):
                     data = response.read()
                     if (data.startswith(b"\x1f\x8b")
                             or response.headers.get("Content-Encoding") == "gzip"):
-                        data = gzip.decompress(data)
+                        try:
+                            data = gzip.decompress(data)
+                        except zlib.error as error:
+                            raise gzip.BadGzipFile("Invalid gzip stream") from error
                     if re.search(
                             rb"<(?:title|h1)\b[^>]*>\s*(?:access denied|request blocked|"
                             rb"verify (?:that )?you are human|checking your browser|"
