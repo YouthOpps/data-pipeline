@@ -30,6 +30,9 @@ links to the notice. The study office has a separate notice above the pager.
 On a missed page the collector follows other advertised pager links and
 retries the gap under the same budget. It checks contiguous card ranges
 along the next links and refreshes a changed archive once.
+The collector follows the active pager even when a card lacks a link.
+If the retry leaves a gap, it still checks readable notices from that page
+and other advertised pages. Only a complete inventory can replace records.
 [Run 52509611343](https://github.com/YouthOpps/data-pipeline/actions/runs/52509611343)
 showed a smaller total on the first page than on every continuation.
 The collector checks the terminal count and rejects overlapping cards across
