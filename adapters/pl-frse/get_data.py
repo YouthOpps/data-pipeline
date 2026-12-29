@@ -644,45 +644,62 @@ def content_blocks(root):
     return result or ([root.text()] if root.text() else [])
 
 
-def discovered_link(base, href, gaps, label):
-    """Validate a publisher link without logging its query."""
+def discovered_link(base, href):
+    """Resolve a link for scope selection without assuming it is required."""
     try:
-        if re.search(r"[\x00-\x1f\\]|%(?![0-9a-fA-F]{2})", href):
+        return absolute_link(base, href)
+    except ValueError:
+        return None
+
+
+def selected_target(href, link, gaps, label):
+    """Validate only selected targets, without logging their queries."""
+    if link and urllib.parse.urlsplit(link).path.lower().endswith(".pdf"):
+        return None
+    try:
+        if not link or re.search(r"[\x00-\x1f\\]|%(?![0-9a-fA-F]{2})", href):
             raise ValueError("Malformed link")
         raw = urllib.parse.urlsplit(href)
         urllib.parse.unquote(raw.path, errors="strict")
         if re.search(r"%2f|%5c|%00|%2e", raw.path, re.I):
             raise ValueError("Ambiguous path")
-        link = absolute_link(base, href)
-        parts = urllib.parse.urlsplit(link)
-        if parts.scheme in ("http", "https") and not parts.hostname:
-            raise ValueError("Missing hostname")
-        return link
-    except ValueError:
-        gaps.append(label + ": invalid link")
-        return None
-
-
-def selected_target(link, gaps, label):
-    """Check only links selected for collection."""
-    try:
         return public_url(link)
-    except AdapterError:
+    except (ValueError, AdapterError):
         gaps.append(label + ": rejected detail route")
         return None
 
 
-def material_links(root, url, gaps=None, label=None):
-    links = set()
-    for node in nodes(root, "a"):
-        href = node.attrs.get("href", "").strip()
+def is_navigation(node):
+    """Exclude site navigation while retaining article and card headlines."""
+    return (node.tag in ("nav", "footer", "aside")
+            or node.attrs.get("role") in ("navigation", "banner")
+            or re.search(r"\b(?:menu|nav|navigation|footer|breadcrumb)\b",
+                         node.attrs.get("class", ""), re.I))
+
+
+def content_anchors(root):
+    """Keep discovery within substantive content, including nested cards."""
+    if is_navigation(root):
+        return
+    if root.tag == "a":
+        yield root
+    for child in root.children:
+        if isinstance(child, Node):
+            yield from content_anchors(child)
+
+
+def link_pairs(root, url):
+    for node in content_anchors(root):
+        href = node.attrs.get("href", "")
         if not href:
             continue
-        link = (absolute_link(url, href) if gaps is None else
-                discovered_link(url, href, gaps, label))
+        link = discovered_link(url, href)
         if link and urllib.parse.urlsplit(link).scheme in ("http", "https"):
-            links.add(link)
-    return sorted(links)
+            yield href, link
+
+
+def material_links(root, url):
+    return sorted({link for _, link in link_pairs(root, url)})
 
 
 def read_html(url, *, inventory=False):
@@ -956,17 +973,17 @@ def calendar_links(root, gaps, label):
     links = set()
     for index, article in enumerate(nodes(root, "article"), 1):
         candidates = set()
-        for node in nodes(article, "a"):
+        for node in content_anchors(article):
             href = node.attrs.get("href")
             if not href:
                 continue
-            link = discovered_link(SOURCE_URL, href, gaps, label)
+            link = discovered_link(SOURCE_URL, href)
             if not link:
                 continue
             parsed = urllib.parse.urlsplit(link)
             if parsed.netloc == "www.frse.org.pl" and parsed.path.startswith(
                     "/wydarzenia-i-szkolenia/"):
-                target = selected_target(link, gaps, label)
+                target = selected_target(href, link, gaps, label)
                 if target:
                     candidates.add(target)
         if len(candidates) != 1:
@@ -1364,12 +1381,8 @@ def programme_content(root, url):
         for child in node.children:
             if isinstance(child, str):
                 result.children.append(child)
-            elif (child.tag not in ("nav", "header", "footer", "aside",
-                                    "script", "style", "form")
-                  and child.attrs.get("role") != "navigation"
-                  and not re.search(
-                      r"\b(?:menu|nav|navigation|footer|breadcrumb)\b",
-                      child.attrs.get("class", ""), re.I)):
+            elif (child.tag not in ("script", "style", "form")
+                  and not is_navigation(child)):
                 result.children.append(copy_content(child))
         return result
 
@@ -1553,7 +1566,8 @@ def read_pages(previous):
                 for index, card in enumerate(cards, 1):
                     card_label = f"{label} card {index}"
                     titles = {node.text() for node in nodes(card, "h2")}
-                    links = material_links(card, url, gaps, card_label)
+                    pairs = list(link_pairs(card, url))
+                    links = sorted({link for _, link in pairs})
                     if len(titles) != 1 or not all(titles):
                         gaps.append(card_label + ": missing or ambiguous title")
                     else:
@@ -1563,32 +1577,32 @@ def read_pages(previous):
                         if identity not in contest_cards:
                             contest_cards.add(identity)
                             catalogues.append((title, links, card))
-                    for link in links:
-                        if (urllib.parse.urlsplit(link).netloc in {
+                    for href, link in pairs:
+                        parsed = urllib.parse.urlsplit(link)
+                        if (parsed.netloc in {
                                 "www.frse.org.pl",
                                 "erasmusplus.org.pl",
                                 "eks.org.pl",
                                 "etwinning.pl",
                                 "selfieplus.frse.org.pl",
                                 "eduinspiracje.org.pl",
-                        } and not link.lower().endswith(".pdf") and
+                        } and not parsed.path.lower().endswith(".pdf") and
                                 not re.search(
                                     r"laurea|/aktualnosci/",
-                                    urllib.parse.urlsplit(link).path,
+                                    parsed.path,
                                 )):
-                            target = selected_target(link, gaps, card_label)
+                            target = selected_target(href, link, gaps, card_label)
                             if target:
                                 discovered(target, category, url)
             else:
                 links = set()
-                for node in nodes(main, "a"):
+                for node in content_anchors(main):
                     href = node.attrs.get("href", "")
                     if href.startswith("/" + slug + "/"):
-                        link = discovered_link(url, href, gaps, label)
-                        if link:
-                            target = selected_target(link, gaps, label)
-                            if target:
-                                links.add(target)
+                        target = selected_target(
+                            href, discovered_link(url, href), gaps, label)
+                        if target:
+                            links.add(target)
                 if not links:
                     gaps.append(label + ": empty catalogue")
                     continue
@@ -1605,16 +1619,15 @@ def read_pages(previous):
     candidates[SOURCE_URL + "praca-w-frse"] = "jobs"
     # News recommendations can include rounds missing from catalogues.
     homepage = inventory_page(gaps, read, SOURCE_URL)
-    recommendations = nodes(homepage, "a") if homepage is not None else ()
+    recommendations = content_anchors(homepage) if homepage is not None else ()
     for node in recommendations:
         href = node.attrs.get("href", "")
         if href.startswith("/aktualnosci/") and _CALL_WORDS.search(
                 node.text()):
-            link = discovered_link(SOURCE_URL, href, gaps, "Homepage")
-            if link:
-                target = selected_target(link, gaps, "Homepage")
-                if target:
-                    discovered(target, "competitions", SOURCE_URL)
+            target = selected_target(
+                href, discovered_link(SOURCE_URL, href), gaps, "Homepage")
+            if target:
+                discovered(target, "competitions", SOURCE_URL)
 
     alternate_news = set()
     for link, title, source in news_candidates(read, gaps):
@@ -1663,11 +1676,11 @@ def read_pages(previous):
             continue
         main = mains[0]
         path = urllib.parse.urlsplit(url).path
-        for node in nodes(root, "a"):
+        for node in content_anchors(main):
             href = node.attrs.get("href", "")
             if not href:
                 continue
-            link = discovered_link(url, href, gaps, path)
+            link = discovered_link(url, href)
             if not link:
                 continue
             parsed = urllib.parse.urlsplit(link)
@@ -1683,12 +1696,12 @@ def read_pages(previous):
                 r"zobacz regulamin)",
                 node.text(),
                 re.I,
-            ) and node in nodes(main, "a") or re.search(
+            ) or re.search(
                 r"/konkurs-\d{4}$|/obwieszczenie-o-konkursie$", parsed.path) or
                      parsed.fragment and _CALL_WORDS.search(node.text()))
             if not (related or rules):
                 continue
-            clean = selected_target(link, gaps, path)
+            clean = selected_target(href, link, gaps, path)
             if not clean:
                 continue
             if rules:
@@ -2165,9 +2178,10 @@ def parse_inventory(pages, previous):
         links = material_links(content, url)
         if any(
                 urllib.parse.urlsplit(link).fragment and
-                public_url(link) in documents and
-                anchored_offers(detail_content(documents[public_url(link)],
-                                               public_url(link)))
+                urllib.parse.urldefrag(link).url in documents and
+                anchored_offers(detail_content(
+                    documents[urllib.parse.urldefrag(link).url],
+                    urllib.parse.urldefrag(link).url))
                 for link in links
                 if "https://" +
                 urllib.parse.urlsplit(link).netloc in ROBOTS_ORIGINS):
