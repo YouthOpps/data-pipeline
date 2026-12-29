@@ -22,13 +22,11 @@ def track_key(record):
         return title, code[1]
 
 
-def format_records(records, old, attempt, checked):
-    now = datetime.fromisoformat(checked)
-    day = now.astimezone(source.ZAGREB).date().isoformat()
-    prior = {record["id"]: record for record in old}
+def match_ids(records, prior, used_ids):
+    """Reserve exact IDs before matching unique titles, URLs and tracks."""
     old_tracks = {}
     new_tracks = {}
-    for record in old:
+    for record in prior.values():
         key = track_key(record)
         if key:
             old_tracks.setdefault(key, []).append(record)
@@ -40,8 +38,8 @@ def format_records(records, old, attempt, checked):
     prior_urls = {}
     current_urls = {}
     current_identities = {}
-    used_ids = {record["id"] for record in records if record["id"] in prior}
-    for record in old:
+    used_ids.update(record["id"] for record in records if record["id"] in prior)
+    for record in prior.values():
         identities.setdefault(
             (record["url"], folded(record["title"])), []
         ).append(record)
@@ -50,15 +48,6 @@ def format_records(records, old, attempt, checked):
         current_urls[record["url"]] = current_urls.get(record["url"], 0) + 1
         identity = (record["url"], folded(record["title"]))
         current_identities[identity] = current_identities.get(identity, 0) + 1
-    temporal = {
-        "created_at",
-        "updated_at",
-        "first_seen_at",
-        "last_seen_at",
-        "last_checked_at",
-    }
-    eligible = []
-    closed = expired = retained = 0
     for record in records:
         identity = (record["url"], folded(record["title"]))
         matches = (
@@ -83,23 +72,58 @@ def format_records(records, old, attempt, checked):
         ):
             record["id"] = matches[0]["id"]
             used_ids.add(record["id"])
-        before = prior.get(record["id"], {})
+
+
+def format_records(records, old, attempt, checked):
+    now = datetime.fromisoformat(checked)
+    day = now.astimezone(source.ZAGREB).date().isoformat()
+    prior = {record["id"]: record for record in old}
+    active = []
+    inactive = []
+    closed = expired = 0
+    for record in records:
         deadline = record.get("deadline")
-        elapsed = deadline and (
+        if deadline and (
             deadline < day if len(deadline) == 10
             else datetime.fromisoformat(deadline) < now
-        )
-        if elapsed:
+        ):
             expired += 1
-            # Pass corrected dates to shared retention under the prior ID.
-            if not before or before.get("deadline") == deadline:
-                continue
-            record["status"] = "expired"
-            retained += 1
+            inactive.append(record)
         elif record["status"] == "expired":
             closed += 1
+            inactive.append(record)
+        else:
+            active.append(record)
+
+    # A live relisting takes precedence over its elapsed archive entry.
+    used_ids = set()
+    match_ids(active, prior, used_ids)
+    historical = [r for r in inactive if r["id"] not in used_ids]
+    match_ids(historical, prior, used_ids)
+    eligible = list(active)
+    for record in historical:
+        before = prior.get(record["id"])
+        if not before:
             continue
+        deadline = record.get("deadline") or before.get("deadline")
+        if not deadline:
+            continue
+        if deadline == before.get("deadline") and (
+            record["status"] != "expired" or before["status"] == "expired"
+        ):
+            continue
+        record.update(status="expired", deadline=deadline)
         eligible.append(record)
+
+    temporal = {
+        "created_at",
+        "updated_at",
+        "first_seen_at",
+        "last_seen_at",
+        "last_checked_at",
+    }
+    for record in eligible:
+        before = prior.get(record["id"], {})
         same = {k: v for k, v in before.items() if k not in temporal} == {
             k: v for k, v in record.items() if k not in temporal
         }
@@ -111,7 +135,7 @@ def format_records(records, old, attempt, checked):
             last_checked_at=checked,
         )
     print(f"Read {len(records)}, closed {closed}, past deadline {expired}, "
-          f"corrected expired {retained}, active {len(eligible) - retained}")
+          f"expired updates {len(eligible) - len(active)}, active {len(active)}")
     return sorted(eligible, key=lambda record: record["id"])
 
 
