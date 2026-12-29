@@ -39,12 +39,14 @@ class Node:
         self.attrs = dict(attrs)
         self.children = []
 
-    def text(self):
-        if self.tag in ("script", "style"):
+    def text(self, exclude=()):
+        if self.tag in ("script", "style") or self.tag in exclude:
             return ""
         parts = []
         for child in self.children:
-            parts.append(child.text() if not isinstance(child, str) else child)
+            parts.append(
+                child if isinstance(child, str) else child.text(exclude)
+            )
         return " ".join(" ".join(parts).split())
 
     def walk(self):
@@ -475,8 +477,26 @@ def application_dates(text, context_year=None, published=None):
             resolved_changes.append((match.start(), end))
         closings.add(closing.isoformat())
     if re.search(AMENDMENT, value):
+        # A bare heading can announce the same change as the dated body.
+        heading = re.match(
+            r"^(?:as )?(candidaturas|inscricoes) "
+            r"(?:foram )?(prorrogadas|alargadas)\.\s+", value
+        )
         for change in re.finditer(AMENDMENT, value):
             if not any(a <= change.start() < b for a, b in resolved_changes):
+                if (
+                    heading and change.start() == heading.start(2)
+                    and len(closings) == len(amendments) == 1
+                    and any(
+                        value[heading.end():a] in ("", "as ")
+                        and re.match(
+                            rf"{heading[1]} (?:foram )?{heading[2]}\s+ate\b",
+                            value[a:b],
+                        )
+                        for a, b in resolved_changes
+                    )
+                ):
+                    continue
                 return set()
         if len(amendments) == 1 and len(closings) == 2:
             original = next(iter(closings - amendments))
@@ -632,9 +652,18 @@ def parse_detail(root, url, published=None):
     )
     record["summary_language"] = LANGUAGE
     year = edition_year(title, offer_units(blocks))
-    record["deadline"] = application_deadline(
-        title + ". " + text, year, published
+    # Keep the heading once and compare it with the first substantive
+    # paragraph, retaining later amendments and conflicting dates.
+    body = " ".join(
+        block.text(exclude=("h1", "nav")) for block in blocks
     )
+    body = re.sub(
+        r"\bpublicada a (?:\d{1,2} (?:de )?[a-z]+ (?:de )?20\d{2}"
+        r"|\d{1,2}/\d{1,2}/20\d{2})\b[.:]?",
+        "", folded(body),
+    ).strip()
+    notice = title.rstrip(".") + ". " + body
+    record["deadline"] = application_deadline(notice, year, published)
     if not programme and re.search(AMENDMENT, folded(title)):
         former = re.search(
             r"\binicialmente previsto para o dia (\d{1,2}) de ([a-z]+)\b", value
@@ -661,7 +690,7 @@ def parse_detail(root, url, published=None):
         )
     )
     if concluded_round or closed(
-        folded(title + ". " + text), today, record["deadline"]
+        folded(notice), today, record["deadline"]
     ):
         record["status"] = "expired"
         if record["deadline"] and "premios" in folded(title):
