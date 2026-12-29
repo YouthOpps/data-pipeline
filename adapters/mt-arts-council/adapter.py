@@ -52,6 +52,7 @@ CATEGORIES = {
     "volunteering",
 }
 FAMILY = "youthopps-artscouncilmalta-publisher-v1"
+MIN_RESPONSE_INTERVAL = 12.2
 FAMILY_SOURCES = {"mt-arts-council"}
 _REVIEWED_LOCAL_NOT_BEFORE = 1792070136.1917381
 _REVIEWED_NATIVE_STATE = {
@@ -317,7 +318,7 @@ def validate_budget(state):
         state = {
             **state,
             "schema": 2,
-            "interval": 12.1,
+            "interval": MIN_RESPONSE_INTERVAL,
             "page_interval": 30,
             "rate_failures": 0,
             "completed_at": 0,
@@ -363,6 +364,8 @@ def validate_budget(state):
         or state["inventory_completed_at"] > state["observed_at"]
     ):
         raise AdapterError("Invalid retained publisher state", "access")
+    if state["interval"] < MIN_RESPONSE_INTERVAL:
+        return {**state, "interval": MIN_RESPONSE_INTERVAL}
     return state
 
 
@@ -374,7 +377,7 @@ def empty_budget(now):
         "not_before": now,
         "starts": [],
         "blocked": False,
-        "interval": 12.1,
+        "interval": MIN_RESPONSE_INTERVAL,
         "page_interval": 30,
         "rate_failures": 0,
         "completed_at": 0,
@@ -527,7 +530,7 @@ def pace(inventory=False):
         if target > now:
             time.sleep(target - now)
         now = time.time()
-        if now + 0.001 < target:
+        if now < target:
             raise AdapterError("Publisher clock moved backwards", "access")
         state["starts"] = [v for v in starts if v > now - 60] + [now]
         state["observed_at"] = now
@@ -830,7 +833,11 @@ def check_robots(url):
     if parser is not None:
         delay = robots_directive(parser, "crawl_delay") or 0
         rate = robots_directive(parser, "request_rate")
-        spacing = max(12.1, delay, rate.seconds / rate.requests if rate else 0)
+        spacing = max(
+            MIN_RESPONSE_INTERVAL,
+            delay,
+            rate.seconds / rate.requests if rate else 0,
+        )
         with locked_budget():
             state = load_budget()
             state["interval"] = max(state["interval"], spacing)
@@ -2563,10 +2570,12 @@ def request_bytes(url, **kwargs):
             completed = time.time()
             with locked_budget():
                 state = load_budget()
-                state["completed_at"] = completed
+                state["completed_at"] = max(state["completed_at"], completed)
                 if kwargs.get("inventory"):
-                    state["inventory_completed_at"] = completed
-                state["observed_at"] = completed
+                    state["inventory_completed_at"] = max(
+                        state["inventory_completed_at"], completed
+                    )
+                state["observed_at"] = max(state["observed_at"], completed)
                 save_budget(state)
             _PUBLISHER_GATE_FAILED = False
             print(
