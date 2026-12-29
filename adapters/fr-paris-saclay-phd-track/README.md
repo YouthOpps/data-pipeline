@@ -10,8 +10,9 @@ same programme. The French page has one calendar and no pagination.
 The collector reads the visible application row and checks the submission
 heading against it. It verifies the applicant tracks, Graduate School contact,
 mentoring, master's funding and conditional doctoral contract. It excludes
-closed and expired calls. Conflicting calendars or missing essential facts
-fail the refresh. The cycle's ending year identifies the call. An unchanged
+closed calls and previously unseen expired calls. Conflicting calendars or
+missing essential facts fail the refresh. The cycle's ending year identifies
+the call. An unchanged
 record keeps its creation, first-seen and update times.
 
 The 2026–27 call offers ten places across all disciplines. Four are for
@@ -39,7 +40,10 @@ Longer publisher waits take priority. A refusal stops collection. Transient
 connection or server failures and throttling allow one paced retry.
 
 The Action saves timing before creating a publication token. `publish.py`
-commits the source pair atomically on success. A failed or blocked refresh
+commits the source pair atomically on success. The shared writer retains
+previously published calls as expired through the end of the day six calendar
+months after their deadline in UTC−12. A renewed call takes precedence.
+The published count includes retained records. A failed or blocked refresh
 updates only existing metadata and preserves the last successful records.
 The collection and formatting functions also run in memory without publication
 credentials for an authorized development check.
