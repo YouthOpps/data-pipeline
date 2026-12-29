@@ -492,21 +492,28 @@ def parse_inventory(pages):
         guidance = "https://dm.dk/om-dm/refusion/"
         if identity == "activity-fund" and guidance in pages:
             sections.append((guidance, []))
+        record = {
+            "id": hashlib.sha256(
+                (SOURCE_ID + "|" + identity).encode()
+            ).hexdigest()[:24],
+            "application_windows": [
+                {"opening": start, "deadline": end} for start, end in windows
+            ],
+        }
         if re.search(
             r"\b(?:applications (?:are |have )?closed|"
             r"ansøgning(?:en|er)? er lukket|ansøgningsperioden er slut)\b",
             text, re.I,
         ):
             print(f"Closed: {url}")
+            record["status"] = "expired"
+            records.append(record)
             continue
         if len(windows) == 1:
             opening, deadline = windows[0]
         else:
             opening, deadline = None, None
-        record = {
-            "id": hashlib.sha256(
-                (SOURCE_ID + "|" + identity).encode()
-            ).hexdigest()[:24],
+        record.update({
             "title": title,
             "url": url,
             "source": SOURCE_ID,
@@ -531,12 +538,9 @@ def parse_inventory(pages):
                 "evidence": [ATTRIBUTION, *(link for link, _ in sections)],
             },
             "deadline": deadline,
-            "application_windows": [
-                {"opening": start, "deadline": end} for start, end in windows
-            ],
             "summary": summary(identity, title, text, opening, deadline),
             "summary_language": "en",
-        }
+        })
         if category == "training" and all(
             city in text
             for city in ("Aalborg", "Aarhus", "Odense", "Copenhagen")
@@ -552,6 +556,13 @@ def parse_inventory(pages):
                    for url in ENTRY_URLS):
             raise ValueError("No programme or explicit empty inventory found")
     return records
+
+
+def travel_summary_with_window(text, opening, deadline):
+    base = text.partition(" Applications run from ")[0]
+    if opening and deadline:
+        return f"{base} Applications run from {opening} through {deadline}."
+    return base
 
 
 def summary(identity, title, text, opening, deadline):
@@ -578,9 +589,7 @@ def summary(identity, title, text, opening, deadline):
             result += " Apply before departure."
         if re.search(r"separate application|søge hver for sig", text, re.I):
             result += " Each traveller must apply separately."
-        if opening and deadline:
-            result += f" Applications run from {opening} through {deadline}."
-        return result
+        return travel_summary_with_window(result, opening, deadline)
     descriptions = {
         "activity-fund": (
             "Students can request funding for academic or social "

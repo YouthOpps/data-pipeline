@@ -18,6 +18,12 @@ The travel maximum comes from the applicant limit. Fund totals and dues
 are separate. The activity fund's relative application rule stays in the
 summary. Unknown dates remain unset. Keep a date-only closing through
 the end of the possible publisher day using UTC-12 for unknown zones.
+After a complete scan, the shared writer retains previously published
+programmes as expired for six calendar months after their closing date.
+For missing programmes, all application windows must have elapsed.
+Explicit closures use the latest verified closing date, falling back
+to the prior record when the publisher omits the date.
+A renewed programme replaces its expired record under the same ID.
 
 The host traversal covered 24 documents including both language versions,
 policy pages and the reimbursement guide. No continuation remained. The
