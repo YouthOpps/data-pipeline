@@ -12,8 +12,9 @@ canonical URLs. Collection does not infer Latvian citizenship from the host.
 
 The doctoral [funding page](https://www.rtu.lv/en/studies/doctoral-studies/scholarships-and-grants)
 has six funding sections and a separate FAQ. The parser checks the complete
-reviewed section inventory and rejects missing, duplicate or unfamiliar
-sections. The FAQ is evidence, not an award. Tuition discounts exclude
+reviewed section inventory and rejects missing, conflicting or unfamiliar
+sections. Repeated sections with the same title and normalized text count once.
+The FAQ is evidence, not an award. Tuition discounts exclude
 state-funded students and RTU employees. The EUR 140 monthly scholarship has
 state-funded study, academic progress and study-start/statutory conditions.
 RTU doctoral grants and Recovery and Resilience Mechanism grants explicitly
@@ -173,8 +174,10 @@ excluded. The doctoral date uses the end of the day in UTC-12 as a conservative
 bound. The postdoctoral closing uses its explicit offset. Record age, status
 and missing or ambiguous deadlines cannot establish expiry.
 
-A missing content page (HTTP 404 or 410) or exhausted retry on HTTP 500,
-502, 503 or 504 is logged while independent routes continue. Access refusals,
+A missing content page (HTTP 404 or 410), malformed content or redirect,
+or exhausted retry after a connection, read or HTTP 500, 502, 503 or 504
+failure is logged while independent routes continue. A timeout leaves a
+coverage gap even for the doctoral notice. Access refusals,
 challenges, policy failures and active cooldowns stop collection immediately.
 The doctoral listing independently supplies the ERDF call. When its notice
 returns 404 or 410 and the verified closing day has ended in UTC-12, the
