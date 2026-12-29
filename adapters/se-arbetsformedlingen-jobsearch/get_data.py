@@ -88,10 +88,15 @@ class JobSearch(Client):
                         raise Blocked(f"HTTP {status} at {path}")
                     if headers.get("cf-mitigated", "").lower() == "challenge":
                         raise Blocked(f"Publisher challenge at {path}")
-                    body = response.read()
-                    if response.length:
-                        raise ValueError(f"Incomplete response at {path}")
-                failed = status >= 500 or status == 429
+                    read_error = None
+                    try:
+                        body = response.read()
+                        if response.length:
+                            read_error = HTTPException("Incomplete response")
+                    except (OSError, HTTPException) as error:
+                        read_error = error
+                        body = getattr(error, "partial", b"")
+                failed = read_error is not None or status >= 500 or status == 429
             finally:
                 self._complete(inventory, failed)
             if re.search(
@@ -107,6 +112,14 @@ class JobSearch(Client):
                 body, re.I
             ):
                 raise Blocked(f"Publisher refusal at {path}")
+            if read_error is not None:
+                if attempt or isinstance(read_error, ssl.SSLError) or not (
+                        status in (200, 429) or 500 <= status < 600):
+                    raise RuntimeError(
+                        f"HTTP {status} {path} read failed "
+                        f"({type(read_error).__name__})"
+                    ) from read_error
+                continue
             if not attempt and (status == 429 or 500 <= status < 600):
                 print(f"HTTP {status} {path}, retry after {limit.retry_at}")
                 continue
@@ -200,12 +213,29 @@ def advertisement_facts(ad):
 
 def _scan(client):
     candidates = {}
+    gaps = []
     for kind in QUERY_KINDS:
+        initial_gaps = len(gaps)
         offset, total, seen = 0, None, set()
         while total is None or offset < total:
             url = search_url(kind, offset)
-            text, _ = client.get(url, inventory=True)
-            total, hits = parse_page(text, offset, total)
+            try:
+                text, _ = client.get(url, inventory=True)
+                total, hits = parse_page(text, offset, total)
+            except Blocked:
+                raise
+            except (RuntimeError, ValueError, OSError, HTTPException,
+                    LookupError) as error:
+                detail = str(error) if type(error) is RuntimeError else (
+                    type(error).__name__
+                )
+                gap = f"{kind} offset {offset} ({detail})"
+                print(f"JobSearch page failed: {gap}")
+                gaps.append(gap)
+                if total is None:
+                    break
+                offset += PAGE_SIZE
+                continue
             print(kind, offset, len(hits), total)
             for ad in hits:
                 identity = ad["id"]
@@ -227,9 +257,13 @@ def _scan(client):
                 item["documents"].add(url)
                 item["queries"].add(kind)
             offset += PAGE_SIZE
-        if len(seen) != total:
+        if len(gaps) == initial_gaps and len(seen) != total:
             raise ValueError(
                 "JobSearch advertised total was not completely retrieved")
+    if gaps:
+        raise RuntimeError(
+            f"{len(gaps)} failed JobSearch pages, first {gaps[0]}"
+        )
     return candidates
 
 
