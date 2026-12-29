@@ -1,8 +1,9 @@
 """Collect IBM's public early-career programme inventory."""
 
 import gzip
+from graphlib import CycleError, TopologicalSorter
 from html.parser import HTMLParser
-from http.client import HTTPException
+from http.client import HTTPException, InvalidURL
 import re
 import ssl
 import time
@@ -47,6 +48,8 @@ class IBMClient(Client):
                     response = self.opener.open(request, timeout=90)
                 except HTTPError as error:
                     response = error
+                except InvalidURL as error:
+                    raise AdapterError("Invalid IBM request URL") from error
                 except (OSError, HTTPException) as error:
                     reason = getattr(error, "reason", error)
                     self._backoff()
@@ -242,7 +245,7 @@ def nodes(node, tag=None, class_name=None):
         for n in node.walk()
         if (tag is None or n.tag == tag)
         and (class_name is None
-             or class_name in n.attrs.get("class", "").split())
+             or class_name in (n.attrs.get("class") or "").split())
     ]
 
 
@@ -335,7 +338,18 @@ def programme_cards(root):
     return cards
 
 
-def pagination(root, url):
+def destination(url, node, failures):
+    """Record malformed links without discarding their siblings."""
+    href = node.attrs.get("href")
+    if href:
+        try:
+            return linked_url(url, href)
+        except (AdapterError, ValueError):
+            failures.append(f"{urlsplit(url).path}: invalid IBM link")
+    return None
+
+
+def pagination(root, url, failures):
     links = set()
     total = 1
     for node in root.walk():
@@ -344,16 +358,20 @@ def pagination(root, url):
             node.tag == "a"
             and re.fullmatch(r"next(?: page)?", node.text(), re.I)
         ):
-            target = linked_url(url, node.attrs.get("href", ""))
-            if not target or target == url:
-                raise AdapterError("Unresolved IBM listing pagination")
-            links.add(target)
+            target = destination(url, node, failures)
+            if target:
+                links.add(target)
+            else:
+                failures.append(f"{urlsplit(url).path}: unresolved next page")
         for key in ("data-pagescount", "data-page-count"):
             count = node.attrs.get(key)
             if count:
-                if not count.isdecimal():
-                    raise AdapterError("Invalid IBM page count")
-                total = max(total, int(count))
+                try:
+                    if not count.isdecimal():
+                        raise ValueError
+                    total = max(total, int(count))
+                except ValueError:
+                    failures.append(f"{urlsplit(url).path}: invalid page count")
     return links, total
 
 
@@ -368,41 +386,44 @@ def discover_programmes(read):
         terms.text(), re.I,
     ):
         raise Blocked("IBM terms prohibit crawling")
+    failures = []
     hubs = {
-        linked_url(SOURCE_URL, node.attrs["href"])
+        destination(SOURCE_URL, node, failures)
         for node in nodes(home, "a")
-        if node.attrs.get("href")
-        and re.search(r"entry[- ]level", node.text(), re.I)
+        if re.search(r"entry[- ]level", node.text(), re.I)
     }
     hubs.discard(None)
     if not hubs:
         raise AdapterError("IBM early-career hub not discovered")
     listings = {}
     seen_cards = {}
-    failures = []
     failed_listings = set()
 
     def listing(url):
         if url in listings:
             return listings[url]
         root = read(url, inventory=True)
-        cards = programme_cards(root)
+        try:
+            cards = programme_cards(root)
+        except AdapterError as error:
+            failures.append(f"{urlsplit(url).path}: {error}")
+            cards = []
         print(f"{urlsplit(url).path}: {len(cards)} programme cards")
         for card in cards:
-            try:
-                targets = {
-                    linked_url(url, node.attrs["href"])
-                    for node in nodes(card, "a")
-                    if node.attrs.get("href")
-                }
-                targets.discard(None)
-                target = one(list(targets), "public programme card destination")
-            except (AdapterError, ValueError) as error:
-                failures.append(f"{urlsplit(url).path}: {error}")
+            targets = {
+                destination(url, node, failures) for node in nodes(card, "a")
+            }
+            targets.discard(None)
+            if len(targets) != 1:
+                failures.append(f"{urlsplit(url).path}: unresolved programme card")
                 continue
+            target = targets.pop()
             programmes.setdefault(target, {target})
-            seen_cards.setdefault(target, []).append(card.text())
-        listings[url] = pagination(root, url)
+            descriptions = seen_cards.setdefault(target, [])
+            description = card.text()
+            if description not in descriptions:
+                descriptions.append(description)
+        listings[url] = pagination(root, url, failures)
         return listings[url]
 
     for hub in sorted(hubs):
@@ -419,18 +440,23 @@ def discover_programmes(read):
                 targets, total = listing(url)
             except (Blocked, Throttled):
                 raise
-            except (RuntimeError, ValueError, LookupError) as error:
+            except (RuntimeError, ValueError, LookupError, EOFError) as error:
                 failed_listings.add(url)
                 reason = f"{urlsplit(url).path}: {error}"
                 print(f"Failed {reason}")
                 failures.append(reason)
                 continue
             expected = max(expected, total)
-            if targets & (visited | frontier):
-                failures.append("Repeated IBM listing page")
             frontier.update(targets - visited)
         if len(visited) < expected:
             failures.append("Incomplete IBM listing pagination")
+
+    # Shared successors are valid. Only a cycle repeats a pagination path.
+    try:
+        graph = {url: targets for url, (targets, _) in listings.items()}
+        TopologicalSorter(graph).prepare()
+    except CycleError:
+        failures.append("Repeated IBM listing page")
 
     pending = set(programmes)
     scanned = set()
@@ -445,20 +471,13 @@ def discover_programmes(read):
             body = article_body(root) if "/blog/" in url else root
         except (Blocked, Throttled):
             raise
-        except (RuntimeError, ValueError, LookupError) as error:
+        except (RuntimeError, ValueError, LookupError, EOFError) as error:
             reason = f"{urlsplit(url).path}: {error}"
             print(f"Failed {reason}")
             failures.append(reason)
             continue
         for node in nodes(body, "a"):
-            href = node.attrs.get("href")
-            if not href:
-                continue
-            try:
-                target = linked_url(url, href)
-            except (AdapterError, ValueError) as error:
-                failures.append(f"{urlsplit(url).path}: {error}")
-                continue
+            target = destination(url, node, failures)
             if not target or target == url or "/blog/" not in target:
                 continue
             if not re.search(
