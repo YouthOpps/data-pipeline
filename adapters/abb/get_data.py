@@ -12,6 +12,7 @@ import xml.etree.ElementTree as ET
 from urllib.error import HTTPError
 from urllib.parse import quote, unquote, urlsplit
 from urllib.request import Request
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.rate_limit import RateLimit
@@ -158,8 +159,11 @@ class Careers(Client):
                     if headers.get("Content-Length") and len(body) != int(
                             headers["Content-Length"]):
                         raise RuntimeError(f"Truncated response at {path}")
-                    if headers.get("Content-Encoding") == "gzip":
-                        body = gzip.decompress(body)
+                    if headers.get("Content-Encoding", "").lower() == "gzip":
+                        try:
+                            body = gzip.decompress(body)
+                        except (EOFError, zlib.error) as error:
+                            raise ValueError(f"Invalid gzip at {path}") from error
                     if challenge(body, status):
                         raise Blocked(f"Publisher challenge at {path}")
                     if (not inventory and status in (404, 410)
@@ -176,32 +180,42 @@ JOB_PATH = re.compile(r"/us/en/job/((?:JR)?[0-9]+)/([^/?#]+)")
 PARTITION_PATH = re.compile(r"/us/en/sitemap[1-9][0-9]*\.xml")
 
 
-def locations(document, root_name, entry_name):
-    root = ET.fromstring(document)
+def locations(document, root_name, entry_name, errors):
+    try:
+        root = ET.fromstring(document)
+    except (ET.ParseError, ValueError):
+        errors.append("Malformed ABB sitemap XML")
+        return
     if root.tag != NS + root_name:
-        raise ValueError("Unexpected ABB sitemap format")
+        errors.append("Unexpected ABB sitemap format")
+        return
     for entry in root:
         locs = entry.findall(NS + "loc")
-        if entry.tag != NS + entry_name or len(locs) != 1 or not locs[0].text:
-            raise ValueError("Malformed ABB sitemap location")
+        if (entry.tag != NS + entry_name or len(locs) != 1
+                or len(locs[0]) or not (locs[0].text or "").strip()):
+            errors.append("Malformed ABB sitemap location")
+            continue
         yield locs[0].text.strip()
 
 
-def collect_catalog(client, index):
-    pages = list(locations(index, "sitemapindex", "sitemap"))
-    if not pages or len(set(pages)) != len(pages):
-        raise ValueError("Missing or repeated ABB sitemap partition")
+def collect_catalog(client, index, errors):
     partitions = {}
-    for url in pages:
-        route = urlsplit(url)
-        if (route.scheme != "https" or route.netloc != HOST or route.query
-                or route.fragment or not PARTITION_PATH.fullmatch(route.path)):
-            raise ValueError("Unexpected ABB sitemap partition")
-        partitions[route.path] = (url,)
-    return fetch_documents(client, partitions, inventory=True)
+    origin = f"https://{HOST}"
+    for url in locations(index, "sitemapindex", "sitemap", errors):
+        path = url.removeprefix(origin)
+        if path == url or not PARTITION_PATH.fullmatch(path):
+            errors.append("Unexpected ABB sitemap partition")
+            continue
+        partitions[path] = (url,)
+    if not partitions:
+        errors.append("Missing ABB sitemap partitions")
+    return fetch_documents(client, partitions, errors, inventory=True)
 
 
 def canonical_job(url):
+    if not isinstance(url, str) or re.search(
+            r"[\x00-\x1f\x7f?#\\]|%(?![0-9a-fA-F]{2})", url):
+        raise ValueError("Unexpected ABB job URL")
     route = urlsplit(url)
     match = JOB_PATH.fullmatch(route.path)
     if (route.scheme != "https" or route.netloc != HOST or not match
@@ -215,22 +229,29 @@ def discovery(value):
                           re.I))
 
 
-def inventory(documents):
+def inventory(documents, errors):
     jobs = {}
     urls = set()
     for page, (document, _) in documents.items():
-        entries = list(locations(document, "urlset", "url"))
+        entries = list(locations(document, "urlset", "url", errors))
         print(page, len(entries), "URLs")
         if not entries:
-            raise ValueError("Empty ABB sitemap partition")
+            errors.append(f"Empty ABB sitemap partition {page}")
         for url in entries:
             urls.add(url)
-            if not urlsplit(url).path.startswith("/us/en/job/"):
+            try:
+                route = urlsplit(url)
+                if not route.scheme or not route.hostname:
+                    raise ValueError("Invalid ABB sitemap URL")
+                if not route.path.startswith("/us/en/job/"):
+                    continue
+                native, address = canonical_job(url)
+            except ValueError:
+                errors.append(f"Invalid ABB URL in {page}")
                 continue
-            native, address = canonical_job(url)
             jobs.setdefault(native, set()).add(address)
     if not jobs:
-        raise ValueError("No jobs in ABB sitemap")
+        errors.append("No jobs in ABB sitemap")
     print(len(urls), "unique URLs", len(jobs), "jobs")
     return jobs
 
@@ -252,9 +273,8 @@ def candidate_jobs(jobs, previous=()):
     return candidates
 
 
-def fetch_documents(client, candidates, inventory=False):
+def fetch_documents(client, candidates, errors, inventory=False):
     documents = {}
-    errors = []
     for key, urls in candidates.items():
         for url in urls:
             try:
@@ -275,10 +295,7 @@ def fetch_documents(client, candidates, inventory=False):
                     raise
                 print(key, type(error).__name__)
         else:
-            errors.append(key)
-    if errors:
-        scope = "sitemap partitions" if inventory else "details"
-        raise RuntimeError(f"Incomplete ABB {scope}: " + ", ".join(errors))
+            errors.append(f"Unavailable ABB document {key}")
     return documents
 
 
@@ -415,9 +432,7 @@ def parse_detail(key, document, headers):
                 location="; ".join(sorted(locations))), "US opening"
 
 
-def reconcile(candidates, documents, closing, previous=()):
-    if candidates != candidate_jobs(inventory(closing), previous):
-        raise ValueError("Discovery inventory changed during collection")
+def reconcile(candidates, documents):
     postings = {}
     for key in candidates:
         posting, reason = documents[key]
@@ -429,10 +444,15 @@ def reconcile(candidates, documents, closing, previous=()):
 
 def get_data(client, previous=()):
     client.check_robots(client.check_access())
-    pages = collect_catalog(client, client.get(SOURCE_URL, True)[0])
-    candidates = candidate_jobs(inventory(pages), previous)
-    documents = fetch_documents(client, candidates)
-    closing = collect_catalog(client, client.get(SOURCE_URL, True)[0])
+    errors = []
+    pages = collect_catalog(client, client.get(SOURCE_URL, True)[0], errors)
+    candidates = candidate_jobs(inventory(pages, errors), previous)
+    documents = fetch_documents(client, candidates, errors)
+    closing = collect_catalog(client, client.get(SOURCE_URL, True)[0], errors)
     if pages.keys() != closing.keys():
-        raise ValueError("ABB sitemap partitions changed")
-    return reconcile(candidates, documents, closing, previous)
+        errors.append("ABB sitemap partitions changed")
+    if candidates != candidate_jobs(inventory(closing, errors), previous):
+        errors.append("Discovery inventory changed during collection")
+    if errors:
+        raise RuntimeError(f"Incomplete ABB scan ({len(errors)}): {errors[0]}")
+    return reconcile(candidates, documents)
