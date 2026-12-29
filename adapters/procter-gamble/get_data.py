@@ -9,6 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request
 import xml.etree.ElementTree as ET
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.rate_limit import RateLimit, _retry_delay
@@ -18,6 +19,7 @@ WEBSITE = "https://www.pgcareers.com/us/en"
 SOURCE_URL = WEBSITE + "/sitemap.xml"
 JOB_PATH = re.compile(r"/us/en/job/(R[0-9]+)/([^/?#]+)")
 NS = "{http://www.sitemaps.org/schemas/sitemap/0.9}"
+READ_ERRORS = (ValueError, RuntimeError, OSError, HTTPException, LookupError)
 
 
 class Withdrawn(Exception):
@@ -111,8 +113,11 @@ class Careers(Client):
                     body = response.read()
                     if response.length:
                         raise HTTPException(f"Truncated response at {path}")
-                    if body.startswith(b"\x1f\x8b"):
+                    encoding = headers.get("Content-Encoding", "").lower()
+                    if body.startswith(b"\x1f\x8b") or encoding == "gzip":
                         body = gzip.decompress(body)
+            except (EOFError, zlib.error) as error:
+                raise HTTPException(f"Invalid gzip at {path}") from error
             finally:
                 rate.complete(inventory)
             visible = re.sub(
@@ -145,6 +150,7 @@ def job_url(url):
     match = JOB_PATH.fullmatch(parts.path)
     if (parts.scheme != "https" or parts.netloc != "www.pgcareers.com"
             or parts.query or parts.fragment or not match
+            or re.search(r"[\x00-\x1f\x7f]", url)
             or re.search(r"%(?![0-9A-Fa-f]{2})", parts.path)):
         raise ValueError("Invalid P&G requisition URL")
     return match[1], quote(url, safe="/%:@!$&'()*+,;=-._~")
@@ -156,19 +162,34 @@ def inventory(client):
     if root.tag != NS + "urlset":
         raise ValueError("Unexpected US sitemap")
     jobs = {}
-    for entry in root:
-        locs = entry.findall(NS + "loc")
-        if entry.tag != NS + "url" or len(locs) != 1 or not locs[0].text:
-            raise ValueError("Incomplete US sitemap entry")
-        url = locs[0].text.strip()
-        if urlsplit(url).path.startswith("/us/en/job/"):
-            key, address = job_url(url)
+    errors = []
+    conflicts = set()
+    for index, entry in enumerate(root, 1):
+        locs = {(loc.text or "").strip() for loc in entry.findall(NS + "loc")}
+        if entry.tag != NS + "url" or len(locs) != 1:
+            errors.append(f"Invalid sitemap entry {index}")
+        for url in sorted(locs):
+            try:
+                parts = urlsplit(url)
+                if not parts.netloc or not parts.scheme:
+                    raise ValueError("Missing origin")
+                if not parts.path.startswith("/us/en/job/"):
+                    continue
+                key, address = job_url(url)
+            except ValueError:
+                errors.append(f"Invalid sitemap URL at entry {index}")
+                continue
             if jobs.setdefault(key, address) != address:
-                raise ValueError(f"Conflicting URLs for {key}")
+                conflicts.add(key)
+    for key in sorted(conflicts):
+        del jobs[key]
+        errors.append(f"Conflicting URLs for {key}")
+    for error in errors:
+        print(error, flush=True)
     if not jobs:
         raise ValueError("No requisitions in US sitemap")
     print(len(root), "URLs", len(jobs), "jobs", flush=True)
-    return jobs
+    return jobs, errors
 
 
 def collect_details(client, pending, pages):
@@ -182,7 +203,7 @@ def collect_details(client, pending, pages):
             pages[key] = None
         except Blocked:
             raise
-        except (ValueError, RuntimeError, OSError, HTTPException) as error:
+        except READ_ERRORS as error:
             reason = str(error) if isinstance(error, RuntimeError) else (
                 type(error).__name__
             )
@@ -196,23 +217,40 @@ def collect_details(client, pending, pages):
 
 def get_data(client):
     """Reconcile the latest sitemap with details read at its exact URLs."""
-    jobs = inventory(client)
-    pending = jobs
+    jobs, _ = inventory(client)
     pages = {}
+    removed = {}
     for _ in range(3):
+        pending = {
+            key: url for key, url in jobs.items() if key not in pages
+        }
         collect_details(client, pending, pages)
-        current = inventory(client)
+        try:
+            current, errors = inventory(client)
+        except Blocked:
+            raise
+        except READ_ERRORS + (ET.ParseError,) as error:
+            reason = str(error) if isinstance(error, RuntimeError) else (
+                type(error).__name__
+            )
+            print("Sitemap recheck failed", reason, flush=True)
+            errors = [f"Sitemap recheck failed: {reason}"]
+            continue
         for key in list(pages):
             if current.get(key) != jobs[key]:
+                if key not in current:
+                    removed[key] = (jobs[key], pages[key])
                 del pages[key]
         pending = {
             key: url for key, url in current.items() if key not in pages
         }
         print("Removed", len(jobs.keys() - current.keys()),
               "pending", len(pending), flush=True)
-        if not pending:
+        if not pending and not errors:
             if not any(pages.values()):
                 raise RuntimeError("No readable P&G job pages")
-            return current, pages
+            return current, pages, removed
         jobs = current
+    if errors:
+        raise RuntimeError(errors[0])
     raise RuntimeError(f"Unresolved requisitions: {', '.join(pending)}")
