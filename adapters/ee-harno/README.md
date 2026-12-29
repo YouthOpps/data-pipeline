@@ -47,9 +47,10 @@ offers alongside current and historical application windows.
    English and Estonian variants, programme details and
    pagination until the queue is empty. Canonical aliases share a page.
    The collector skips unrelated search, cookie and privacy navigation.
-   A repeated continuation, incomplete page or conflicting identity fails
-   the refresh. After a transient failure, other permitted pages can still
-   be read, but the incomplete scan cannot replace the previous records.
+   Identical pager links count once. A malformed link or unreadable page
+   leaves other permitted links and queued pages available for collection.
+   An unresolved funding link, missing page, repeated cursor or conflicting
+   identity prevents replacement of the previous records.
 4. Publication validates and formats the source records, then commits
    `datas/ee-harno/data.json` and `metadata.json` together. An incomplete
    collection preserves the previous data and success time. Failure writes
@@ -85,8 +86,10 @@ the publisher explicitly closes it. Kristjan mobility rounds retain distinct
 identities. The collector preserves existing aliases and programme hashes.
 On a complete refresh, publication retains previously published calls with
 elapsed deadlines as expired for six calendar months. For programmes with
-multiple elapsed windows, the last closing date governs retention. Renewals
-take precedence. The published count includes retained records.
+multiple windows, the last closing date governs retention. If a closure
+omits the deadline, publication uses the previously verified deadline for
+that ID. Renewals take precedence. The published count includes retained
+records.
 Publication carries forward creation and first-seen timestamps by ID.
 For returning IDs absent from the current pair, timestamps come from
 source revisions `98eb83ef` and `c07de516`. The Kristjan Jaak mobility
