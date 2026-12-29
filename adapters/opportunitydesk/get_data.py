@@ -17,7 +17,7 @@ WEBSITE = "https://opportunitydesk.org/"
 ENTRY = WEBSITE + "feed/"
 API_REL = "https://api.w.org/"
 EDITORIAL = {"our blog", "blog", "general tips", "how-to", "success stories",
-             "young person of the month"}
+             "young person of the month", "uncategorized"}
 
 
 def _text(value):
@@ -544,6 +544,17 @@ ONGOING = re.compile(
     r"|(?:applications? )?open until filled)\b", re.I)
 NO_FIXED_DEADLINE = re.compile(
     r"\b(?:deadline:?\s+none|no fixed application deadline)\b", re.I)
+INVITATION = re.compile(
+    r"\b(?:applications?|submissions?|nominations?) (?:are )?(?:now )?"
+    r"(?:open|invited|being accepted|being sought)\b"
+    r"|\b(?:invites?|inviting|seeking|accepting) (?:applications?|submissions?"
+    r"|nominations?|applicants?)\b"
+    r"|\b(?:apply now|apply here|apply by|call for (?:applications?|proposals?"
+    r"|submissions?|nominations?))\b"
+    r"|\b(?:submit|send|email|upload) (?:your |their |a )?"
+    r"(?:cv|résumé|resume|application|proposal|nomination|portfolio)\b"
+    r"|\bhow to apply\b.{0,160}\b(?:application (?:form|portal)|submit|complete"
+    r"|send|register|email|upload)\b", re.I)
 
 
 def _day(raw):
@@ -669,7 +680,7 @@ _LATER_INTAKE = re.compile(
     r"|applications? (?:open|reopen|are accepted|are invited) annually)\b", re.I)
 
 
-def _past_placement(title, blocks, now):
+def _past_placement(title, blocks, now, recurring):
     """Require the article to tie the advertised placement to one past term."""
     terms = list(_TERM.finditer(title))
     kinds = set(re.findall(rf"\b{_PLACEMENT_TYPE}\b", title.lower()))
@@ -698,6 +709,16 @@ def _past_placement(title, blocks, now):
             text, re.I):
         if (match[1] or match[2]).lower() != season:
             return False
+    if recurring:
+        # A rolling process is limited to the old term only when explicitly
+        # attached to that placement. General rolling intake stays eligible.
+        scoped = re.compile(
+            rf"applications? for (?:the )?(?:{period} {placement}"
+            rf"|{season} {placement} {year}) (?:are |were )?"
+            r"(?:accepted|reviewed|considered) on a rolling basis[.]?", re.I)
+        return (any(scoped.fullmatch(line) for line in blocks)
+                and all(scoped.fullmatch(line) for line in blocks
+                        if ONGOING.search(line) or INVITATION.search(line)))
     # A season mentioned in a biography or an earlier edition is insufficient.
     schedule = re.compile(
         rf"(?:the )?(?:applications? (?:are (?:open|invited|being accepted) )?"
@@ -800,6 +821,9 @@ _ROLE = re.compile(
     r"|administrator|editor|developer|accountant|lead|expert)\b", re.I)
 _HOST = re.compile(
     r"\b(?:at|with) ((?:[A-Z][\w&.-]*)(?:\s+(?:of|and|the|[A-Z][\w&.-]*))*)")
+_MULTI_EMPLOYER = re.compile(
+    r"\b(?:at|across) (?:[\w-]+ ){0,3}(?:organi[sz]ations|companies"
+    r"|institutions|universities|employers)\b", re.I)
 
 
 def _role_host(heading):
@@ -809,12 +833,13 @@ def _role_host(heading):
     return None
 
 
-def _numbered_collection(title, article, count, shared_target, labels, diagnostics):
+def _numbered_collection(title, article, count, targets, labels, diagnostics):
     """Corroborate a collection title with its advertised numbered entries."""
     # A single employer may list several roles under one recruitment call.
     if re.search(r"\b(?:at|with)\s+(?!.*\b(?:organi[sz]ations|companies"
                  r"|institutions|universities|employers)\b)", title, re.I):
         return False, "single employer"
+    shared_target = len(targets) == 1 and sum(targets.values()) >= 2
     entries = {}
     current = None
     for line in article.blocks:
@@ -833,6 +858,8 @@ def _numbered_collection(title, article, count, shared_target, labels, diagnosti
     providers = set()
     linked = set()
     named = set()
+    listings = set()
+    hosted = 0
     for lines in entries.values():
         label = lines[0].strip()
         if not label:
@@ -847,6 +874,12 @@ def _numbered_collection(title, article, count, shared_target, labels, diagnosti
                             r"|follow|upload|download|visit|see)\b", heading, re.I)):
             continue
         named.add(heading.casefold())
+        # A collection needs actual offer names, not repeated category labels.
+        if (_ROLE.search(heading) and len(heading.split()) >= 2
+                and not re.search(r"\b(?:tracks?|themes?|benefits?|criteria"
+                                  r"|conditions|funding|places?|slots?|streams?"
+                                  r"|categories|options|components)\b", heading, re.I)):
+            listings.add(heading.casefold())
         if re.search(instruction, " ".join(lines), re.I):
             applications.add(heading.casefold())
         provider = re.search(
@@ -860,16 +893,27 @@ def _numbered_collection(title, article, count, shared_target, labels, diagnosti
         host = _role_host(heading)
         if host:
             providers.add(host)
+            hosted += 1
         if not host and heading.casefold() in labels:
             linked.add(labels[heading.casefold()])
     diagnostics.update(entries=len(entries), named=len(named), hosts=len(providers),
-                       linked=len(linked), instructions=len(applications))
+                       linked=len(linked), instructions=len(applications),
+                       listings=len(listings))
     if len(linked) >= 2 and not shared_target and len(named) >= 2:
         return True, None
     if len(providers) >= 2 or (len(applications) >= 2 and not shared_target):
         return True, None
     if shared_target:
         return False, "repeated application target"
+    if (_MULTI_EMPLOYER.search(title) and len(entries) == count
+            and not (len(providers) == 1 and hosted >= 2)
+            and len(listings) >= 2 and not targets and not re.search(
+                r"\b(?:single|one|same|shared|common) (?:application|deadline"
+                r"|employer|programme|program)\b|\b(?:apply once|hiring for both"
+                r"|(?:both|all) (?:roles|positions|tracks) (?:are|share|use)"
+                r"|(?:is|are) (?:hiring|recruiting)|(?:submit|send) (?:your|their) cv)\b",
+                " ".join(article.blocks), re.I)):
+        return True, None
     if len(entries) < 2:
         return False, "fewer than two numbered entries"
     return False, "numbered entries without independent evidence"
@@ -922,7 +966,7 @@ def _roundup(title, article, link, diagnostics):
               and not re.search(r"\b(?:eligibility|guidelines?|instructions?"
                                 r"|requirements?|faq|how to apply)\b", label, re.I)):
             names.add((destination, label.casefold(), section))
-    targets = {entry[:2] for entry in applications}
+    targets = Counter(entry[:2] for entry in applications)
     sections = {entry[2] for entry in applications}
     diagnostics.update(targets=len(targets))
     if len(targets) >= 2 and len(sections) >= 2:
@@ -957,9 +1001,8 @@ def _roundup(title, article, link, diagnostics):
         return "items with separate deadlines", None
     if not collection["count"]:
         return None, "uncounted collection wording"
-    shared_target = len(targets) == 1 and len(applications) >= 2
     matched, evidence = _numbered_collection(
-        title, article, int(collection["count"]), shared_target, labels, diagnostics)
+        title, article, int(collection["count"]), targets, labels, diagnostics)
     if matched:
         return "numbered listings", None
     return None, evidence
@@ -1192,7 +1235,8 @@ def get_data(client, robots_text, records):
             print(gaps[identity], flush=True)
             continue
         text = " ".join(blocks)
-        application = re.search(
+        invitation = bool(INVITATION.search(text))
+        application = invitation or NO_FIXED_DEADLINE.search(text) or re.search(
             r"\b(?:eligibility|eligible|applications?|apply|applicants?"
             r"|deadlines?|submissions?|nominations?)\b", text, re.I)
         if not application and key not in previous:
@@ -1215,8 +1259,8 @@ def get_data(client, robots_text, records):
             continue
         recurring = bool(ONGOING.search(text))
         ongoing = recurring or bool(NO_FIXED_DEADLINE.search(text))
-        if (not explicitly_closed and not choices and not recurring
-                and _past_placement(title, blocks, now)):
+        if (not explicitly_closed and not choices
+                and _past_placement(title, blocks, now, recurring)):
             placements += 1
             continue
         if (not explicitly_closed and not choices
@@ -1226,14 +1270,11 @@ def get_data(client, robots_text, records):
         if not choices and not item and not ongoing and key not in previous:
             unsupported += 1
             continue
+        # Feed membership and prior publication cannot turn advice into a call.
         editorial = EDITORIAL.intersection(tag.casefold() for tag in tags)
-        uncategorized = not (tags or post.get("categories"))
-        if not explicitly_closed and (editorial or uncategorized) and not re.search(
-                r"\b(?:how to apply|apply (?:now|here|by)|eligibility"
-                r"|applications? (?:are )?open"
-                r"|call for|deadline(?=\s*:)"
-                r"|eligible (?:candidates|applicants))\b",
-                text, re.I):
+        uncategorized = not (tags or category_ids)
+        if (not explicitly_closed and not choices and not recurring and not invitation
+                and (editorial or uncategorized or not ongoing)):
             insufficient += 1
             continue
         eligible, hosts, location = _countries(blocks)
@@ -1289,8 +1330,7 @@ def get_data(client, robots_text, records):
           f"{sum(roundups.values())} roundups, "
           f"{protected} protected posts, "
           f"{no_application} posts without application language, "
-          f"{insufficient} editorial or uncategorized posts with "
-          "insufficient application evidence, "
+          f"{insufficient} posts with insufficient invitation evidence, "
           f"{unsupported} archive entries without availability evidence, "
           f"retained {len(rows)} individual announcements", flush=True)
     return rows

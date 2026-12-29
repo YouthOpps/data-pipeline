@@ -97,6 +97,9 @@ numbered entries, including entries flattened into one paragraph. The count
 only bounds the entries checked. Distinct entries require separate application
 instructions, separate linked headings or distinct named providers. A role
 title with its employer can identify a listing without the word "job".
+Explicit multi-employer wording, a complete numbered list and distinct
+substantive role headings together can identify a roundup even without
+application links. Shared terms and a single employer protect one call.
 One link can belong to one entry.
 Repeated links to the same application do not establish separate applications.
 Single-employer recruitment and numbered application steps are insufficient.
@@ -130,7 +133,10 @@ call until all have elapsed, without assigning one date to all applicants.
 Dates covered by the website's existing Opportunity Desk review rule retain
 the reported value and receive unknown status until verified. The website
 keeps these references out of active applications. No year is inferred.
-An editorial tag alone does not exclude a genuine announcement. A missing
+Undated calls need concrete invitation evidence, rolling intake or an
+explicit no-fixed-deadline statement. Editorial and uncategorized posts
+need an invitation or rolling intake even when previously published.
+Generic application advice alone is insufficient. A missing
 date stays unknown for current feed calls and explicitly rolling or ongoing
 applications. Previously published calls still present in the archive retain
 unknown availability when they leave RSS and lack a closing date. The current
@@ -141,7 +147,9 @@ The collector requires consistent dates and retains incomplete schedules.
 For undated internships, fellowships and placements, the collector checks
 whether the article explicitly ties the advertised placement or applications
 to the same past season as the title. Another term, later year or evidence
-of rolling or recurring intake keeps the call eligible. A missing fixed
+of rolling or recurring intake keeps the call eligible. Rolling review
+explicitly confined to the named past placement ends with that placement.
+A missing fixed
 deadline alone gives no evidence of recurring intake. The schedule must
 identify the same placement type and season in an explicit schedule or
 application statement, including within a longer paragraph.
