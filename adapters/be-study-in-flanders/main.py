@@ -8,7 +8,7 @@ import sys
 from common import data_source, timing
 from common.robots import Blocked
 from .get_data import Publisher, get_data
-from .publish import IDENTITY, SOURCE, format_records, timestamp
+from .publish import DATE_ZONE, IDENTITY, SOURCE, format_records, timestamp
 
 WORKFLOW = 378390050
 ARTIFACT = "studyinflanders-timing-v1"
@@ -40,7 +40,7 @@ def collect(directory):
         step = "formatting"
         records = format_records(articles, previous, attempt, timestamp())
         state = "success"
-        message = f"Read {len(articles)} pages, retained {len(records)} awards"
+        message = f"Read {len(articles)} pages"
         files["data.json"] = records
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
@@ -74,7 +74,12 @@ def publish(directory):
     files = payload["files"]
     metadata = files["metadata.json"]
     try:
-        revision = data_source.commit(SOURCE, baseline, files)
+        if "data.json" in files:
+            revision = data_source.commit(
+                SOURCE, baseline, files, date_zone=DATE_ZONE
+            )
+        else:
+            revision = data_source.commit(SOURCE, baseline, files)
     except Exception:
         if baseline["files"] and "data.json" in files:
             current = data_source.snapshot(SOURCE)
@@ -98,6 +103,7 @@ def publish(directory):
                     SOURCE, current, {"metadata.json": failure}
                 )
         raise
+    metadata = files["metadata.json"]
     print(f"Published {revision}, {metadata['record_count']} records")
     if metadata["state"] != "success":
         raise SystemExit(1)

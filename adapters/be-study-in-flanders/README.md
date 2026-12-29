@@ -40,10 +40,15 @@ published IDs and first-seen dates. No current record expired or closed.
   current application period for these three programmes. Their status
   remains unknown.
 
-All four deadlines were null. The formatter drops explicit closures and
-expired programme deadlines. A calendar date lasts through the Belgian
-day in Europe/Brussels. An explicit zoned timestamp expires after its
+All four deadlines were null. A calendar date lasts through the Belgian
+day in Europe/Brussels. An explicit zoned timestamp expires at its stated
 instant. Host dates and publication dates cannot establish common expiry.
+
+The formatter excludes explicit closures and previously unseen expired
+calls. On a complete refresh, the shared writer retains previously
+published IDs as expired for six calendar months after their programme
+deadline, even if the listing disappears. Current renewals take precedence.
+The published record count includes retained expiries.
 
 ## Operation
 
