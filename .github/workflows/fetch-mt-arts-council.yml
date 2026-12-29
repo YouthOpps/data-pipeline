@@ -44,6 +44,7 @@ jobs:
         id: collect
         run: python -B adapters/mt-arts-council/adapter.py --publish
         env:
+          PYTHONPATH: ${{ github.workspace }}
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
           GITHUB_TOKEN: ${{ github.token }}
           ARTSCOUNCILMALTA_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json

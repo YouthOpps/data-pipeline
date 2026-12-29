@@ -3,7 +3,7 @@
 import argparse
 import base64
 import contextlib
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import fcntl
 import hashlib
@@ -24,6 +24,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+from zoneinfo import ZoneInfo
+
+from common.data_source import retain_expired
 
 SOURCE_ID = "mt-arts-council"
 SOURCE_URL = "https://artscouncilmalta.gov.mt/en/apply-now/"
@@ -171,6 +174,10 @@ class AdapterError(Exception):
     def __init__(self, message, stage="parse", status=None):
         super().__init__(message)
         self.stage, self.status = stage, status
+
+
+class PublisherBlocked(AdapterError):
+    """An explicit refusal or human verification requirement."""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -484,7 +491,7 @@ def pace(inventory=False):
     with locked_budget():
         state = load_budget()
         if state["blocked"]:
-            raise AdapterError(
+            raise PublisherBlocked(
                 "Publisher refusal requires reviewed recovery", "access"
             )
         now = time.time()
@@ -582,7 +589,6 @@ def transport_bytes(
     payload=None,
     publisher=False,
     byte_limit=30000000,
-    purpose="content",
     inventory=False,
 ):
     """Bound response bytes; redirects are explicit and credential-safe."""
@@ -645,7 +651,10 @@ def transport_bytes(
                     "access",
                     status,
                 )
-            if publisher and purpose != "robots" and status in (401, 403, 451):
+            challenge = (
+                response_headers.get("cf-mitigated", "").lower() == "challenge"
+            )
+            if publisher and (status in (401, 403, 451) or challenge):
                 with locked_budget():
                     state = load_budget()
                     state["blocked"] = True
@@ -661,8 +670,13 @@ def transport_bytes(
                         "",
                     )
                 )
-                raise AdapterError(
-                    f"Publisher refused access: HTTP {status}: " + provenance,
+                reason = (
+                    "Publisher challenge"
+                    if challenge
+                    else "Publisher refused access"
+                )
+                raise PublisherBlocked(
+                    f"{reason}: HTTP {status}: " + provenance,
                     "access",
                     status,
                 )
@@ -764,7 +778,7 @@ def robots_directive(parser, directive, url=None):
 
 
 def check_robots(url):
-    """Unavailable robots4xx alone is distinct from actual content refusal."""
+    """Only a missing policy or a valid robots response permits evaluation."""
     import urllib.robotparser
 
     parsed = urllib.parse.urlsplit(public_url(url))
@@ -772,10 +786,9 @@ def check_robots(url):
     if parsed.path == "/robots.txt":
         return
     if origin not in _ROBOTS:
-        status, _, body = request_bytes(
-            origin + "/robots.txt", publisher=True, purpose="robots"
-        )
-        if 400 <= status < 500 and status != 429:
+        status, _, body = request_bytes(origin + "/robots.txt", publisher=True)
+        check_non_listing_challenge(body)
+        if status in (404, 410):
             _ROBOTS[origin] = None
         elif status == 200:
             text = body.decode("utf-8", "strict")
@@ -811,7 +824,7 @@ def check_robots(url):
             state["blocked"] = True
             state["observed_at"] = time.time()
             save_budget(state)
-        raise AdapterError(
+        raise PublisherBlocked(
             "Explicit robots disallows required listing", "access"
         )
     if parser is not None:
@@ -1793,6 +1806,29 @@ def prepare_collection():
     _STATE_TRUSTED = True
 
 
+def check_non_listing_challenge(body):
+    """Recognize a challenge replacing robots or the loader, even on a 404."""
+    text = body.decode("utf-8-sig", "replace").lstrip()
+    if text.startswith("<"):
+        document_root(text, complete=False)
+    elif re.match(
+        r"(?:verify (?:that )?you are (?:a )?human|checking your browser|"
+        r"access denied|request blocked|confirm you are (?:a )?human)\b",
+        text,
+        re.I,
+    ):
+        refuse_challenge()
+
+
+def refuse_challenge():
+    with locked_budget():
+        state = load_budget()
+        state["blocked"] = True
+        state["observed_at"] = time.time()
+        save_budget(state)
+    raise PublisherBlocked("Publisher returned a visible challenge", "access")
+
+
 def document_root(text, complete=True):
     """Reject primary visible refusals, including outside native card containers."""
     root = PublisherHTML(text).root
@@ -1828,14 +1864,7 @@ def document_root(text, complete=True):
     )
     challenge = r"verify (?:that )?you are human|confirm (?:that )?you are (?:a )?human|access (?:denied|blocked)|request (?:has been )?(?:blocked|denied)|checking your browser|just a moment|unusual traffic"
     if re.search(challenge, visible, re.I) or re.match(challenge, title, re.I):
-        with locked_budget():
-            state = load_budget()
-            state["blocked"] = True
-            state["observed_at"] = time.time()
-            save_budget(state)
-        raise AdapterError(
-            "Publisher returned a visible content challenge", "access"
-        )
+        refuse_challenge()
     if complete and not re.search(
         r"</body\s*>\s*</html\s*>\s*(?:<!--[\s\S]*?-->\s*)*$", text, re.I
     ):
@@ -1885,42 +1914,6 @@ def make_record(
             "evidence": evidence or [],
         },
     }
-
-
-def remove_expired_records(records, checked_at):
-    """Filter a validated refresh before its atomic replacement publication."""
-    checked = datetime.fromisoformat(checked_at.replace("Z", "+00:00"))
-    if checked.tzinfo is None:
-        raise AdapterError("Cleanup requires an aware check time", "validate")
-    retained = []
-    for record in records:
-        # Fresh parser status expired means an explicit source closure, not age.
-        if record.get("status") == "expired":
-            continue
-        value = record.get("deadline")
-        expired = False
-        if isinstance(value, str):
-            try:
-                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-                    # An undocumented zone cannot justify an earlier cutoff.
-                    closing_date = datetime.strptime(value, "%Y-%m-%d").date()
-                    latest_zone = timezone(timedelta(hours=-12))
-                    expired = (
-                        checked.astimezone(latest_zone).date() > closing_date
-                    )
-                else:
-                    deadline = datetime.fromisoformat(
-                        value.replace("Z", "+00:00")
-                    )
-                    expired = (
-                        deadline.tzinfo is not None and checked > deadline
-                    )
-            except (ValueError, TypeError):
-                # Missing or ambiguous deadlines never imply expiry.
-                pass
-        if not expired:
-            retained.append(record)
-    return retained
 
 
 def validate_records(records, published=False):
@@ -2232,6 +2225,7 @@ def metadata(attempt, previous, records, error=None, checked_at=None):
         "publisher_type": PUBLISHER_TYPE,
         "attribution": ATTRIBUTION,
         "status": "fail" if error else "success",
+        "state": "failed" if error else "success",
         "last_attempt_at": attempt,
         "last_success_at": (
             previous.get("last_success_at") if error else attempt
@@ -2252,6 +2246,8 @@ def metadata(attempt, previous, records, error=None, checked_at=None):
     }
     if error:
         outcome["failure_stage"] = getattr(error, "stage", "parse")
+        if isinstance(error, PublisherBlocked):
+            outcome["state"] = "blocked"
     return outcome
 
 
@@ -2401,7 +2397,23 @@ def run_body(publishing):
             records = collect()
             checked = utc_now()
             fresh_records(records, old, attempt, checked)
-            records = remove_expired_records(records, checked)
+            # Leave undated closures out so the helper can assess the prior cutoff.
+            records = [
+                record
+                for record in records
+                if record["status"] != "expired" or record["deadline"]
+            ]
+            records = retain_expired(
+                records,
+                old,
+                datetime.fromisoformat(checked.replace("Z", "+00:00")),
+                date_zone=ZoneInfo("Europe/Malta"),
+            )
+            records.sort(key=lambda record: record["id"])
+            # A retained row was checked against the inventory, not seen again.
+            records = [
+                dict(record, last_checked_at=checked) for record in records
+            ]
             validate_records(records, published=True)
             outcome = metadata(attempt, previous, records, checked_at=checked)
             desired = {
@@ -2899,6 +2911,7 @@ def collect_listings():
     rows, dropped, opportunity_count = opportunity_cards(root)
     script_url = loader_script(root)
     status, _, body = fetch_public(script_url)
+    check_non_listing_challenge(body)
     if status != 200:
         raise AdapterError(
             "Opportunity loader could not be verified", "fetch", status
