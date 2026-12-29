@@ -25,7 +25,7 @@ def collect():
         checked = datetime.now(timezone.utc)
         records = format_records(calls, old, checked)
         state = 'success'
-        message = f'Collected {len(calls)} dated cohorts'
+        message = f'Collected {len(calls)} cohorts'
     except Exception as error:
         checked = datetime.now(timezone.utc)
         records = None

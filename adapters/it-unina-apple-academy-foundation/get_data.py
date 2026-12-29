@@ -264,15 +264,18 @@ def extract_foundation(document):
             closed = date(*map(int, reversed(stamp.split('/')))) if stamp else None
             closures.setdefault((year, cohort), set()).add(closed)
         dates = list(application_dates(body))
+        dated = {row[-1].upper() for row in dates}
+        withdrawn = bool(re.search(r'\b(?:revocato|annullato|ritirato|domande chiuse)\b', body, re.I))
+        if withdrawn:
+            for cohort in cohorts - dated:
+                closures.setdefault((year, cohort), set()).add(None)
+            print(f'Closed Foundation notice {year}: {sorted(cohorts)}')
+            if not dates:
+                continue
         if not dates and approved:
             print(f'Completed approvals {year}: {sorted(approved)}')
             continue
-        if re.search(r'\b(?:revocato|annullato|ritirato|domande chiuse)\b', body, re.I):
-            for cohort in cohorts:
-                closures.setdefault((year, cohort), set()).add(None)
-            print(f'Closed Foundation notice {year}: {sorted(cohorts)}')
-            continue
-        if dates and not {row[-1].upper() for row in dates} <= cohorts:
+        if not dated <= cohorts:
             raise ValueError(f'Incomplete cohort evidence for {year}')
         if not dates:
             raise ValueError(f'Missing Foundation disposition for {year}')
@@ -290,15 +293,18 @@ def extract_foundation(document):
                 raise ValueError('Invalid Foundation cutoff')
             key = year, cohort
             call = dict(year=year, cohort=cohort, deadline=cutoff, published=published,
-                        clock=f'{int(hour):02}:{minute}', closed=False,
+                        clock=f'{int(hour):02}:{minute}', closed=withdrawn,
                         group_size=len(cohorts), shared_places=places)
             if REOPENED.search(body):
                 if not published or key in reopenings and reopenings[key] != call:
                     raise ValueError('Ambiguous Foundation reopening')
                 reopenings[key] = call
-            elif key in calls and calls[key] != call:
-                raise ValueError('Conflicting Foundation notices')
             else:
+                prior = calls.get(key)
+                if prior:
+                    if dict(prior, closed=withdrawn) != call:
+                        raise ValueError('Conflicting Foundation notices')
+                    call['closed'] |= prior['closed']
                 calls[key] = call
     if not found:
         raise ValueError('Foundation inventory missing')
@@ -315,8 +321,10 @@ def extract_foundation(document):
             if None in closed or call['published'] in closed:
                 raise ValueError('Unclear reopening and approval order')
             closed = {stamp for stamp in closed if stamp > call['published']}
-        call['closed'] = bool(closed)
+        call['closed'] |= bool(closed)
     print(f'One page, {len(parser.groups)} Academy groups, {len(calls)} dated cohorts')
+    for year, cohort in closures.keys() - calls.keys():
+        calls[year, cohort] = dict(year=year, cohort=cohort, closed=True, deadline=None)
     return list(calls.values())
 
 

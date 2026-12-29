@@ -5,15 +5,17 @@ lists the Foundation calls and their archive together. The December 27, 2026
 check found no advertised API, RSS or Atom feed, structured notice records,
 sitemap link or continuation. The visible accordion supplies the cohort dates
 and approvals. The collector reads every group, including earlier intakes,
-and excludes other Academy tracks, withdrawn calls and completed approvals.
+and excludes other Academy tracks.
 An incomplete inventory or missing Foundation section fails the refresh.
 
 IDs use the intake start year and cohort. The first sighting survives edits.
 The published clock lacks a timezone, so the date remains eligible through
 the end of the day in UTC−12. Availability stays unknown unless confirmed.
 On a complete refresh, the writer retains previously published cohorts as
-expired for six calendar months after their deadline. A renewed deadline
-restores eligibility unless the call is closed. Unseen past calls stay out.
+expired for six calendar months after their deadline. Confirmed closures
+and approvals use the stated cutoff or the matching published cohort's
+cutoff when omitted. Unseen expiries and withdrawals without a verified
+deadline stay out. A later reopening takes precedence over earlier approvals.
 The university is the source. Shared places apply to the entire call.
 
 The Action runs daily at 16:46 UTC, on scoped main pushes and on dispatch.
