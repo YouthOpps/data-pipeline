@@ -21,8 +21,8 @@ Candidates have internship, graduate, new grad, apprenticeship or co-op
 signals in the job URL. The hub also links to [entry-level jobs](https://careers.cisco.com/global/en/entry-level-jobs).
 Its embedded search data includes entry-level talent, interns, apprentices
 and co-ops, including US roles with generic titles. Follow each advertised
-next link. Require distinct requisitions and US IDs to match the advertised
-counts in one traversal. Cisco can change
+next link. Require the advertised row total and distinct US IDs in one
+traversal. Repeated foreign rows do not reduce US coverage. Cisco can change
 the order of results between pages, repeating identical requisitions and
 locations. [Run 52412832344](https://github.com/YouthOpps/data-pipeline/actions/runs/52412832344)
 fell short twice. Up to four traversals independently check the row and
@@ -35,8 +35,12 @@ without search parameters.
 [Run 52509440912](https://github.com/YouthOpps/data-pipeline/actions/runs/52509440912)
 showed search IDs absent from the sitemap. Search-only foreign rows are
 classified by country and additional locations. US and previously published
-matches require verified Cisco details through advertised links or a prior
-official URL. Missing required links fail the refresh. Previously published
+matches require verified Cisco details through advertised links, a prior
+official URL or the requisition path without a title slug. Missing country
+data requires a detail location check before accepting the US count.
+[Run 52517789389](https://github.com/YouthOpps/data-pipeline/actions/runs/52517789389)
+showed repeated international rows and an unresolved US detail. Missing
+required details fail the refresh. Previously published
 IDs still in the sitemap are also checked. The
 separate French Canadian index is outside the scope.
 

@@ -143,6 +143,13 @@ def canonical_job(url):
     return match[1]
 
 
+def search_link(value):
+    """Keep the official job path and discard search tracking parameters."""
+    parsed = urlsplit(urljoin(ENTRY_URL, value))
+    url = parsed._replace(query="", fragment="").geturl()
+    return canonical_job(url), url
+
+
 def youth_title(value):
     return bool(re.search(
         r"(?:^|[^a-z])(?:intern(?:ship)?|graduate|new[ -]grad(?:uate)?|"
@@ -213,8 +220,7 @@ class Pagination(HTMLParser):
         attrs = dict(attrs)
         if tag == "a" and attrs.get("href"):
             try:
-                url = urljoin(ENTRY_URL, attrs["href"])
-                key = canonical_job(url)
+                key, url = search_link(attrs["href"])
             except ValueError:
                 return
             self.jobs.setdefault(key, set()).add(url)
@@ -244,7 +250,7 @@ def entry_pass(client):
             raise
         except (RuntimeError, ValueError) as error:
             print("Cisco search page", len(visited), type(error).__name__)
-            return selected, seen, links, False
+            return selected, seen, links, None
         match = re.search(r"phApp\.ddo\s*=\s*", text)
         if not match:
             raise ValueError("Missing Cisco search data")
@@ -266,25 +272,30 @@ def entry_pass(client):
             if (not re.fullmatch(r"[1-9][0-9]*", key) or
                     str(item["jobId"]) != key):
                 raise ValueError("Invalid Cisco search identity")
-            country = item["country"]
-            places = item["multi_location"]
-            if (not isinstance(country, str) or not country.strip() or
-                    not isinstance(places, list) or not all(
-                        isinstance(place, str) and place.strip()
-                        for place in places)):
-                raise ValueError("Invalid Cisco search location")
-            seen[key] = country
-            if (country.upper() in {"US", "USA", "U.S.", "U.S.A."} or
-                    any(re.search(r"United States|\bUS(?:A)?\b|U\.S\.",
-                                  place, re.I) for place in [country, *places])):
-                selected.add(key)
-            if isinstance(item.get("jobUrl"), str):
+            country = item.get("country")
+            places = item.get("multi_location")
+            if not isinstance(country, str):
+                country = ""
+            valid = isinstance(places, list) and all(
+                isinstance(place, str) and place.strip() for place in places)
+            if not valid or not country.strip():
+                print("Cisco search location incomplete", key)
+                seen[key] = None
+                selected.discard(key)
+            elif key not in seen or seen[key] is not None:
+                seen[key] = country
+                if any(re.search(r"United States|\bUS(?:A)?\b|U\.S\.",
+                                 place, re.I) for place in [country, *places]):
+                    selected.add(key)
+            for value in item.values():
+                if not isinstance(value, str) or "/job/" not in value:
+                    continue
                 try:
-                    candidate = urljoin(ENTRY_URL, item["jobUrl"])
-                    if canonical_job(candidate) == key:
+                    link_id, candidate = search_link(value)
+                    if link_id == key:
                         links.setdefault(key, set()).add(candidate)
                 except ValueError:
-                    pass
+                    continue
         page = Pagination(text)
         for key, urls in page.jobs.items():
             links.setdefault(key, set()).update(urls)
@@ -292,9 +303,8 @@ def entry_pass(client):
         url = urljoin(url, next_page) if next_page else None
     print("Entry-level pages", len(visited), "rows", rows, "distinct", len(seen),
           "US IDs", len(selected), "expected", counts, "changed", changed)
-    covered = (not changed and rows == len(seen) == counts[0] and
-               len(selected) == counts[1])
-    return selected, seen, links, covered
+    expected = counts[1] if not changed and rows == counts[0] else None
+    return selected, seen, links, expected
 
 
 def candidates(jobs, entry, known):
@@ -318,11 +328,15 @@ def fetch_candidates(client, jobs, links, known, required, details, attempted):
                     alternatives.add(known[key])
             except ValueError:
                 print("Invalid prior Cisco URL", key)
+        routes = sorted(primary) + sorted(alternatives - primary)
+        if key in links:
+            routes.append(
+                f"https://{HOST}/global/en/job/CISCISGLOBAL{key}EXTERNALENGLOBAL")
         if key in details:
-            if details[key][0] in primary | alternatives:
+            if details[key][0] in routes:
                 continue
             del details[key]
-        for url in sorted(primary) + sorted(alternatives - primary):
+        for url in routes:
             if url in attempted:
                 continue
             attempted.add(url)
@@ -342,15 +356,21 @@ def get_data(client, previous=()):
     details = {}
     attempted = set()
     for attempt in range(1, 5):
-        selected, seen, links, covered = entry_pass(client)
+        selected, seen, links, expected = entry_pass(client)
         extra = seen.keys() - jobs.keys()
-        foreign = extra - selected - known.keys()
+        unknown = {key for key, country in seen.items() if not country}
+        foreign = extra - selected - known.keys() - unknown
         for key in sorted(foreign):
             print("Search-only foreign requisition", key, seen[key])
-        required = candidates(jobs, selected, known) | (extra - foreign)
+        entry = selected | unknown
+        for key in entry | (extra - foreign):
+            links.setdefault(key, set())
+        required = candidates(jobs, entry, known) | (extra - foreign)
         fetch_candidates(client, jobs, links, known, required, details,
                          attempted)
         missing = required - details.keys()
+        covered = (expected is not None and
+                   len(selected) <= expected <= len(entry))
         print("Search pass", attempt, "search-only IDs", sorted(extra),
               "unresolved details", sorted(missing), "details", len(details))
         if catalog_complete and not covered:
@@ -372,6 +392,8 @@ def get_data(client, previous=()):
     else:
         raise ValueError("Unreconciled Cisco search or sitemap coverage")
 
-    print("Reconciled US requisitions", len(selected), "details", len(details))
-    return {key: (url, body, key in selected, key in jobs)
-            for key, (url, body) in details.items() if key in required}
+    print("Search US IDs", len(selected), "expected", expected,
+          "pending location checks", sorted(unknown))
+    result = {key: (url, body, key in entry, key in jobs)
+              for key, (url, body) in details.items() if key in required}
+    return result, unknown, expected - len(selected)
