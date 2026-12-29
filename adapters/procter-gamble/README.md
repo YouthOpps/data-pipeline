@@ -4,8 +4,16 @@ The [US careers sitemap](https://www.pgcareers.com/us/en/sitemap.xml)
 lists individual requisitions alongside editorial pages. The
 [route assessment](https://github.com/YouthOpps/data-pipeline/issues/565#issuecomment-7447427445)
 identified the sitemap and the embedded JobPosting data as the complete
-public route. Each run reads every advertised job and checks the sitemap
-again for additions, removals or changed URLs before publication.
+public route. The available evidence identifies no API or feed covering
+all US requisitions and their eligibility details. The sitemap supplies
+IDs and links. The job pages supply status, workplace and eligibility.
+
+Each run reads all advertised jobs and checks the sitemap again. It drops
+removed IDs and fetches additions, changed URLs and unresolved details
+through the same publisher budget. A 410 confirms withdrawal. A 404
+requires another read if the sitemap still lists the job. After at most
+three detail passes, any outstanding job in the latest sitemap fails the
+refresh. An empty inventory or a scan without readable details also fails.
 
 The formatter checks the embedded job's requisition number, employer
 and open status. It uses JobPosting and the canonical link when
@@ -19,6 +27,9 @@ The source retains role-specific sponsorship and applicant information.
 It reads explicit application dates such as the FIRST rolling admissions
 cutoff. Missing deadlines stay unknown. Date-only validity runs through
 the publisher's day in Cincinnati. Explicit offsets determine the instant.
+When a previously published job reveals an elapsed deadline, the formatter
+passes its ID, deadline and expired status to shared publication for the
+six-calendar-month retention window. Publication age never sets expiry.
 
 The [ordinary workflow](../../.github/workflows/fetch-procter-gamble.yml)
 runs daily at 16:47 UTC, on scoped main pushes and by manual dispatch.
