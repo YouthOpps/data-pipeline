@@ -27,9 +27,12 @@ root on PYTHONPATH.
    collection continues with later articles. Any unresolved gap or conflicting
    deadline prevents replacement of the last good snapshot.
 4. [Formatting](publish.py) checks article evidence for closed applications,
-   elapsed windows and invitations. Publication dates and title years alone
-   cannot establish expiry. Date-only deadlines remain valid through the
-   last possible publisher day when the timezone is unknown. A missing
+   elapsed windows and invitations. Explicit application cycles, academic
+   years and dated seasonal or monthly placements can identify completed
+   rounds. The article can establish a later round or rolling intake.
+   These periods never supply a deadline. Publication dates and bare title
+   years alone cannot establish expiry. Date-only deadlines remain valid
+   through the last possible publisher day when the timezone is unknown. A missing
    closing date remains unknown. Locations never imply eligible countries.
    The stable ID is `youth-opportunities-<post-id>`. Original creation and
    first-seen timestamps survive refreshes. Identical content preserves
