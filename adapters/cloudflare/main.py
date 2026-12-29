@@ -45,7 +45,7 @@ def collect(directory):
         records = format_records(pages, previous, datetime.now(timezone.utc))
         rate.strikes = 0
         result.update(state="success", records=records,
-                      message=f"Complete board; {len(records)} US vacancies")
+                      message="Complete Cloudflare board")
     except Blocked as error:
         result.update(state="blocked", message=f"{step}: {error}")
     except BoardError as error:

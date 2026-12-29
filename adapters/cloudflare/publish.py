@@ -35,13 +35,14 @@ def _expired(deadline, now):
     if deadline is None:
         return False
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", deadline):
-        # Match the website's conservative bound for an unspecified zone.
-        deadline += "T23:59:59.999-12:00"
-    return _instant(deadline) < now
+        return datetime.fromisoformat(deadline).date() < now.astimezone(
+            data_source.LATEST_DAY).date()
+    return _instant(deadline) <= now
 
 
-def _classify(rows, now):
+def _classify(rows, now, previous):
     selected = {}
+    expired = {}
     counts = Counter()
     for number, job in rows.items():
         url = urlsplit(job["absolute_url"])
@@ -69,25 +70,28 @@ def _classify(rows, now):
             counts["closed"] += 1
         elif _expired(job["application_deadline"], now):
             counts["expired"] += 1
+            if f"{SOURCE}-{number}" in previous:
+                expired[number] = (job, us, published)
         else:
             selected[number] = (job, us, published)
     early = len(rows) - counts["other department"]
     print(f"Early Talent {early}; excluded {dict(counts)}; "
           f"eligible {len(selected)}")
-    return selected
+    return selected, expired
 
 
 def format_records(pages, previous, now):
     """Require agreement on every eligible posting, allowing unrelated churn."""
     first, last = pages
-    opening = _classify(first, now)
-    closing = _classify(last, now)
-    if opening != closing or not last or (not closing and first != last):
-        raise ValueError("Unstable or empty Cloudflare board")
     old = {record["id"]: record for record in previous}
+    opening = _classify(first, now, old)
+    closing, expired = _classify(last, now, old)
+    if (opening != (closing, expired) or not last
+            or (not closing and first != last)):
+        raise ValueError("Unstable or empty Cloudflare board")
     checked = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     records = []
-    for number, (job, us, published) in sorted(closing.items()):
+    for number, (job, us, published) in sorted((closing | expired).items()):
         key = f"{SOURCE}-{number}"
         prior = old.get(key, {})
         title = job["title"].strip()
@@ -106,7 +110,7 @@ def format_records(pages, previous, now):
                 "for qualifications, application details and "
                 "work-authorization requirements."
             ),
-            "status": "open",
+            "status": "expired" if number in expired else "open",
             "deadline": job["application_deadline"],
             "published_at": published.isoformat().replace("+00:00", "Z"),
             "host_countries": ["US"],
@@ -127,7 +131,6 @@ def format_records(pages, previous, now):
             last_checked_at=checked,
         )
         records.append(record)
-    print(f"Withdrawn {len(old.keys() - {r['id'] for r in records})}")
     return records
 
 
@@ -161,4 +164,9 @@ def publish(result):
                         record_count=len(records))
         metadata.pop("failure_stage", None)
         files["data.json"] = records
-    print("Published revision", data_source.commit(SOURCE, baseline, files))
+        revision = data_source.commit(
+            SOURCE, baseline, files, date_zone=data_source.LATEST_DAY)
+        print("Published revision", revision, "records",
+              files["metadata.json"]["record_count"])
+    else:
+        print("Published revision", data_source.commit(SOURCE, baseline, files))
