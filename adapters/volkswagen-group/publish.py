@@ -1209,6 +1209,12 @@ def publish(outcome):
             records = [make_record(profile, checked) for profile in profiles]
             validate_records(records)
             fresh_records(records, old, outcome["attempt"], checked)
+            current_ids = {record["id"] for record in records}
+            withdrawn = set(outcome["withdrawn"])
+            for record in old:
+                if (record["url"] in withdrawn and record.get("deadline")
+                        and record["id"] not in current_ids):
+                    records.append(dict(record, status="expired"))
             files["data.json"] = records
             print(f"Formatted {len(profiles)} qualifying JobIDs.", flush=True)
         except Exception as error:

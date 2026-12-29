@@ -75,7 +75,8 @@ def collect():
         for seed in LISTINGS.values():
             client.rules.check(seed)
         stage = "get_data"
-        result.update(profiles=get_data(client), state="success")
+        profiles, withdrawn = get_data(client)
+        result.update(profiles=profiles, withdrawn=withdrawn, state="success")
     except Exception as error:
         result.update(state="blocked" if isinstance(error, Blocked) else "failed",
                       stage=stage, error=" ".join(str(error).split())[:250])
