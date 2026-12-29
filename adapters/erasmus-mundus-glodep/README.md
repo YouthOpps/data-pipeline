@@ -15,8 +15,12 @@ The later self-paid round runs from 1 February to 15 March 2027. The
 consortium describes EMJM funding as potential. The application portal
 covers other programmes and is outside collection scope.
 
-IDs use both intake years. Date-only deadlines remain valid through the end
-of the UTC−12 day. Explicit closures and expired calls are excluded.
+IDs use both intake years. The calendar gives no closing time or zone, so
+date-only deadlines remain valid through the end of the UTC−12 day.
+On successful refreshes, the shared writer retains previously published
+scholarships as expired for six calendar months after their deadline.
+Early closures use the latest verified deadline. Renewals take precedence.
+Previously unseen closed or expired calls are excluded.
 Repeated observations preserve creation, first-seen and unchanged update
 times. An incomplete calendar or refusal preserves the last good records
 and success time. Failure metadata requires an existing successful pair.

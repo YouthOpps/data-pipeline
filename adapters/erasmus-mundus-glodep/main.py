@@ -41,10 +41,11 @@ def collect(directory):
         print(stage)
         old = data_source.read(SOURCE, baseline, 'data.json', [])
         records = format_records(calls, old, datetime.now(timezone.utc))
+        current_count = sum(row['status'] != 'expired' for row in records)
         message = (
             f'1 calendar, {len(calls)} intakes, {len(calls)} self-paid '
-            f'rounds excluded, {len(calls) - len(records)} closed or '
-            f'expired funded rounds, {len(records)} current scholarships'
+            f'rounds excluded, {len(calls) - current_count} closed or expired '
+            f'funded rounds, {current_count} current scholarships'
         )
         result = dict(state='success', records=records, message=message)
     except Exception as error:

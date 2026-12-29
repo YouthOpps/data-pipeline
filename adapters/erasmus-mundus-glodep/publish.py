@@ -1,11 +1,10 @@
 """Format funded GLODEP rounds and publish the source pair atomically."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from common import data_source
 from .get_data import SOURCE, URL
 
-DATE_ONLY_ZONE = timezone(timedelta(hours=-12))
 NAME = 'GLODEP consortium'
 
 
@@ -17,14 +16,18 @@ def format_records(calls, previous, checked_at):
     """Keep intake identities and distinguish edits from observations."""
     stamp = checked_at.astimezone(timezone.utc).isoformat()
     stamp = stamp.replace('+00:00', 'Z')
-    today = checked_at.astimezone(DATE_ONLY_ZONE).date()
+    today = checked_at.astimezone(data_source.LATEST_DAY).date()
     prior = {row['id']: row for row in previous}
     records = []
     for call in calls:
-        if call.closed or today > call.deadline:
-            continue
         start, end = call.intake_start, call.intake_end
         key = f'{SOURCE}-{start}-{end}'
+        if call.closed or today > call.deadline:
+            if key not in prior:
+                continue
+            status = 'expired'
+        else:
+            status = 'open' if today >= call.opens else 'unknown'
         row = {
             'id': key,
             'title': f'{NAME} scholarship applications {start}–{end}',
@@ -50,7 +53,7 @@ def format_records(calls, previous, checked_at):
             'categories': ['scholarships'],
             'host_countries': [],
             'eligible_countries': [],
-            'status': 'open' if today >= call.opens else 'unknown',
+            'status': status,
         }
         old = prior.get(key, {})
         unchanged = all(k in old and old[k] == v for k, v in row.items())
@@ -85,5 +88,9 @@ def publish(baseline, previous, result):
     files = {'metadata.json': metadata}
     if success:
         files['data.json'] = result['records']
-    revision = data_source.commit(SOURCE, baseline, files)
-    print(f"Published {result['state']} metadata at {revision}")
+    revision = data_source.commit(
+        SOURCE, baseline, files, date_zone=data_source.LATEST_DAY
+    )
+    confirmed = files['metadata.json']
+    print(f"Published {result['state']} metadata at {revision}, "
+          f"{confirmed['record_count']} records. {confirmed['message']}")
