@@ -1,4 +1,4 @@
-"""Filter expired offers and preserve publication history."""
+"""Format DZS offers and preserve publication history."""
 
 from datetime import datetime
 import re
@@ -12,9 +12,10 @@ def format_records(records, old, attempt, checked):
     result = []
     seen = set()
     for record in records:
-        if record["status"] == "expired":
-            continue
         key = record["id"]
+        if record["status"] == "expired" and (
+                key not in prior or not record["deadline"]):
+            continue
         if not key or key in seen:
             raise ValueError("Missing or duplicate DZS identity")
         seen.add(key)

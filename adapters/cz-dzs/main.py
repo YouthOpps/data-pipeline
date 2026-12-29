@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import time
+from zoneinfo import ZoneInfo
 
 from common import data_source, timing
 from common.robots import Blocked
@@ -23,7 +24,7 @@ def collect(previous, client):
         records, previous, attempt, source.utc_now()
     )
     print(f"Read {len(records)}, excluded {len(records) - len(result)}, "
-          f"retained {len(result)}")
+          f"submitted {len(result)}")
     return result
 
 
@@ -102,9 +103,13 @@ def main():
         baseline, files = json.loads(
             (directory / "publication.json").read_text(encoding="utf-8")
         )
-        print(data_source.commit(SOURCE, baseline, files))
         if files["metadata.json"]["state"] != "success":
+            print(data_source.commit(SOURCE, baseline, files))
             raise SystemExit(1)
+        print(data_source.commit(
+            SOURCE, baseline, files, date_zone=ZoneInfo("Europe/Prague")
+        ))
+        print(f"Published {files['metadata.json']['record_count']} records")
 
 
 if __name__ == "__main__":
