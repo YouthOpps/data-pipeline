@@ -38,7 +38,8 @@ The 2027/28 application deadline is 31 December 2026.
 
 The [German page](https://cuni.cz/UKEN-2396.html) describes an open
 monthly call, but the linked notice gives 8 December 2025 for both
-applicant groups. The five expired routes are excluded. The semester
+applicant groups. The five expired routes were absent from the snapshot.
+The semester
 publication milestone and Saarland stay dates leave five undated routes.
 The Mobility Fund's autumn deadline passed on 30 October 2026. The
 planned spring opening in April 2027 has no confirmed application deadline.
@@ -55,6 +56,9 @@ token. The artifact contains only operational timing.
 
 Calendar deadlines remain eligible through the closing day in Europe/Prague.
 Mobility Fund clocks use the stated zone, or Prague time when unspecified.
+On a complete refresh, previously published calls with elapsed deadlines
+remain visible as expired for six calendar months after closing. A current
+renewal takes precedence. The published count includes retained calls.
 Erasmus summaries direct readers to the current grant and travel tables.
 Missing dates stay unknown unless the publisher specifies rolling access.
 Stable programme keys retain first-seen and creation times. Annual awards

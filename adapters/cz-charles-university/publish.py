@@ -12,6 +12,9 @@ from .get_data import (
 )
 
 
+PRAGUE = ZoneInfo("Europe/Prague")
+
+
 def utc_now():
     return (
         datetime.now(timezone.utc)
@@ -964,7 +967,7 @@ def mobility_deadline(closing):
     hour = int(hour)
     if meridiem:
         hour = hour % 12 + (12 if meridiem.lower() == "p" else 0)
-    zone = ZoneInfo("Europe/Prague")
+    zone = PRAGUE
     explicit = re.search(r"\b(CEST|CET|UTC|GMT)\b", closing, re.I)
     if explicit:
         offset = {"CEST": 2, "CET": 1, "UTC": 0, "GMT": 0}
@@ -1373,7 +1376,7 @@ def parse_inventory(pages):
 def format_records(pages, previous, now=None):
     """Filter in Prague time and retain the original observation dates."""
     now = now or utc_now()
-    current = datetime.fromisoformat(now).astimezone(ZoneInfo("Europe/Prague"))
+    current = datetime.fromisoformat(now).astimezone(PRAGUE)
     today = current.date().isoformat()
     old = {item["id"]: item for item in previous}
     records = {}
@@ -1387,8 +1390,10 @@ def format_records(pages, previous, now=None):
         )
         if expired:
             print("Expired", item["title"], deadline)
-            continue
-        if deadline and (not opening or opening <= today):
+            if identity not in old:
+                continue
+            item["status"] = "expired"
+        elif deadline and (not opening or opening <= today):
             item["status"] = "open"
         if identity in records:
             raise ValueError("Duplicate award " + identity)

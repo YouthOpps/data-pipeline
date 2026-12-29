@@ -12,7 +12,7 @@ from .get_data import (
     ATTRIBUTION, LANGUAGE, PUBLISHER_COUNTRY, PUBLISHER_TYPE, SOURCE_ID,
     SOURCE_URL, WEBSITE_URL, Budget, Publisher, get_data,
 )
-from .publish import format_records, utc_now
+from .publish import PRAGUE, format_records, utc_now
 
 ARTIFACT = "charles-operating-timing"
 WORKFLOW = 378390057
@@ -45,7 +45,7 @@ def collect(folder):
         pages = get_data(publisher)
         step = "formatting"
         records = format_records(pages, previous)
-        print("Pages", len(pages), "records", len(records))
+        print("Pages", len(pages), "records before retention", len(records))
         state = "success"
         message = f"Collected {len(pages)} funding pages and notices"
     except Exception as error:
@@ -95,7 +95,8 @@ def publish(folder):
     baseline, files = json.loads(
         (folder / "result.json").read_text(encoding="utf-8")
     )
-    print("Published", data_source.commit(SOURCE_ID, baseline, files))
+    revision = data_source.commit(SOURCE_ID, baseline, files, date_zone=PRAGUE)
+    print("Published", revision, "records", files["metadata.json"]["record_count"])
 
 
 if __name__ == "__main__":
