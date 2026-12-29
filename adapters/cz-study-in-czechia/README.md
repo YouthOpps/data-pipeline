@@ -16,6 +16,12 @@ portals are used. External documents and provider sites remain outside the
 collection. The source credits DZS and links to the original programme and
 calendar. Eligibility and funding excerpts are necessarily incomplete.
 
+After a local page failure, the collector continues independent scopes and
+known permitted details. Only HTTP 410 at the primary detail URL marks a
+removal. A 410 at a different redirect target leaves the detail unresolved.
+Missing required pages, including HTTP 404 and unavailable Czech counterparts,
+prevent publication of a partial catalogue.
+
 All annual calls are considered. The collector reads labelled Czech placement
 terms in paragraphs and lists, plus explicit application dates in both languages.
 Where a placement deadline is earlier than the portal closing, the earlier
@@ -50,7 +56,11 @@ head and restores their main workflow timing backups. It saves only its own
 operating timing before authenticating publication.
 
 Collection and formatting run before the publication token exists. A complete
-inventory replaces the source pair atomically, including a verified empty
-inventory. A failed or blocked collection retains the last successful data and
+inventory updates the source pair atomically. Previously published programmes
+with elapsed deadlines remain marked as expired through the end of the Prague
+calendar day six months after the deadline, even if they leave the catalogue.
+For early closures, the last published deadline applies if the portal removes it.
+Renewed calls take precedence. The published count includes retained records.
+A failed or blocked collection retains the last successful data and
 success timestamp. A first failure leaves the source absent. The Action reports
 the failure after recording available metadata.

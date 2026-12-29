@@ -12,7 +12,7 @@ from common.robots import Blocked
 from .placements import (
     application_dates, interest_deadline, placement_end, prose_deadline,
 )
-from .publisher import DetailUnavailable
+from .publisher import DetailGone, DetailUnavailable
 
 SOURCE_ID = "cz-study-in-czechia"
 SOURCE_URL = "https://studyin.gov.cz/scholarships/"
@@ -221,94 +221,103 @@ def catalogue_fields(root, anchor):
 def discover_programmes(publisher):
     """Follow public pagers and reconcile each scope's live advertised total."""
     inventory = {}
+    failures = []
     for scope, query in (
         ("incoming", "outgoing=false"),
         ("outgoing", "outgoing=true"),
         ("compatriots", "compatriots=true"),
     ):
-        url = SOURCE_URL + "?" + query
-        page, total, seen = 1, None, set()
-        while True:
-            root = read_public_page(publisher, url, inventory=True)
-            totals = re.findall(r"Results found:\s*(\d+)", root.text(), re.I)
-            empty = (
-                "No scholarships found for the given criteria" in root.text()
-            )
-            if len(totals) == 1:
-                current_total = int(totals[0])
-            elif not totals and empty:
-                current_total = 0
-            else:
-                raise AdapterError("Catalogue total missing")
-            total = current_total
-            current = [n.text() for n in nodes(root)
-                       if n.attrs.get("aria-current") == "page"
-                       and n.text().isdigit()]
-            if current and current != [str(page)]:
-                raise AdapterError("Catalogue page mismatch")
-            details = []
-            for anchor in nodes(root, "a"):
-                target = urllib.parse.urljoin(url, anchor.attrs.get("href", ""))
-                path = urllib.parse.urlsplit(target).path
-                if path.removeprefix("/en") != DETAIL_PATH:
-                    continue
-                identity = programme_id(target)
-                if identity in seen:
-                    raise AdapterError("Duplicate catalogue programme")
-                seen.add(identity)
-                details.append(identity)
-                facts = catalogue_fields(root, anchor)
-                if identity in inventory and any(
-                    inventory[identity][key] != facts[key] for key in facts
-                ):
-                    raise AdapterError("Conflicting catalogue cards")
-                inventory.setdefault(
-                    identity, {"url": target, "scopes": [], **facts}
-                )
-                inventory[identity]["scopes"].append(scope)
-            print(f"{scope} page {page}: {len(details)} of {total}")
-            if not details and total:
-                raise AdapterError("Empty catalogue page")
-            if len(seen) > total:
-                raise AdapterError(
-                    "Catalogue exceeds advertised total", "parse"
-                )
-            next_urls = set()
-            for anchor in nodes(root, "a"):
-                ajax = anchor.attrs.get("data-ajax", "")
-                parsed = urllib.parse.urlsplit(ajax)
-                if parsed.path != "/ajax/scholarshipsearch/switchpage":
-                    continue
-                params = urllib.parse.parse_qs(
-                    parsed.query, keep_blank_values=True
-                )
-                outgoing = "false" if scope == "incoming" else "true"
-                compatriots = "true" if scope == "compatriots" else "false"
-                if (params.get("isOutgoing") != [outgoing]
-                        or params.get("compatriots") != [compatriots]
-                        or params.get("language") != ["en"]):
-                    raise AdapterError(
-                        "Catalogue navigation scope mismatch", "parse"
-                    )
-                if params.get("page") == [str(page + 1)]:
-                    next_urls.add(public_url(urllib.parse.urljoin(url, ajax)))
-                if len(seen) == total and any(
-                    int(value) > page for value in params.get("page", [])
-                ):
-                    raise AdapterError(
-                        "Unexpected terminal navigation", "parse"
-                    )
-            if len(seen) == total:
-                break
-            if len(next_urls) != 1:
-                raise AdapterError("Catalogue next page missing")
-            url = next_urls.pop()
-            page += 1
-        print(
-            f"{scope}: {len(seen)} programmes across {page} pages",
-            file=sys.stderr,
+        try:
+            discover_scope(publisher, inventory, scope, query)
+        except (ValueError, KeyError, DetailUnavailable) as error:
+            print(f"{scope} catalogue: {error}")
+            failures.append(scope)
+    return inventory, failures
+
+
+def discover_scope(publisher, inventory, scope, query):
+    url = SOURCE_URL + "?" + query
+    page, total, seen = 1, None, set()
+    while True:
+        root = read_public_page(publisher, url, inventory=True)
+        totals = re.findall(r"Results found:\s*(\d+)", root.text(), re.I)
+        empty = (
+            "No scholarships found for the given criteria" in root.text()
         )
-    return inventory
+        if len(totals) == 1:
+            current_total = int(totals[0])
+        elif not totals and empty:
+            current_total = 0
+        else:
+            raise AdapterError("Catalogue total missing")
+        total = current_total
+        current = [n.text() for n in nodes(root)
+                   if n.attrs.get("aria-current") == "page"
+                   and n.text().isdigit()]
+        if current and current != [str(page)]:
+            raise AdapterError("Catalogue page mismatch")
+        details = []
+        for anchor in nodes(root, "a"):
+            target = urllib.parse.urljoin(url, anchor.attrs.get("href", ""))
+            path = urllib.parse.urlsplit(target).path
+            if path.removeprefix("/en") != DETAIL_PATH:
+                continue
+            identity = programme_id(target)
+            if identity in seen:
+                raise AdapterError("Duplicate catalogue programme")
+            seen.add(identity)
+            details.append(identity)
+            facts = catalogue_fields(root, anchor)
+            if identity in inventory and any(
+                inventory[identity][key] != facts[key] for key in facts
+            ):
+                raise AdapterError("Conflicting catalogue cards")
+            inventory.setdefault(
+                identity, {"url": target, "scopes": [], **facts}
+            )
+            inventory[identity]["scopes"].append(scope)
+        print(f"{scope} page {page}: {len(details)} of {total}")
+        if not details and total:
+            raise AdapterError("Empty catalogue page")
+        if len(seen) > total:
+            raise AdapterError(
+                "Catalogue exceeds advertised total", "parse"
+            )
+        next_urls = set()
+        for anchor in nodes(root, "a"):
+            ajax = anchor.attrs.get("data-ajax", "")
+            parsed = urllib.parse.urlsplit(ajax)
+            if parsed.path != "/ajax/scholarshipsearch/switchpage":
+                continue
+            params = urllib.parse.parse_qs(
+                parsed.query, keep_blank_values=True
+            )
+            outgoing = "false" if scope == "incoming" else "true"
+            compatriots = "true" if scope == "compatriots" else "false"
+            if (params.get("isOutgoing") != [outgoing]
+                    or params.get("compatriots") != [compatriots]
+                    or params.get("language") != ["en"]):
+                raise AdapterError(
+                    "Catalogue navigation scope mismatch", "parse"
+                )
+            if params.get("page") == [str(page + 1)]:
+                next_urls.add(public_url(urllib.parse.urljoin(url, ajax)))
+            if len(seen) == total and any(
+                int(value) > page for value in params.get("page", [])
+            ):
+                raise AdapterError(
+                    "Unexpected terminal navigation", "parse"
+                )
+        if len(seen) == total:
+            break
+        if len(next_urls) != 1:
+            raise AdapterError("Catalogue next page missing")
+        url = next_urls.pop()
+        page += 1
+    print(
+        f"{scope}: {len(seen)} programmes across {page} pages",
+        file=sys.stderr,
+    )
 
 
 def portal_date(text):
@@ -899,7 +908,14 @@ def make_record(
 
 
 def read_programme(publisher, identity, info):
-    root = read_public_page(publisher, info["url"])
+    try:
+        root = read_public_page(publisher, info["url"])
+    except DetailGone as error:
+        primary = urllib.parse.urldefrag(info["url"])
+        if urllib.parse.urldefrag(error.url) != primary:
+            raise
+        print(f"Programme {identity}: removed (HTTP 410)")
+        return None
     main = one(nodes(root, "main"), "programme main content")
     calls = programme_calls(main, identity)
     native_url = None
@@ -915,7 +931,7 @@ def read_programme(publisher, identity, info):
 
 def get_data(publisher):
     """Account for each distinct programme before formatting channels."""
-    inventory = discover_programmes(publisher)
+    inventory, missing_scopes = discover_programmes(publisher)
     records = {}
     failures = []
     for identity, info in sorted(inventory.items()):
@@ -932,6 +948,10 @@ def get_data(publisher):
             continue
         if record:
             records[identity] = record
+    if missing_scopes:
+        raise AdapterError(
+            f"Incomplete catalogue: {missing_scopes}; failed details: {failures}"
+        )
     if failures:
         raise AdapterError(f"Incomplete details: {failures}")
     print(f"Read {len(inventory)} programmes, {len(records)} with offer terms")

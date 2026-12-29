@@ -1,5 +1,7 @@
 """Refresh one source pair and preserve the last successful inventory."""
 
+from zoneinfo import ZoneInfo
+
 from common import data_source
 from .get_data import (
     ATTRIBUTION, SOURCE_ID, SOURCE_URL, WEBSITE_URL, _IDENTITY_GROUPS,
@@ -21,17 +23,25 @@ _PREVIOUSLY_PUBLISHED = {
 
 def format_records(records, previous, attempt, checked):
     """Filter each live channel before combining equivalent programme IDs."""
+    prior = {row["id"]: row for row in previous}
     current = {}
     expired = []
+    excluded = []
     for identity, record in records.items():
         if record["status"] == "expired":
-            expired.append(identity)
+            old = prior.get(record["id"])
+            # An early closure can remove the published application deadline.
+            deadline = record["deadline"] or (old and old.get("deadline"))
+            if old and deadline:
+                expired.append(dict(record, deadline=deadline))
+            else:
+                excluded.append(identity)
             continue
         current[identity] = record.copy()
         classification = record["classification"].copy()
         classification["evidence"] = list(classification["evidence"])
         current[identity]["classification"] = classification
-    print(f"Excluded {len(expired)} elapsed programmes: {expired}")
+    print(f"Excluded {len(excluded)} elapsed programmes: {excluded}")
     for alias, representative in _IDENTITY_GROUPS.items():
         if alias not in current or representative not in current:
             continue
@@ -53,12 +63,13 @@ def format_records(records, previous, attempt, checked):
         elif channel["status"] != target["status"]:
             target["status"] = "unknown"
 
-    prior = {row["id"]: row for row in previous}
+    # Keep elapsed channels separate from live nomination channel groups.
+    candidates = [*current.values(), *expired]
     timestamps = {
         "created_at", "updated_at", "first_seen_at", "last_seen_at",
         "last_checked_at",
     }
-    for record in current.values():
+    for record in candidates:
         old = prior.get(record["id"], {})
         fallback = attempt
         if programme_id(record["url"]) in _PREVIOUSLY_PUBLISHED:
@@ -74,7 +85,7 @@ def format_records(records, previous, attempt, checked):
         record["updated_at"] = (
             old.get("updated_at") if unchanged else None
         ) or attempt
-    return sorted(current.values(), key=lambda row: row["id"])
+    return sorted(candidates, key=lambda row: row["id"])
 
 
 def publish(baseline, previous, records, attempt, state, message, timing):
@@ -104,11 +115,15 @@ def publish(baseline, previous, records, attempt, state, message, timing):
             record_count=previous["record_count"],
         )
         files = {"metadata.json": metadata}
+        revision = data_source.commit(SOURCE_ID, baseline, files)
     else:
         metadata.update(
             status="success", error=None, last_success_at=attempt,
             record_count=len(records),
         )
         files = {"data.json": records, "metadata.json": metadata}
-    revision = data_source.commit(SOURCE_ID, baseline, files)
-    print(f"{state}: {metadata['record_count']} records, revision {revision}")
+        revision = data_source.commit(
+            SOURCE_ID, baseline, files, date_zone=ZoneInfo("Europe/Prague")
+        )
+    count = files["metadata.json"]["record_count"]
+    print(f"{state}: {count} records, revision {revision}")
