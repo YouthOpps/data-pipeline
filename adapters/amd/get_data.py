@@ -186,9 +186,14 @@ def _page(client, kind, page):
     limit = filters.get("displayLimit") if isinstance(filters, dict) else None
     total, rows = document.get("totalCount"), document.get("jobs")
     if (type(total) is not int or total < 0 or document.get("count") != total
-            or type(limit) is not int or limit <= 0 or not isinstance(rows, list)):
+            or type(limit) is not int or limit <= 0):
         raise ValueError("Invalid AMD pagination")
-    if len(rows) != min(limit, max(0, total - (page - 1) * limit)):
+    return total, limit, rows
+
+
+def _jobs(rows, kind, page, total, limit):
+    if not isinstance(rows, list) or len(rows) != min(
+            limit, max(0, total - (page - 1) * limit)):
         raise ValueError("Incomplete AMD page")
     jobs = {}
     for row in rows:
@@ -196,31 +201,33 @@ def _page(client, kind, page):
         if not isinstance(job, dict) or not _classified(job, kind):
             raise ValueError("Record outside the AMD filter")
         identifier, url = _identity(job)
-        if identifier in jobs:
-            raise ValueError(f"Repeated AMD requisition {identifier}")
+        if identifier in jobs and jobs[identifier] != (job, url):
+            raise ValueError(f"Conflicting AMD requisition {identifier}")
         jobs[identifier] = (job, url)
-    return total, limit, jobs
+    return jobs
 
 
 def _scan(client, kind, stats):
     """Finish known pages before retrying isolated gaps once."""
     jobs = {}
     reads = {"kind": kind, "pages": 0, "rows": 0}
+    seen_pages = set()
     expected = None
     pending = iter([1])
     gaps = {}
     retry = False
+    changed = False
     while True:
         current = next(pending, None)
         if current is None:
-            if retry or not gaps:
+            if retry or not gaps or changed:
                 break
             retry = True
             pending = iter([page for page, reason in gaps.items()
                             if not reason.startswith("robots.txt disallows ")])
             continue
         try:
-            total, limit, batch = _page(client, kind, current)
+            total, limit, rows = _page(client, kind, current)
         except Blocked as error:
             if not str(error).startswith("robots.txt disallows "):
                 raise
@@ -228,8 +235,9 @@ def _scan(client, kind, stats):
             continue
         except (RuntimeError, ValueError) as error:
             if isinstance(error, RuntimeError) and not (
-                    str(error).startswith(("HTTP 404 ", "HTTP 410 ", "HTTP 500 ",
-                                           "HTTP 502 ", "HTTP 503 ", "HTTP 504 "))
+                    str(error).startswith(("HTTP 404 ", "HTTP 408 ", "HTTP 410 ",
+                                           "HTTP 500 ", "HTTP 502 ", "HTTP 503 ",
+                                           "HTTP 504 "))
                     or str(error).endswith(("failed with TimeoutError",
                                             "failed with ConnectionResetError",
                                             "failed with ConnectionRefusedError",
@@ -239,20 +247,36 @@ def _scan(client, kind, stats):
             gaps[current] = str(error)
             print(f"AMD {kind} page {current}: {gaps[current]}", flush=True)
             continue
-        gaps.pop(current, None)
-        reads["pages"] += 1
-        reads["rows"] += len(batch)
         if expected is None:
             expected = total, limit
             # Later pages get their own retry even if page one needed a retry.
             retry = False
             last_page = (total + limit - 1) // limit
             pending = iter(range(2, last_page + 1))
-        if expected != (total, limit) or jobs.keys() & batch.keys():
+        elif expected != (total, limit):
+            print(f"AMD {kind} pagination changed on page {current}", flush=True)
+            changed = True
+            continue
+        try:
+            batch = _jobs(rows, kind, current, total, limit)
+        except ValueError as error:
+            gaps[current] = str(error)
+            print(f"AMD {kind} page {current}: {error}", flush=True)
+            continue
+        gaps.pop(current, None)
+        reads["pages"] += 1
+        reads["rows"] += len(rows)
+        page_ids = frozenset(batch)
+        if page_ids in seen_pages or any(
+                jobs[key] != batch[key] for key in jobs.keys() & batch.keys()):
             print(f"AMD {kind} inventory changed on page {current}", flush=True)
-            stats.setdefault("discarded_scans", []).append(reads)
-            return None, {}
+            changed = True
+        seen_pages.add(page_ids)
         jobs.update(batch)
+    if changed and not any(reason.startswith("robots.txt disallows ")
+                           for reason in gaps.values()):
+        stats.setdefault("discarded_scans", []).append(reads)
+        return None, {}
     if gaps:
         stats.setdefault("incomplete_scans", []).append(reads)
     else:
@@ -292,11 +316,7 @@ def _public(job, identifier):
     meta = job["meta_data"].get("icims")
     listed = (job.get("searchable"), job.get("applyable"),
               meta.get("jps_is_public") if isinstance(meta, dict) else None)
-    status = job.get("status")
-    if any(value is False for value in listed) or job.get("internal") is True or (
-            isinstance(status, str) and status.lower() in {
-                "closed", "expired", "filled", "withdrawn", "cancelled", "canceled",
-            }):
+    if any(value is False for value in listed) or job.get("internal") is True:
         return False
     if (not all(value is True for value in listed) or
             job.get("internal") is not False or
@@ -459,9 +479,13 @@ def _deadline(job, description, identifier):
 
 def _record(job, url, kinds, identifier):
     description = _text(job.get("description"))
-    if not _public(job, identifier) or CLOSED.search(description):
+    status = job.get("status")
+    closed = (isinstance(status, str) and status.lower() in {
+        "closed", "expired", "filled", "withdrawn", "cancelled", "canceled",
+    }) or bool(CLOSED.search(description))
+    if closed or not _public(job, identifier):
         deadline = _deadline(job, description, identifier)
-        if deadline:
+        if deadline or closed:
             return {"id": "amd-" + identifier, "deadline": _iso_date(deadline),
                     "closed": True}, "closed_or_not_public"
         return None, "closed_or_not_public"
