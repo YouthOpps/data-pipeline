@@ -25,6 +25,10 @@ def day_label(day):
     return f"{day.day} {month_name[day.month]} {day.year}"
 
 
+def record_id(cohort):
+    return f"{SOURCE_ID}-{cohort}-{(cohort + 1) % 100:02d}"
+
+
 def format_record(cohort, opening, deadline, checked_at):
     stamp = checked_time(checked_at)
     current_day = checked_at.astimezone(VIENNA).date()
@@ -36,7 +40,7 @@ def format_record(cohort, opening, deadline, checked_at):
         status = "unknown"
     cycle = f"{cohort}/{(cohort + 1) % 100:02d}"
     return {
-        "id": f"{SOURCE_ID}-{cycle.replace('/', '-')}",
+        "id": record_id(cohort),
         "title": (
             f"TU Graz master's admissions with a selection procedure {cycle}"
         ),
@@ -75,12 +79,23 @@ def format_record(cohort, opening, deadline, checked_at):
 
 
 def format_records(windows, previous, checked_at):
-    """Include revised elapsed deadlines only for previously published years."""
+    """Keep confirmed closures and elapsed periods only for published years."""
     old = {item["id"]: item for item in previous}
     records = []
-    for year, (opening, deadline) in windows.items():
-        record = format_record(year, opening, deadline, checked_at)
-        prior = old.get(record["id"])
+    for year, (dates, closed) in windows.items():
+        prior = old.get(record_id(year))
+        if closed and not prior:
+            continue
+        if dates:
+            record = format_record(year, *dates, checked_at)
+        else:
+            # The registration notice replaced the dates for this cohort.
+            if not prior.get("deadline"):
+                continue
+            record = dict(prior)
+            record.update(dict.fromkeys(TIMESTAMPS, checked_time(checked_at)))
+        if closed:
+            record["status"] = "expired"
         if record["status"] == "expired" and not prior:
             continue
         if prior:
