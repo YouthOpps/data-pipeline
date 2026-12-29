@@ -101,8 +101,9 @@ widgets, menus and the appended newsletter. HTTP 410 at the canonical
 article path confirms removal. HTTP 404 leaves the article unresolved
 until recovery. Missing article structure fails
 the scan. A confirmed empty body, editorial guidance without an actual call,
-material multi-call roundups and posts without participation evidence are
-excluded. A separate application link is optional. Degree tags require funding
+standalone privacy and terms documents, material multi-call roundups and
+posts without participation evidence are excluded. A separate application
+link is optional. Degree tags require funding
 evidence for scholarship classification. Geographic tags do not establish
 host or eligible countries.
 
@@ -124,6 +125,9 @@ possible end of that day. Unclear deadlines stay unknown. Publication age
 does not determine expiry. Open status requires an explicit current opening
 and a valid deadline without conflicting application status. Summaries use
 publisher opportunity categories and the resolved deadline when available.
+Otherwise they give the publisher and UTC publication date, with degree or
+conference tags when present. A policy topic or a link to terms alone does
+not exclude a call.
 The source links to the original article and credits Opportunities for Youth.
 
 A complete scan passes the inventory to the shared writer for atomic publication.

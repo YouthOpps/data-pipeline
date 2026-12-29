@@ -340,10 +340,31 @@ def editorial_guidance(title, text):
     return bool(guidance and not actual_call)
 
 
-def exclusion_reason(title, content):
+def exclusion_reason(title, content, facts):
     """Return an evidenced exclusion without requiring outbound links."""
     if not title or not content.text:
         return "no-publisher-opportunity-content"
+    if (
+        not facts["open_evidence"]
+        and facts["deadlines"] is None
+        and re.fullmatch(
+            r"(?:(?:scholarship|internship|grant|programme|program) "
+            r"(?:application )?|application |"
+            r".+ (?:committee|foundation|association|university|organisation|"
+            r"organization|company)(?: [A-Z]{2,3})? )?"
+            r"(?:privacy (?:policy|notice)|terms of (?:use|service)|"
+            r"terms and conditions)[.!]?",
+            title,
+            re.I,
+        )
+        and not re.search(
+            r"\b(?:(?:apply|register|submit|enrol|enroll) (?:by|before|now|here)|"
+            r"how to (?:apply|register)|call for (?:papers|applications))\b",
+            title + " " + content.text,
+            re.I,
+        )
+    ):
+        return "standalone-policy"
     closed = (
         r"\b(?:applications?|submissions?|registrations?) "
         r"(?:are |is |has |have )?(?:now |officially )?closed\b"
@@ -546,7 +567,8 @@ def _post_facts(client, entries, taxonomy):
             print(f"Post {last_id} pending recovery: {error}", flush=True)
             pending = error
             continue
-        reason = exclusion_reason(title, content)
+        facts = application_facts(title + " " + content.text)
+        reason = exclusion_reason(title, content, facts)
         if reason and reason != "explicitly-closed":
             exclusions[last_id] = reason
             continue
@@ -562,7 +584,7 @@ def _post_facts(client, entries, taxonomy):
                 "tags": tags,
                 "categories": _categories(tags, content.text),
                 "explicitly_closed": reason == "explicitly-closed",
-                **application_facts(title + " " + content.text),
+                **facts,
             }
         )
     if pending:

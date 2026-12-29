@@ -384,6 +384,14 @@ def _records(rows, previous, checked):
         if deadline:
             closing = f"Deadline: {deadline}"
             summary = f"{summary}. {closing}" if summary else closing
+        if not summary:
+            labels = [
+                tag for tag in row["tags"]
+                if tag in ("Bachelor", "Master", "PhD", "Conferences")
+            ]
+            summary = f"Published by {PUBLISHER} on {published[:10]}"
+            if labels:
+                summary = f"{', '.join(dict.fromkeys(labels))}. {summary}"
         record = {
             "id": record_id,
             "title": row["title"],
