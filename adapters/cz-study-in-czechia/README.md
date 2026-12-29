@@ -16,9 +16,11 @@ portals are used. External documents and provider sites remain outside the
 collection. The source credits DZS and links to the original programme and
 calendar. Eligibility and funding excerpts are necessarily incomplete.
 
-After a local page failure, the collector continues independent scopes and
-known permitted details. Only HTTP 410 at the primary detail URL marks a
-removal. A 410 at a different redirect target leaves the detail unresolved.
+The collector counts matching duplicate cards once. Invalid cards and
+conflicting facts leave the scan incomplete while later cards, advertised
+pages, independent scopes and known permitted details continue. Only HTTP
+410 at the primary detail URL marks a removal. A 410 at a different redirect
+target leaves the detail unresolved.
 Missing required pages, including HTTP 404 and unavailable Czech counterparts,
 prevent publication of a partial catalogue.
 
