@@ -18,6 +18,11 @@ as semantic sections. Read the public articles for those award details.
 Follow relevant internal programme links, including older calls. Shared
 student deadlines carry the linked source URL.
 
+After a local failure, continue through the advertised inventory pages
+and known programme URLs. Missing inventory pages or required articles
+prevent replacement. Skip stale links outside the inventory on HTTP 404
+or 410. A missing article needed for a shared deadline still fails the run.
+
 Scope covers Fulbright Denmark's own public programme pages. External
 catalogues, forms and attachment-only terms fall outside this scope.
 Arctic IV requires external IIE material under restrictions on automated
@@ -35,6 +40,11 @@ Explicit noon CET closes at 11:00 UTC. Calendar dates include the full
 Copenhagen day. Ambiguous dates remain unknown. The host check found 33
 tracks and retained 27 after excluding two Danish Davis tracks, three
 expired Schuman tracks and the closed Arctic III competition.
+
+On a complete refresh, previously published tracks with elapsed deadlines
+remain marked expired for six calendar months after closing, even if the
+page disappears. A renewal replaces the expired entry. Unseen expired
+calls are excluded. The published count includes retained tracks.
 
 ## Access
 
