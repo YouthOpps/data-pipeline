@@ -17,18 +17,22 @@ def format_records(call, previous, checked):
     """Use the latest possible cutoff without assigning a publisher zone."""
     if not call:
         return []
-    bound = timezone(timedelta(hours=-12))
+    key = f'{SOURCE}-{call["cohort"]}'
+    old = next((row for row in previous if row['id'] == key), {})
+    bound = data_source.LATEST_DAY
     cutoff = datetime.combine(call['deadline'],
                               time.fromisoformat(call['documented_hour']),
                               tzinfo=bound)
-    if checked >= cutoff:
+    elapsed = checked >= cutoff
+    if elapsed and not old:
         return []
     earliest = checked.astimezone(bound).date()
     latest = checked.astimezone(timezone(timedelta(hours=14))).date()
-    key = f'{SOURCE}-{call["cohort"]}'
     stamp = checked.isoformat(timespec='milliseconds')
     status = 'unknown'
-    if (call['submission_enabled']
+    if elapsed:
+        status = 'expired'
+    elif (call['submission_enabled']
             and call['opens'] <= earliest and latest < call['deadline']):
         status = 'open'
     record = {
@@ -64,7 +68,6 @@ def format_records(call, previous, checked):
         'classification': {'method': 'editorial-review', 'status': 'unknown',
                            'evidence': [ENTRY]},
     }
-    old = next((row for row in previous if row['id'] == key), {})
     changed = any(old.get(field) != value for field, value in record.items())
     record.update(
         created_at=old.get('created_at', stamp),
@@ -120,10 +123,12 @@ def publish():
     files = {'metadata.json': metadata(result['prior'], result, operating)}
     if success:
         files['data.json'] = result['records']
-    revision = data_source.commit(SOURCE, baseline, files)
+    revision = data_source.commit(
+        SOURCE, baseline, files, date_zone=data_source.LATEST_DAY)
     print('Published revision', revision)
     if not success:
         raise SystemExit(1)
+    print('Published records', files['metadata.json']['record_count'])
 
 
 if __name__ == '__main__':

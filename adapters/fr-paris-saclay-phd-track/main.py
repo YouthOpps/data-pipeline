@@ -36,8 +36,8 @@ def main():
         records = format_records(call, previous, checked)
         state = 'success'
         message = 'Checked the official PhD Track announcement'
-        print(f'Pages 1, calls 1, excluded {1 - len(records)}, '
-              f'records {len(records)}')
+        current = sum(row['status'] != 'expired' for row in records)
+        print(f'Pages 1, calls 1, excluded {1 - current}, current {current}')
     except Exception as error:
         checked = datetime.now(timezone.utc)
         state = 'blocked' if isinstance(error, Blocked) else 'failed'
