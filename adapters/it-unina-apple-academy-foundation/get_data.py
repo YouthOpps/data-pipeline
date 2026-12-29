@@ -267,7 +267,8 @@ def extract_foundation(document):
         dated = {row[-1].upper() for row in dates}
         withdrawn = bool(re.search(r'\b(?:revocato|annullato|ritirato|domande chiuse)\b', body, re.I))
         if withdrawn:
-            for cohort in cohorts - dated:
+            # The Bando date belongs to the call, not the withdrawal.
+            for cohort in cohorts:
                 closures.setdefault((year, cohort), set()).add(None)
             print(f'Closed Foundation notice {year}: {sorted(cohorts)}')
             if not dates:
@@ -293,18 +294,15 @@ def extract_foundation(document):
                 raise ValueError('Invalid Foundation cutoff')
             key = year, cohort
             call = dict(year=year, cohort=cohort, deadline=cutoff, published=published,
-                        clock=f'{int(hour):02}:{minute}', closed=withdrawn,
+                        clock=f'{int(hour):02}:{minute}',
                         group_size=len(cohorts), shared_places=places)
             if REOPENED.search(body):
                 if not published or key in reopenings and reopenings[key] != call:
                     raise ValueError('Ambiguous Foundation reopening')
                 reopenings[key] = call
+            elif key in calls and calls[key] != call:
+                raise ValueError('Conflicting Foundation notices')
             else:
-                prior = calls.get(key)
-                if prior:
-                    if dict(prior, closed=withdrawn) != call:
-                        raise ValueError('Conflicting Foundation notices')
-                    call['closed'] |= prior['closed']
                 calls[key] = call
     if not found:
         raise ValueError('Foundation inventory missing')
@@ -319,9 +317,9 @@ def extract_foundation(document):
         closed = closures.get(key, set())
         if key in reopenings and closed:
             if None in closed or call['published'] in closed:
-                raise ValueError('Unclear reopening and approval order')
+                raise ValueError('Unclear reopening and closure order')
             closed = {stamp for stamp in closed if stamp > call['published']}
-        call['closed'] |= bool(closed)
+        call['closed'] = bool(closed)
     print(f'One page, {len(parser.groups)} Academy groups, {len(calls)} dated cohorts')
     for year, cohort in closures.keys() - calls.keys():
         calls[year, cohort] = dict(year=year, cohort=cohort, closed=True, deadline=None)
