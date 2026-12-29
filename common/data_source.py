@@ -1,11 +1,17 @@
 """Read the public snapshot and publish only one source's JSON pair."""
 
+from calendar import monthrange
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 import json
 import os
+import re
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 API = "https://api.github.com/repos/YouthOpps/data-source"
+LATEST_DAY = timezone(timedelta(hours=-12))
 
 
 def _github(path, method="GET", body=None, raw=False):
@@ -38,20 +44,125 @@ def snapshot(source):
     return {"head": head, "files": files}
 
 
+@lru_cache(maxsize=1)
+def _read_records(source, head):
+    """Reuse the pinned data read by the publisher in this process."""
+    return _github(f"/contents/datas/{source}/data.json?ref={head}", raw=True)
+
+
 def read(source, baseline, name, default):
     if name not in baseline["files"]:
         return default
+    if name == "data.json":
+        return deepcopy(_read_records(source, baseline["head"]))
     return _github(f"/contents/datas/{source}/{name}?ref={baseline['head']}", raw=True)
 
 
-def commit(source, baseline, files):
-    """Update main without force. Rebase only if another source moved."""
+def _expiry(row, now, date_zone):
+    """Return whether a deadline has elapsed and whether it qualifies for retention."""
+    value = row.get("deadline")
+    if not isinstance(value, str):
+        return False, False
+    try:
+        closing = datetime.fromisoformat(value)
+    except ValueError:
+        return False, False
+    date_only = closing.tzinfo is None
+    if date_only:
+        if value != closing.date().isoformat():
+            return False, False
+        closing = closing.date()
+        zone = date_zone(row) if callable(date_zone) else date_zone
+        today = now.astimezone(zone).date()
+        if today <= closing:
+            return False, True
+        now = today
+    elif now < closing:
+        return False, True
+
+    years, month = divmod(closing.month - 1 + 6, 12)
+    year = closing.year + years
+    month += 1
+    day = min(closing.day, monthrange(year, month)[1])
+    cutoff = closing.replace(year=year, month=month, day=day)
+    return True, now <= cutoff if date_only else now < cutoff
+
+
+def retain_expired(records, previous, now, date_zone=LATEST_DAY):
+    """Keep only previously published expiries, after the current inventory.
+
+    Current records take precedence, including undated renewals. Missing
+    records qualify only on their own deadline. For date-only deadlines,
+    date_zone is a tzinfo or a callable taking a record and returning its
+    tzinfo. Use LATEST_DAY for an unspecified timezone. Aware timestamps
+    retain their stated offset.
+    """
+    if now.utcoffset() is None:
+        raise ValueError("Retention requires an aware timestamp")
+    prior = {row["id"]: row for row in previous or ()}
+    current = {}
+    for row in records:
+        key = row["id"]
+        if key in current:
+            raise ValueError("Duplicate opportunity ID")
+        current[key] = row
+
+    candidates = current.copy()
+    for key, row in prior.items():
+        candidates.setdefault(key, row)
+    active = []
+    expired = []
+    for key, row in candidates.items():
+        old = prior.get(key)
+        if old:
+            row = dict(row)
+            for stamp in ("created_at", "first_seen_at"):
+                if old.get(stamp):
+                    row[stamp] = old[stamp]
+        elapsed, retain = _expiry(row, now, date_zone)
+        # A confirmed early closure keeps its status and original deadline.
+        if elapsed or row.get("status") == "expired":
+            if retain and old and re.fullmatch(
+                    r"[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*", key):
+                expired.append(dict(row, status="expired"))
+        elif key in current and row.get("status") != "closed":
+            active.append(row)
+    return active + expired
+
+
+def commit(source, baseline, files, *, date_zone=None):
+    """Update main without force and reflect the confirmed result in files.
+
+    A source opts into retention by passing a date_zone as in retain_expired.
+    Omitted date_zone preserves the original publication path during migration.
+    """
     if not os.environ.get("DATA_SOURCE_TOKEN"):
         raise RuntimeError("Missing data-source publication token")
+    report = None
+    outgoing = files
+    if date_zone is not None and "data.json" in files:
+        submitted = files["metadata.json"]
+        if (submitted.get("status") != "success"
+                or submitted.get("state", "success") != "success"):
+            raise ValueError("Only a successful refresh may replace source data")
+        previous = read(source, baseline, "data.json", []) or []
+        records = retain_expired(
+            files["data.json"], previous, datetime.now(timezone.utc), date_zone
+        )
+        stored = {row["id"] for row in records}
+        expired = sum(row["status"] == "expired" for row in records)
+        removed = sum(row["id"] not in stored for row in previous)
+        report = (f"Stored {len(records)} records, {len(records) - expired} "
+                  f"current, {expired} retained as expired, "
+                  f"{removed} previous IDs removed")
+        metadata = dict(submitted, record_count=len(records))
+        if records != files["data.json"]:
+            metadata["message"] = report
+        outgoing = {"data.json": records, "metadata.json": metadata}
     entries = [
         {"path": f"datas/{source}/{name}", "mode": "100644", "type": "blob",
          "content": json.dumps(value, ensure_ascii=False, indent=2) + "\n"}
-        for name, value in files.items()
+        for name, value in outgoing.items()
     ]
     for attempt in range(3):
         head = baseline["head"]
@@ -63,13 +174,19 @@ def commit(source, baseline, files):
         try:
             _github("/git/refs/heads/main", "PATCH",
                     {"sha": candidate["sha"], "force": False})
-            return candidate["sha"]
         except OSError:
             current = snapshot(source)
             if current["head"] == candidate["sha"]:
-                return candidate["sha"]
+                break
             if current["files"] != baseline["files"]:
                 raise RuntimeError("Source changed during collection")
             if attempt == 2:
                 raise
             baseline = current
+        else:
+            break
+    if report:
+        submitted.update(metadata)
+        files["data.json"] = records
+        print(f"{source} at {candidate['sha']}. {report}.", flush=True)
+    return candidate["sha"]
