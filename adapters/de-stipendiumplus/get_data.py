@@ -44,16 +44,13 @@ class Publisher(Client):
                 limit.retry_at = max(limit.retry_at, limit.inventory_at)
             limit.collect_until = self.end
             limit.wait(inventory)
+            status = None
             try:
                 request = Request(url, headers={"User-Agent": USER_AGENT})
                 try:
                     response = self.opener.open(request, timeout=90)
                 except HTTPError as error:
                     response = error
-                except (URLError, HTTPException, OSError):
-                    if attempt:
-                        raise
-                    continue
                 with response:
                     status, headers = response.status, response.headers
                     previous = limit.quota_interval or 0
@@ -77,8 +74,12 @@ class Publisher(Client):
                     if headers.get("cf-mitigated", "").lower() == "challenge":
                         raise Blocked("Publisher challenge")
                     body = response.read()
-                    if headers.get("Content-Encoding") == "gzip":
-                        body = gzip.decompress(body)
+            except (URLError, HTTPException, OSError) as error:
+                if status in (404, 410, 429):
+                    return status, headers, b""
+                if attempt:
+                    raise PageFailure(type(error).__name__) from error
+                continue
             finally:
                 limit.complete(inventory)
                 if inventory:
@@ -86,6 +87,8 @@ class Publisher(Client):
                 limit.retry_at = max(limit.retry_at,
                                      time() + limit.physical_gap)
 
+            if headers.get("Content-Encoding") == "gzip":
+                body = gzip.decompress(body)
             if challenge(body):
                 raise Blocked("Publisher challenge")
             if attempt or not (status == 429 or 500 <= status < 600):
@@ -106,17 +109,36 @@ def start(*sources):
     return client
 
 
+class PageFailure(RuntimeError):
+    """A transport failure after the bounded request attempts."""
+
+
 def get_data(client):
     if client.rules is None:
         response = client.check_access()
         client.stage = "robots"
         client.check_robots(response)
     client.route = "/wp-json/wp/v2/pages"
-    page = 1
+    page = 0
+    pages = 1
     rows = []
-    while True:
+    failures = []
+    while page < pages:
+        page += 1
         client.stage = f"collection page {page}"
-        body, headers = client.get(f"{API}&page={page}", inventory=True)
+        try:
+            body, headers = client.get(f"{API}&page={page}", inventory=True)
+        except RuntimeError as error:
+            # The shared client reports terminal HTTP errors after checking
+            # for challenges. Never defer a refusal, cooldown or time limit.
+            status = re.match(
+                r"HTTP (?:404|410|5\d\d)\b", str(error))
+            if page == 1 or not (status or isinstance(error, PageFailure)):
+                raise
+            reason = status.group() if status else "transport failure"
+            print(f"{client.stage} {client.route}: {reason}")
+            failures.append((client.stage, error))
+            continue
         batch = json.loads(body)
         count = int(headers["X-WP-Total"])
         pages = int(headers["X-WP-TotalPages"])
@@ -126,9 +148,9 @@ def get_data(client):
             raise ValueError("Incomplete WordPress inventory")
         rows.extend(batch)
         print(f"Page {page}/{pages}: {len(batch)} pages")
-        if page >= pages:
-            break
-        page += 1
+    if failures:
+        client.stage, error = failures[0]
+        raise error
     client.stage = "inventory reconciliation"
     return reconcile(rows, count)
 

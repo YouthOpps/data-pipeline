@@ -8,6 +8,10 @@ The homepage advertises WordPress REST and no RSS or Atom feed. The public
 pages endpoint supplies the article bodies, parent links and canonical URLs.
 The December 28 host check returned 100 and 15 pages, matching the reported
 total. The collector checks pagination and unique identities before formatting.
+After a page fails with a transport error or HTTP 5xx despite a paced retry,
+the collector continues through the remaining known pages. A missing inventory
+page (HTTP 404 or 410) also leaves a gap. Either gap fails the refresh and
+preserves the previous records. Article bodies come from the inventory itself.
 This covers the shared programmes without crawling external providers.
 Portraits, individual foundation profiles, advice and representation are
 outside scope. The student and apprentice pages describe one distinct
@@ -18,6 +22,14 @@ determines whether an event has ended. The August 2025 retrospective is
 excluded. The September 2027 event has a month-level registration announcement
 and no exact application deadline. Event dates are separate from deadlines.
 Programme tracks preserve the original IDs and first-seen timestamps.
+
+Application deadlines include the full closing day in Europe/Berlin.
+After a complete refresh, the shared writer retains previously published
+records with elapsed deadlines as expired through the date six calendar
+months after closing. Current renewals take precedence. The published count
+includes retained records.
+An explicit early closure uses the current application deadline or, if
+omitted, the previously published deadline for the same programme.
 
 The Action restores timing before collection, saves the timing backup before
 token creation and publishes the pair atomically. Failed collection retains
