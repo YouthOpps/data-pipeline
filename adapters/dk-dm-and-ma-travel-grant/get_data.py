@@ -276,6 +276,27 @@ def own_url(value, base):
 MEMBERSHIP_PATHS = ("/students/membership/", "/studerende/medlemskab/")
 
 
+def in_discovery_scope(path, query):
+    if path == "/students/membership/":
+        # This is the membership signup redirect, not a programme hub.
+        return False
+    if path.startswith(MEMBERSHIP_PATHS):
+        return not re.search(
+            r"insurance|forsikring|membership-dues|kontingent|kontante|"
+            r"financial|bank|meld-dig|join|mentorliste|studiekunde|"
+            r"studiekonto|smil|mofibo|studierabat",
+            path,
+        )
+    return (
+        path == "/om-dm/refusion/"
+        or (path in ("/students/", "/studerende/") and bool(query))
+        or bool(re.search(
+            r"cookie|privatliv|privacy|handelsvilkaar|konkurrencebetingelser",
+            path,
+        ))
+    )
+
+
 def discovery_links(root, url, failures):
     """Follow both languages' member hubs and their programme detail links."""
     for link in nodes(root, "a"):
@@ -286,37 +307,17 @@ def discovery_links(root, url, failures):
             target = own_url(href, url)
         except ValueError:
             try:
-                path = urllib.parse.urlsplit(urllib.parse.urljoin(url, href)).path
+                candidate = urllib.parse.urlsplit(urllib.parse.urljoin(url, href))
+                path, query = candidate.path, candidate.query
             except ValueError:
-                path = href
-            if path.startswith(MEMBERSHIP_PATHS):
-                failures.append(f"Invalid programme link at {url}")
+                path, _, query = href.partition("?")
+            if in_discovery_scope(path, query):
+                failures.append(f"Invalid discovery link at {url}")
             continue
-        if not target:
-            continue
-        path = urllib.parse.urlsplit(target).path
-        if path == "/students/membership/":
-            # This is the membership signup redirect, not a programme hub.
-            continue
-        membership = path.startswith(MEMBERSHIP_PATHS)
-        excluded = re.search(
-            r"insurance|forsikring|membership-dues|kontingent|kontante|"
-            r"financial|bank|meld-dig|join|mentorliste|studiekunde|"
-            r"studiekonto|smil|mofibo|studierabat",
-            path,
-        )
-        if membership and excluded:
-            continue
-        policy = re.search(
-            r"cookie|privatliv|privacy|handelsvilkaar|konkurrencebetingelser",
-            path,
-        )
-        if policy or membership:
-            yield target
-        elif path == "/om-dm/refusion/":
-            yield target
-        elif path in ("/students/", "/studerende/") and "?" in target:
-            yield target
+        if target:
+            candidate = urllib.parse.urlsplit(target)
+            if in_discovery_scope(candidate.path, candidate.query):
+                yield target
 
 
 def is_inventory(url):
