@@ -143,7 +143,8 @@ class _GoogleClient(Client):
         try:
             return super()._get(url, inventory, policy)
         except RuntimeError as error:
-            if not str(error).startswith(("HTTP 500 at ", "HTTP 502 at ",
+            if not str(error).startswith(("HTTP 408 at ", "HTTP 500 at ",
+                                          "HTTP 502 at ",
                                           "HTTP 503 at ", "HTTP 504 at ")):
                 raise
             return super()._get(url, inventory, policy)
