@@ -25,20 +25,6 @@ def track_key(record):
 def format_records(records, old, attempt, checked):
     now = datetime.fromisoformat(checked)
     day = now.astimezone(source.ZAGREB).date().isoformat()
-    eligible = []
-    closed = expired = 0
-    for record in records:
-        deadline = record.get("deadline")
-        if record["status"] == "expired":
-            closed += 1
-        elif deadline and (deadline < day if len(deadline) == 10
-                           else datetime.fromisoformat(deadline) < now):
-            expired += 1
-        else:
-            eligible.append(record)
-    print(f"Read {len(records)}, closed {closed}, past deadline {expired}, "
-          f"eligible {len(eligible)}")
-    records = eligible
     prior = {record["id"]: record for record in old}
     old_tracks = {}
     new_tracks = {}
@@ -71,6 +57,8 @@ def format_records(records, old, attempt, checked):
         "last_seen_at",
         "last_checked_at",
     }
+    eligible = []
+    closed = expired = retained = 0
     for record in records:
         identity = (record["url"], folded(record["title"]))
         matches = (
@@ -96,6 +84,22 @@ def format_records(records, old, attempt, checked):
             record["id"] = matches[0]["id"]
             used_ids.add(record["id"])
         before = prior.get(record["id"], {})
+        deadline = record.get("deadline")
+        elapsed = deadline and (
+            deadline < day if len(deadline) == 10
+            else datetime.fromisoformat(deadline) < now
+        )
+        if elapsed:
+            expired += 1
+            # Pass corrected dates to shared retention under the prior ID.
+            if not before or before.get("deadline") == deadline:
+                continue
+            record["status"] = "expired"
+            retained += 1
+        elif record["status"] == "expired":
+            closed += 1
+            continue
+        eligible.append(record)
         same = {k: v for k, v in before.items() if k not in temporal} == {
             k: v for k, v in record.items() if k not in temporal
         }
@@ -106,9 +110,9 @@ def format_records(records, old, attempt, checked):
             last_seen_at=attempt,
             last_checked_at=checked,
         )
-    records.sort(key=lambda record: record["id"])
-
-    return records
+    print(f"Read {len(records)}, closed {closed}, past deadline {expired}, "
+          f"corrected expired {retained}, active {len(eligible) - retained}")
+    return sorted(eligible, key=lambda record: record["id"])
 
 
 def publish(baseline, previous, records, attempt, timing, failure=None,
@@ -144,7 +148,12 @@ def publish(baseline, previous, records, attempt, timing, failure=None,
             message=f"Collected {len(records)} University of Zagreb records",
         )
         files = {"metadata.json": metadata, "data.json": records}
-    print("Published", data_source.commit(SOURCE_ID, baseline, files))
+    revision = data_source.commit(
+        SOURCE_ID, baseline, files, date_zone=source.ZAGREB
+    )
+    print("Published", revision)
+    if not failure:
+        print("Published records", files["metadata.json"]["record_count"])
 
 
 if __name__ == "__main__":

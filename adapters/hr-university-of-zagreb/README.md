@@ -18,6 +18,10 @@ international summer schools use linked pagination. The site exposes titles
 and publication dates on the cards. Details supply application conditions,
 amendments, applicant tracks and closing dates. No complete public API or
 feed covering these inventories has been established.
+The existing production evidence covers the linked HTML archives and PDFs.
+It gives no API or feed coverage for older calls, corrections or individual
+tracks. The archive remains the source of inventory and the notices supply
+the application terms.
 
 All linked pages are traversed. A publication date never closes a call.
 Results-only announcements are excluded. Explicit closure and verified
@@ -27,6 +31,13 @@ the stated zone or the university's local time. A fixed attendance or
 mobility period can establish that an offer has ended. The Rectorate's
 application window uses its cited Gazette date and stated number of days.
 Announcements of future calls and information sessions are excluded.
+Croatian and English application clauses supply dates. A combined notice
+with two alternative closings and a shared year uses the later closing.
+Named editions, academic cycles and delivery periods can end an offer
+without supplying an application deadline. Undated catalogue programmes
+remain eligible. The shared writer uses Europe/Zagreb and retains previously
+published expired records for six calendar months from their real deadline.
+Corrected elapsed deadlines are sent with the prior ID and expired status.
 
 IDs follow the existing source hash namespace. Programme names, vacancy
 anchors, scholarship categories and applicant tracks distinguish offers at
@@ -58,3 +69,7 @@ PDF extraction uses pypdf. Only verified terms are applied to the affected
 offer. An ended call or a notice with complete application terms may need
 no PDF. Documents with amendments are checked separately. A missing or
 unreadable required document fails collection and preserves the prior pair.
+Linked amendments are checked even when the parent period has ended.
+Unavailable resources are logged while independent requests continue.
+Changing pagination receives one full rescan of the affected archive.
+Unresolved inventory gaps fail the refresh and preserve the prior pair.
