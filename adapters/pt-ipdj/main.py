@@ -52,7 +52,7 @@ def collect(step):
             old = data_source.read(
                 SOURCE_ID, baseline, "data.json", []
             )
-            outcome["urls"] = get_data(client, old)
+            outcome["urls"], outcome["inventory_gaps"] = get_data(client, old)
             outcome["total"] = len(outcome["urls"])
             outcome["completed"] = 0
         else:
@@ -68,10 +68,10 @@ def collect(step):
             outcome["failures"].extend(failures)
             outcome["completed"] += count - len(failures)
             outcome["urls"] = urls[count:]
-            if step == 2 and outcome["failures"]:
-                gaps = outcome["failures"]
+            gaps = outcome["inventory_gaps"] + outcome["failures"]
+            if step == 2 and gaps:
                 raise RuntimeError(
-                    f"{len(gaps)} incomplete details: {gaps[0]}"
+                    f"{len(gaps)} unresolved inventory or detail gaps: {gaps[0]}"
                 )
         state = "pending" if step < 2 else "success"
         message = f"Read {outcome['completed']} of {outcome['total']} details"

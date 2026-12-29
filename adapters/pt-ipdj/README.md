@@ -29,11 +29,14 @@ early or the deadline passes. Shared retention ends six calendar months
 after the deadline. New historical calls are excluded.
 
 The inventory job restarts news pagination once on count drift, duplicate
-slugs or a missing interior page. It produces one sorted, unique detail plan.
+slugs or a missing interior page. A failed directory leaves other known
+directories and details scannable. Unresolved inventory gaps prevent publication.
+The inventory job produces one sorted, unique detail plan.
 Two serial workers read successive halves and pass forward parsed records,
 remaining URLs with publication dates, unresolved gaps, coverage counts and
 timing within the same run and attempt. Workers retry transport failures
-after unrelated details. A missing required detail still fails publication
+after unrelated details. A direct HTTP 410 confirms a withdrawn detail.
+A missing required detail still fails publication
 because catalogue summaries can omit eligibility and separate offers.
 For recovery, select **Re-run all jobs**. Each attempt starts with a fresh
 inventory and restores applicable publisher waits. Partial reruns cannot

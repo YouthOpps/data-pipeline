@@ -837,6 +837,8 @@ def split_offers(root, record):
     if not sections:
         return [record]
     shared = record["title"] + " " + " ".join(common)
+    introduction = folded(" ".join(common))
+    today = datetime.now(ZoneInfo("Europe/Lisbon")).date().isoformat()
     result = []
     for key, section in sections.items():
         facts = " ".join(section["facts"])
@@ -908,16 +910,11 @@ def split_offers(root, record):
         if closed(folded(offer)):
             track["status"] = "expired"
         if completed_event(
-            track["title"], folded(facts),
-            datetime.now(ZoneInfo("Europe/Lisbon")).date().isoformat(),
-            year, published,
+            track["title"], folded(facts), today, year, published,
+            shared=introduction,
         ):
             track["status"] = "expired"
-        if (
-            track["deadline"]
-            and track["deadline"]
-            < datetime.now(ZoneInfo("Europe/Lisbon")).date().isoformat()
-        ):
+        if track["deadline"] and track["deadline"] < today:
             track["status"] = "expired"
         result.append(track)
     return result
@@ -932,6 +929,7 @@ class Publisher(http_access.Client):
 
     def __init__(self, *sources):
         super().__init__(WEBSITE_URL)
+        self.request_hops = 0
         limit = self.limiter
         timing.apply(limit, *sources)
         limit.physical_gap = max(12.2, getattr(limit, "physical_gap", 0))
@@ -941,6 +939,8 @@ class Publisher(http_access.Client):
         self.job_end = time.time() + 6 * 3600 - 300
 
     def _request(self, url, inventory):
+        # The shared client calls this once per redirect hop.
+        self.request_hops += 1
         limit = self.limiter
         path = urllib.parse.urlsplit(url).path
         request = Request(url, headers={"User-Agent": http_access.USER_AGENT})
@@ -1027,6 +1027,7 @@ class Publisher(http_access.Client):
 
 
 def read_html(client, url, inventory=False):
+    client.request_hops = 0
     text, headers = client.get(url, inventory)
     if "html" not in headers.get("Content-Type", "").lower():
         raise ValueError(f"Expected HTML at {url}")
@@ -1105,7 +1106,7 @@ def news_inventory(read):
         page += 1
 
 
-def completed_event(title, text, today, context_year, published):
+def completed_event(title, text, today, context_year, published, shared=""):
     """Require completion evidence tied to the advertised event."""
     heading = folded(title)
     event = re.search(
@@ -1124,27 +1125,13 @@ def completed_event(title, text, today, context_year, published):
         text,
     ):
         return False
-    dates = set()
-    if "sessao" in heading and "|" in heading:
-        for day, month, year in re.findall(
-            r"(?:no dia |(?:realiza-se|acontece|decorre) a )"
-            r"(\d{1,2}) de ([a-z]+)(?: de (20\d{2}))?\b", text
-        ):
-            year = year or context_year
-            if year and month in MONTHS:
-                dates.add(f"{year}-{MONTHS[month]:02d}-{int(day):02d}")
-    for day, month, year in re.findall(
-        rf"(?:^|[.!?] )(?:(?:o|a) (?:{re.escape(heading)}|{event[0]}) )?"
-        r"(?:realiza-se|realizar-se-a|decorrera|tera lugar|acontece|"
-        r"webinar|sessao) (?:no dia |a |em )?"
-        r"(\d{1,2}) de ([a-z]+)(?: de (20\d{2}))?\b", text
-    ):
-        year = year or context_year
-        if not year and published and month in MONTHS:
-            if MONTHS[month] >= int(published[5:7]):
-                year = published[:4]
-        if year and month in MONTHS and (not years or year in years):
-            dates.add(f"{year}-{MONTHS[month]:02d}-{int(day):02d}")
+    dates = event_dates(heading, event[0], text, context_year, published, years)
+    if not dates and shared:
+        # A section's own schedule takes precedence over the introduction.
+        parent = heading.partition(" | ")[0]
+        dates = event_dates(
+            parent, event[0], shared, context_year, published, years
+        )
     if dates:
         return max(dates) < today
     if re.search(r"\b(?:promoveu|reuniu|realizou|organizou)\b", heading):
@@ -1162,6 +1149,34 @@ def completed_event(title, text, today, context_year, published):
             rf"(?:^|[.!?] )(?:o|a) {re.escape(heading)} {past}\b", text
         )
     )
+
+
+def event_dates(heading, event, text, context_year, published, years):
+    """Extract dates tied to the named event, excluding application dates."""
+    dates = set()
+    if "sessao" in heading and "|" in heading:
+        for day, month, year in re.findall(
+            r"(?:no dia |(?:realiza-se|acontece|decorre) a )"
+            r"(\d{1,2}) de ([a-z]+)(?: de (20\d{2}))?\b", text
+        ):
+            year = year or context_year
+            if year and month in MONTHS:
+                dates.add(f"{year}-{MONTHS[month]:02d}-{int(day):02d}")
+    for day, month, year in re.findall(
+        rf"(?:^|[.!?] )(?:(?:o|a) (?:{re.escape(heading)}|{event}) )?"
+        r"(?:realiza-se|realizar-se-a|decorrera|tera lugar|acontece|"
+        r"webinar|sessao) (?:no dia |a |em )?"
+        r"(\d{1,2}) de ([a-z]+)(?: de (20\d{2}))?\b", text
+    ):
+        year = year or context_year
+        if not year and published and month in MONTHS:
+            if MONTHS[month] >= int(published[5:7]):
+                year = published[:4]
+        if year and month in MONTHS and (
+            not years or year in years or " | " in heading
+        ):
+            dates.add(f"{year}-{MONTHS[month]:02d}-{int(day):02d}")
+    return dates
 
 
 def closed(value):
@@ -1194,47 +1209,75 @@ def resource_items(root):
     stream = embedded(root)
     for match in re.finditer(r'"items":\[', stream):
         items, _ = json.JSONDecoder().raw_decode(stream, match.end() - 1)
-        if items and "title" in items[0] and "id" in items[0]:
+        if any(
+            isinstance(item, dict) and "title" in item and "id" in item
+            for item in items
+        ):
             return items
     raise ValueError("Missing embedded IPDJ resources")
 
 
-def programme_inventory(read):
-    home = read(WEBSITE_URL, True)
-    paths = links(home, "/juventude/") | links(home, "/desporto/")
+def programme_inventory(read, failures):
+    """Keep independent directories scannable after a localized failure."""
+    home = read(WEBSITE_URL)
+    if home is None:
+        paths = set()
+    else:
+        paths = links(home, "/juventude/") | links(home, "/desporto/")
     topics = sorted(path for path in paths if path.count("/") == 2)
-    if not topics:
-        raise ValueError("Missing IPDJ resource directory")
+    if home is not None and not topics:
+        failures.append("Missing IPDJ resource directory")
     urls = set()
     for path in topics:
-        root = read(WEBSITE_URL.rstrip("/") + path, True)
-        items = resource_items(root)
-        resources = {path + "/" + item["id"] for item in items}
+        try:
+            topic_url = public_url(WEBSITE_URL.rstrip("/") + path)
+        except AdapterError:
+            failures.append("Unsupported topic directory URL")
+            continue
+        root = read(topic_url)
+        if root is None:
+            continue
+        try:
+            items = resource_items(root)
+        except ValueError:
+            failures.append(f"Unreadable resource directory {path}")
+            continue
+        resources = set()
+        for item in items:
+            identifier = item.get("id") if isinstance(item, dict) else None
+            if not isinstance(identifier, str) or not identifier.strip():
+                failures.append(f"Invalid resource ID at {path}")
+                continue
+            resources.add(path + "/" + identifier)
         visible = links(root, path + "/")
         if not visible.issubset(resources):
-            raise ValueError(f"Unmatched resource links at {path}")
+            failures.append(f"Unmatched resource links at {path}")
         count = re.search(r"(\d+) Resultados", root.text(), re.I)
         if not count or len(resources) != int(count[1]):
-            raise ValueError(f"Incomplete resource directory {path}")
+            failures.append(f"Incomplete resource directory {path}")
         urls.update(resources)
         print(f"{path}: {len(resources)} resources")
-    services = read(PROGRAMMES_URL, True)
-    service_links = links(services, "/servicos/")
-    service_count = re.search(r"(\d+) resultados?", services.text(), re.I)
-    if not service_count or int(service_count[1]) != len(service_links):
-        raise ValueError("Incomplete services directory")
-    urls.update(service_links)
-    calls = read(SOURCE_URL, True)
-    call_links = links(calls, "/candidaturas/")
-    if call_links:
-        call_count = re.search(r"(\d+) resultados?", calls.text(), re.I)
-        if not call_count or int(call_count[1]) != len(call_links):
-            raise ValueError("Incomplete applications directory")
-    urls.update(call_links)
-    if (not call_links
-            and "Sem resultados" not in calls.text()):
-        raise ValueError("Missing applications inventory")
-    return {public_url(WEBSITE_URL.rstrip("/") + url) for url in urls}
+    for url, prefix in (
+        (PROGRAMMES_URL, "/servicos/"), (SOURCE_URL, "/candidaturas/")
+    ):
+        root = read(url)
+        if root is None:
+            continue
+        entries = links(root, prefix)
+        if url == SOURCE_URL and not entries and "Sem resultados" in root.text():
+            continue
+        count = re.search(r"(\d+) resultados?", root.text(), re.I)
+        if not count or int(count[1]) != len(entries):
+            failures.append(f"Incomplete directory {prefix}")
+        urls.update(entries)
+    valid = set()
+    for url in sorted(urls):
+        try:
+            valid.add(public_url(WEBSITE_URL.rstrip("/") + url))
+        except AdapterError:
+            directory = url.rsplit("/", 1)[0].split("?", 1)[0]
+            failures.append(f"Unsupported resource URL under {directory}")
+    return valid
 
 
 def news_candidate(item):
@@ -1263,13 +1306,40 @@ def get_data(client, old):
     def read(url, inventory=False):
         return read_html(client, url, inventory)
 
-    programmes = programme_inventory(read)
+    failures = []
+
+    def directory(url):
+        try:
+            return read(url, True)
+        except Blocked:
+            raise
+        except (RuntimeError, ValueError, AdapterError, HTTPException, OSError) as error:
+            if str(error).startswith("HTTP 429 ") or (
+                client.limiter.retry_at + 90 > client.job_end
+            ):
+                raise
+            failures.append(f"{url}: {error}")
+            print(failures[-1])
+            return None
+
+    programmes = programme_inventory(directory, failures)
     try:
-        archive = news_inventory(read)
-    except InventoryChanged as error:
-        print(f"{error}, restarting news inventory")
-        archive = news_inventory(read)
-    return detail_urls(programmes, archive, old)
+        try:
+            archive = news_inventory(read)
+        except InventoryChanged as error:
+            print(f"{error}, restarting news inventory")
+            archive = news_inventory(read)
+    except Blocked:
+        raise
+    except (RuntimeError, ValueError, AdapterError, HTTPException, OSError) as error:
+        if str(error).startswith("HTTP 429 ") or (
+            client.limiter.retry_at + 90 > client.job_end
+        ):
+            raise
+        failures.append(f"News inventory: {error}")
+        print(failures[-1])
+        archive = {}
+    return detail_urls(programmes, archive, old), failures
 
 
 def detail_urls(programmes, archive, old):
@@ -1310,6 +1380,18 @@ def collect_details(read, details, client):
                 print(failures[-1])
         except (RuntimeError, ValueError, AdapterError) as error:
             path = urllib.parse.urlsplit(url).path
+            if str(error).startswith("HTTP 429 "):
+                raise
+            if str(error) == f"HTTP 404 at {path}" and index < len(details):
+                queue.append((url, published))
+                print(f"Deferred missing detail {path}")
+                continue
+            if (
+                client.request_hops == 1
+                and str(error) == f"HTTP 410 at {path}"
+            ):
+                print(f"Publisher withdrew detail {path}")
+                continue
             cause = str(error) if isinstance(error, RuntimeError) else (
                 type(error).__name__
             )
