@@ -30,12 +30,23 @@ and current recommendations alongside the index ([#537](https://github.com/Youth
 
 Exclude results-only stories, nomination-only awards and supporting pages.
 Retry missing details (HTTP 404 or 410) once through the shared budget
-while continuing discovery. After traversal, skip missing annual rules
-only when every referring news article identifies the same edition and
-an elapsed application deadline without a renewal. A competition headline
-can supply the edition year for its own day and month. Previously published
-targets and catalogue references require separate verification. Missing
-award rules require a verified official alternative. Other unresolved
+while continuing discovery. After a missing inventory page or exhausted
+retries for timeouts, interrupted reads and transient server errors,
+continue known independent pages and details. Log affected paths and page
+numbers. A missing first page prevents discovery of dependent pages.
+Fail the refresh if any such gaps remain.
+After traversal, skip missing annual rules
+only when every referring article links directly to the same edition.
+Check the headline and elapsed application deadline together. Otherwise
+verify a newer current or future edition and its regulations through a
+catalogue card or substantive same-origin programme content. An earlier
+edition needs an explicit application window extending into the current
+year. Use the article's publication year
+or explicit edition to identify that reference. A year alone never supplies
+a closing date. Conflicting years and renewals require further verification.
+Previously published targets and catalogue references require separate
+verification. Missing award rules require a verified official alternative.
+Other unresolved
 details fail the refresh and preserve the previous pair.
 
 Eligibility and dates available only in PDFs or external forms remain
@@ -50,8 +61,10 @@ identities. Keep creation and first-seen timestamps and retain the update
 timestamp for unchanged records. Explicit closures exclude even undated
 calls. Check the edition and application window before applying historical
 closure wording. Date-only deadlines run through the Warsaw calendar day.
-Unknown deadlines stay unknown. Forward newly established or corrected
-elapsed deadlines for previously published records with expired status.
+Unknown deadlines stay unknown. Retain the original deadline for confirmed
+early closures when the publisher removes it. Forward newly established or
+corrected elapsed deadlines for previously published records with expired
+status.
 Shared publication handles six calendar months of retention from the
 deadline. Merge matching news and calendar notices
 when the title, slug and registration links agree. Keep the earliest

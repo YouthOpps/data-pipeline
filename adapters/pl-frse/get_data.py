@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import hashlib
 from html.parser import HTMLParser
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 from zoneinfo import ZoneInfo
 from http.cookies import SimpleCookie
 import json
@@ -136,6 +136,10 @@ class AdapterError(Exception):
     def __init__(self, message, stage="parse", status=None):
         super().__init__(message)
         self.stage, self.status = stage, status
+
+
+class ResourceFailure(AdapterError):
+    """A single content URL failed independently of publisher access."""
 
 
 def utc_now():
@@ -377,6 +381,9 @@ def visible_access_challenge(body, challenge_only=False):
 _session = ContextVar("publisher")
 
 
+_TRANSIENT_HTTP = (408, 500, 502, 503, 504)
+
+
 class Publisher:
     """One budget across all FRSE programme origins."""
 
@@ -392,7 +399,7 @@ class Publisher:
         self.rules = {}
         self.last = 0
 
-    def request(self, url, inventory, headers):
+    def request(self, url, inventory, headers, *, robots=False):
         path = urllib.parse.urlsplit(url).path
         request = urllib.request.Request(
             url, headers={"User-Agent": USER_AGENT, **headers})
@@ -414,7 +421,11 @@ class Publisher:
                 except (OSError, HTTPException) as error:
                     reason = getattr(error, "reason", error)
                     if attempt or isinstance(reason, ssl.SSLError):
-                        raise AdapterError(
+                        failure = AdapterError
+                        if not robots and isinstance(reason, (
+                                TimeoutError, ConnectionError, IncompleteRead)):
+                            failure = ResourceFailure
+                        raise failure(
                             f"Connection error {path}: "
                             f"{type(reason).__name__}",
                             "fetch") from error
@@ -435,11 +446,21 @@ class Publisher:
                         limit.retry_at = max(
                             limit.retry_at, min(253402300798,
                                                 time.time() + delay))
-                    body = response.read()
-                    size = fields.get("Content-Length")
-                    if size and int(size) != len(body):
-                        raise AdapterError(f"Incomplete response {path}",
-                                           "fetch")
+                    try:
+                        body = response.read()
+                        size = fields.get("Content-Length")
+                        if size and int(size) != len(body):
+                            raise IncompleteRead(body)
+                    except (TimeoutError, ConnectionError, IncompleteRead) as error:
+                        if robots or status == 429:
+                            raise AdapterError(
+                                f"Response read error {path}: "
+                                f"{type(error).__name__}", "fetch") from error
+                        if not attempt:
+                            continue
+                        raise ResourceFailure(
+                            f"Response read error {path}: "
+                            f"{type(error).__name__}", "fetch") from error
                 print(utc_now(), status, path, flush=True)
                 if visible_access_challenge(body):
                     raise Blocked(f"Publisher refusal {status} {path}")
@@ -450,7 +471,7 @@ class Publisher:
                     limit.inventory_gap = max(
                         getattr(limit, "inventory_gap", 30),
                         min(60, 30 * 2 ** min(limit.strikes, 1)))
-                if status in (429, 500, 502, 503, 504) and not attempt:
+                if (status == 429 or status in _TRANSIENT_HTTP) and not attempt:
                     limit.retry_at = max(limit.retry_at, time.time() + 30)
                     continue
                 return status, fields, body
@@ -475,7 +496,8 @@ class Publisher:
                 if origin not in self.rules:
                     self.robots(origin)
                 self.rules[origin].check(url)
-            status, fields, body = self.request(url, inventory, headers or {})
+            status, fields, body = self.request(
+                url, inventory, headers or {}, robots=robots)
             if status in (301, 302, 303, 307, 308) and fields.get("Location"):
                 url = urllib.parse.urljoin(url, fields["Location"])
                 headers = None
@@ -483,6 +505,10 @@ class Publisher:
             if robots and status in (204, 404, 410):
                 return status, fields, b""
             if status != 200:
+                if not robots and (status in _TRANSIENT_HTTP
+                                   or status in (404, 410)):
+                    raise ResourceFailure(
+                        f"HTTP {status} {parts.path}", "fetch", status)
                 raise AdapterError(
                     f"HTTP {status} {parts.path}", "fetch", status)
             return status, fields, body
@@ -934,10 +960,13 @@ def calendar_page(value, number):
     return links, set(pages), value["params"]
 
 
-def read_calendar():
+def read_calendar(gaps):
     """Reconcile one explicit filter universe plus the static programmes."""
     entry = SOURCE_URL + "wydarzenia-i-szkolenia"
-    _, headers, body = fetch_public(entry, inventory=True)
+    response = inventory_page(gaps, fetch_public, entry)
+    if response is None:
+        return None, set()
+    _, headers, body = response
     if "html" not in headers.get("Content-Type", "").lower():
         raise AdapterError("Expected public calendar HTML", "parse")
     root = document_root(body.decode("utf-8", "strict"))
@@ -970,9 +999,12 @@ def read_calendar():
         url = endpoint + "?" + "&".join(
             name + "=" + urllib.parse.quote(value, safe="~()*!.'")
             for name, value in query)
-        _, _, payload = fetch_public(url,
-                                     inventory=True,
-                                     headers=request_headers)
+        response = inventory_page(
+            gaps, fetch_public, url, page=number, headers=request_headers)
+        visited.add(number)
+        if response is None:
+            continue
+        _, _, payload = response
         try:
             value = json.loads(payload)
         except (ValueError, UnicodeError):
@@ -988,13 +1020,12 @@ def read_calendar():
         if signature in signatures:
             raise AdapterError("Repeated canonical calendar page", "parse")
         signatures.add(signature)
-        visited.add(number)
         links.update(fresh)
         pending.update(advertised - visited)
-    if visited != expected_pages:
+    if expected_pages is not None and visited != expected_pages:
         raise AdapterError("Incomplete public calendar inventory", "parse")
     print(
-        f"wydarzenia-i-szkolenia: exhausted {len(visited)} canonical pages "
+        f"wydarzenia-i-szkolenia: read {len(signatures)} canonical pages "
         f"and reconciled {len(links)} event/programme URLs",
         file=sys.stderr,
     )
@@ -1085,14 +1116,32 @@ _NEWS_CALL = re.compile(
     r"konkurs|nab[oó]r|rejestr|zgłosz|wniosk|zapisy|stypendi|grant|"
     r"zaprasza|zapraszamy|aplikuj|discovereu|rekrutacj|zgłoś|"
     r"weź udział|zapisz się", re.I)
-def news_candidates(read):
+def inventory_page(gaps, fetch, url, *, page=None, **kwargs):
+    """Record a required page failure and continue independent routes."""
+    try:
+        return fetch_inventory_page(fetch, url, **kwargs)
+    except ResourceFailure as error:
+        reason = f"Page {page}: {error}" if page is not None else str(error)
+        print("Unresolved inventory:", reason, file=sys.stderr)
+        gaps.append(reason)
+        return None
+
+
+def news_candidates(read, gaps):
     """Scan all public news cards and select potential application notices."""
     seen = set()
-    first = read(listing_url("aktualnosci", 1), inventory=True)
+    first = inventory_page(gaps, read, listing_url("aktualnosci", 1))
+    if first is None:
+        return
     advertised = page_numbers(first)
+    scanned = 0
     for number in sorted(advertised):
         source = listing_url("aktualnosci", number)
-        root = first if number == 1 else read(source, inventory=True)
+        root = first if number == 1 else inventory_page(
+            gaps, read, source, page=number)
+        if root is None:
+            continue
+        scanned += 1
         active = [node.attrs["data-page"] for node in root.walk()
                   if "data-page" in node.attrs
                   and "active" in node.attrs.get("class", "").split()]
@@ -1115,7 +1164,8 @@ def news_candidates(read):
                 raise AdapterError("Empty news headline")
             if _NEWS_CALL.search(title):
                 yield absolute_link(SOURCE_URL, href), title, source
-    print("News pages", len(advertised), "unique cards", len(seen))
+    print("News pages", scanned, "of", len(advertised),
+          "unique cards", len(seen))
 
 
 def news_category(title, text):
@@ -1188,8 +1238,43 @@ def live_announcement(content, title):
         max(years) == today[:4] and _RENEWAL.search(text)))
 
 
-def historical_rules(url, parents, pages, previous):
-    """Require the same closed edition on every referring announcement."""
+def has_successor(url, year, today, pages, catalogues, supporting):
+    """Follow a catalogue card or its programme page to newer rules."""
+    prefix = url.rsplit("-", 1)[0] + "-"
+    origin = urllib.parse.urlsplit(url).netloc
+    for _, links, _ in catalogues:
+        for link in links:
+            programme = urllib.parse.urldefrag(link).url
+            if (programme not in pages
+                    or urllib.parse.urlsplit(programme).netloc != origin):
+                continue
+            for target in {programme} | supporting.get(programme, set()):
+                if not target.startswith(prefix) or target not in pages:
+                    continue
+                edition = target[len(prefix):]
+                if not re.fullmatch(r"20\d{2}", edition) or edition <= year:
+                    continue
+                if target != programme:
+                    content = detail_content(pages[programme])
+                    if not any(urllib.parse.urldefrag(item).url == target
+                               for item in material_links(content, programme)):
+                        continue
+                if edition < today[:4]:
+                    # A published application window can span New Year.
+                    text = detail_content(pages[target]).text()
+                    if (application_closed("", text) or not any(
+                            item["date"] >= today
+                            for item in closing_dates([current_round(text)]))):
+                        continue
+                if any(rule in pages and rule.startswith(target + "/")
+                       and "regulamin" in urllib.parse.urlsplit(rule).path
+                       for rule in supporting.get(target, ())):
+                    return True
+    return False
+
+
+def historical_rules(url, parents, pages, previous, catalogues, supporting):
+    """Require an archived article reference for every missing edition."""
     edition = re.search(r"/konkurs-(20\d{2})$", urllib.parse.urlsplit(url).path)
     if not edition or not parents or url in previous:
         return False
@@ -1204,20 +1289,50 @@ def historical_rules(url, parents, pages, previous):
             return False
         headline = titles[0].text()
         text = content.text()
-        if set(re.findall(r"\b20\d{2}\b", headline)) != {year}:
+        years = set(re.findall(r"\b20\d{2}\b", headline + " " + text))
+        if (years - {year} or _RENEWAL.search(text)
+                or live_announcement(content, headline)):
+            print("Ambiguous edition:", urllib.parse.urlsplit(parent).path,
+                  "years", sorted(years), file=sys.stderr)
             return False
-        if set(re.findall(r"\b20\d{2}\b", text)) - {year}:
-            return False
-        if _RENEWAL.search(text) or live_announcement(content, headline):
+        # Publication identifies the archive context, never a closing date.
+        publications = set(re.findall(
+            r"Data publikacji:\s*\d{1,2}\.\d{1,2}\.(20\d{2})\b",
+            one(nodes(pages[parent], "main"), "news main").text(), re.I))
+        linked = any(urllib.parse.urldefrag(link).url == url
+                     for link in material_links(content, parent))
+        if not linked or publications - {year}:
+            print("Unverified article:", urllib.parse.urlsplit(parent).path,
+                  "article link", linked, "publication years",
+                  sorted(publications), file=sys.stderr)
             return False
         dates = closing_dates([text, headline])
-        # A headline may give the day and month beside the edition year.
-        if (not dates and re.search(
-                rf"\bkonkurs\b[^.!?;]*\b{year}\b", headline, re.I)):
-            dates = closing_dates([headline + " " + year])
-        if not dates or any(item["date"] >= today for item in dates):
+        if any(item["date"] >= today or not item["date"].startswith(year)
+               for item in dates):
             return False
-        if any(not item["date"].startswith(year) for item in dates):
+        headline_date = re.search(
+            r"\bdo\s+(\d{1,2})\s+(" + "|".join(_MONTHS) + r")\b",
+            headline, re.I)
+        if headline_date:
+            month = _MONTHS[headline_date[2].lower()]
+            day = int(headline_date[1])
+            if any(item["date"][5:] != f"{month:02d}-{day:02d}"
+                   for item in dates):
+                return False
+        if (dates and re.search(rf"\b{year}\b", headline)
+                and (headline_date or closing_dates([headline])
+                     or any("konkurs" in item["evidence"].lower()
+                            for item in dates))):
+            continue
+        identified = (publications or re.search(
+            rf"\b(?:konkurs\w*|edycj\w*)\b[^.!?;]{{0,60}}\b{year}\b",
+            headline + " " + text, re.I))
+        successor = has_successor(
+            url, year, today, pages, catalogues, supporting)
+        print("Archive reference:", urllib.parse.urlsplit(parent).path,
+              "edition", year, "identified", bool(identified),
+              "successor", successor, file=sys.stderr)
+        if not (year < today[:4] and identified and successor):
             return False
     return True
 
@@ -1229,6 +1344,7 @@ def read_pages(previous):
     pages, candidates, catalogues, supporting = {}, {}, [], {}
 
     referrers = {}
+    gaps = []
 
     def discovered(link, category, parent):
         candidates.setdefault(link, category)
@@ -1243,8 +1359,9 @@ def read_pages(previous):
 
     for slug, category in LISTINGS.items():
         if slug == "wydarzenia-i-szkolenia":
-            root, links = read_calendar()
-            pages[SOURCE_URL + slug] = root
+            root, links = read_calendar(gaps)
+            if root is not None:
+                pages[SOURCE_URL + slug] = root
             for link in sorted(links):
                 candidates.setdefault(link, category)
             continue
@@ -1253,9 +1370,11 @@ def read_pages(previous):
             page = min(pending)
             pending.remove(page)
             url = listing_url(slug, page)
-            root = fetch_inventory_page(read, url)
-            pending.update(page_numbers(root) - seen - {page})
             seen.add(page)
+            root = inventory_page(gaps, read, url, page=page)
+            if root is None:
+                continue
+            pending.update(page_numbers(root) - seen)
             main = one(nodes(root, "main"), "directory main")
             if slug == "konkursy":
                 cards = nodes(main, class_name="desc_holder")
@@ -1294,20 +1413,21 @@ def read_pages(previous):
             if signature in signatures:
                 raise AdapterError("Repeated directory page: " + url)
             signatures.add(signature)
-        print(f"{slug}: exhausted {len(seen)} advertised pages",
+        print(f"{slug}: read {len(signatures)} of {len(seen)} known pages",
               file=sys.stderr)
 
     candidates[SOURCE_URL + "praca-w-frse"] = "jobs"
     # News recommendations can include rounds missing from catalogues.
-    homepage = fetch_inventory_page(read, SOURCE_URL)
-    for node in nodes(homepage, "a"):
+    homepage = inventory_page(gaps, read, SOURCE_URL)
+    recommendations = nodes(homepage, "a") if homepage is not None else ()
+    for node in recommendations:
         href = node.attrs.get("href", "")
         if href.startswith("/aktualnosci/") and _CALL_WORDS.search(
                 node.text()):
             discovered(absolute_link(SOURCE_URL, href), "competitions",
                        SOURCE_URL)
 
-    for link, title, source in news_candidates(read):
+    for link, title, source in news_candidates(read, gaps):
         category = "competitions" if _CALL_WORDS.search(title) else "training"
         discovered(link, known_news.get(link, category), source)
 
@@ -1323,8 +1443,8 @@ def read_pages(previous):
             continue
         try:
             root = read(url)
-        except AdapterError as error:
-            if error.stage == "fetch" and error.status in (404, 410):
+        except ResourceFailure as error:
+            if error.status in (404, 410):
                 for parent in sorted(referrers.get(url, ())):
                     parsed = urllib.parse.urlsplit(parent)
                     print("Required detail linked from " + parsed.scheme +
@@ -1335,7 +1455,9 @@ def read_pages(previous):
                 else:
                     unresolved[url] = error
                 continue
-            raise
+            print("Unresolved detail:", error, file=sys.stderr)
+            gaps.append(str(error))
+            continue
         main = one(nodes(root, "main"), "detail main")
         for node in nodes(root, "a"):
             href = node.attrs.get("href", "")
@@ -1366,11 +1488,11 @@ def read_pages(previous):
             if clean not in candidates:
                 pending.append(clean)
             discovered(clean, candidates[url], url)
-    gaps = []
     for rules, error in unresolved.items():
         parents = referrers.get(rules, set())
         if (all(rules in supporting.get(parent, ()) for parent in parents)
-                and historical_rules(rules, parents, pages, prior_urls)):
+                and historical_rules(rules, parents, pages, prior_urls,
+                                     catalogues, supporting)):
             print("Historical edition:", urllib.parse.urlsplit(rules).path,
                   file=sys.stderr)
             del candidates[rules]
@@ -1387,9 +1509,9 @@ def read_pages(previous):
         print("Verified official award overview for missing rules: " +
               overview,
               file=sys.stderr)
-    fetch_inventory_page(read, "https://erasmusplus.org.pl/dokumenty")
+    inventory_page(gaps, read, "https://erasmusplus.org.pl/dokumenty")
     if gaps:
-        raise AdapterError("Unresolved details: " + ", ".join(gaps), "fetch")
+        raise AdapterError("Unresolved requests: " + ", ".join(gaps), "fetch")
     return pages, candidates, catalogues, supporting
 
 
