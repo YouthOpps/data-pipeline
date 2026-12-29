@@ -40,12 +40,22 @@ def format_records(awards, previous, now):
         closing = award["deadline"]
         statute = award["url"]
         prior = old.get(identity, {})
+        if award["closed"]:
+            deadline = closing.isoformat() if closing else prior.get("deadline")
+            if not prior or not deadline:
+                continue
+            record = dict(
+                prior, status="expired", deadline=deadline,
+                last_seen_at=stamp, last_checked_at=stamp,
+            )
+            if prior.get("status") != "expired" or prior.get("deadline") != deadline:
+                record["updated_at"] = stamp
+            records.append(record)
+            continue
         if closing and local >= closing:
             if not prior:
                 continue
             status = "expired"
-        elif award["closed"]:
-            continue
         elif closing and award["start"] and award["start"] <= local.date():
             status = "open"
         else:

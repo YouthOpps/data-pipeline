@@ -23,9 +23,11 @@ Individual deadlines take precedence over section and regular competition
 dates. Calendar dates run through the end of the day in Europe/Tallinn.
 Special awards without a stated deadline remain unknown. Dates in the
 special competition's accounting rules do not set a closing date.
-Explicit closures leave the current inventory. The shared writer retains
-previously published awards as expired for six calendar months after their
-deadline. A renewed award takes precedence. The autumn 2026
+For explicit closures, the collector keeps the published award and uses
+the current deadline or the prior deadline if the date disappeared.
+Unseen closures and undated withdrawals are excluded. The shared writer
+retains expired awards for six calendar months after their deadline.
+A renewed award takes precedence. The autumn 2026
 Golubjatnikov section gives 10 December at 23:59, later than the overview's
 2 December. The spring 2027 calendar alone does not establish an award.
 
