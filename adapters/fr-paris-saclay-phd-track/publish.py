@@ -1,6 +1,6 @@
 """Format the annual call and publish only a complete source refresh."""
 
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -13,12 +13,44 @@ ATTRIBUTION = 'Source: Université Paris-Saclay, PhD Track'
 DISPLAY_NAME = 'Université Paris-Saclay'
 
 
+def closed_record(call, old, stamp):
+    """Keep the published facts when the announcement becomes a closure."""
+    if not old:
+        return []
+    deadline = call['deadline']
+    if deadline is None:
+        value = old.get('deadline')
+        if not isinstance(value, str):
+            return []
+        try:
+            deadline = date.fromisoformat(value)
+        except ValueError:
+            return []
+        if deadline.isoformat() != value or deadline.year != call['cohort']:
+            return []
+    record = dict(old, status='expired', deadline=deadline.isoformat(),
+                  last_seen_at=stamp, last_checked_at=stamp)
+    if old.get('deadline') != record['deadline']:
+        # A revised date does not verify the previously advertised hour.
+        summary = old.get('summary', '')
+        if summary.startswith('Applications: ') and ' to ' in summary:
+            opening = summary.partition(' to ')[0]
+            details = summary.partition('. ')[2]
+            record['summary'] = f'{opening} to {deadline}. {details}'.strip()
+    if old.get('deadline') != record['deadline'] or old['status'] != 'expired':
+        record['updated_at'] = stamp
+    return [record]
+
+
 def format_records(call, previous, checked):
     """Use the latest possible cutoff without assigning a publisher zone."""
     if not call:
         return []
     key = f'{SOURCE}-{call["cohort"]}'
     old = next((row for row in previous if row['id'] == key), {})
+    stamp = checked.isoformat(timespec='milliseconds')
+    if call.get('closed'):
+        return closed_record(call, old, stamp)
     bound = data_source.LATEST_DAY
     cutoff = datetime.combine(call['deadline'],
                               time.fromisoformat(call['documented_hour']),
@@ -28,7 +60,6 @@ def format_records(call, previous, checked):
         return []
     earliest = checked.astimezone(bound).date()
     latest = checked.astimezone(timezone(timedelta(hours=14))).date()
-    stamp = checked.isoformat(timespec='milliseconds')
     status = 'unknown'
     if elapsed:
         status = 'expired'

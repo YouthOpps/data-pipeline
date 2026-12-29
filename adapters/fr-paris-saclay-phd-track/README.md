@@ -9,11 +9,13 @@ same programme. The French page has one calendar and no pagination.
 
 The collector reads the visible application row and checks the submission
 heading against it. It verifies the applicant tracks, Graduate School contact,
-mentoring, master's funding and conditional doctoral contract. It excludes
-closed calls and previously unseen expired calls. Conflicting calendars or
-missing essential facts fail the refresh. The cycle's ending year identifies
-the call. An unchanged
-record keeps its creation, first-seen and update times.
+mentoring, master's funding and conditional doctoral contract. The cycle's
+ending year identifies the call. For an explicit closure, the collector
+matches that year to a published ID and marks the record expired. It uses
+the stated deadline or the matching record's verified date when the page
+omits it. Unidentified withdrawals and unseen expiries are excluded.
+Conflicting calendars or missing essential facts fail the refresh.
+An unchanged record keeps its creation, first-seen and update times.
 
 The 2026–27 call offers ten places across all disciplines. Four are for
 sustainable development and six have no designated theme. Applicants must
