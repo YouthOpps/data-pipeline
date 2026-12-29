@@ -25,27 +25,47 @@ def _text(value):
 
 
 def _url(value):
-    if not value:
+    if not isinstance(value, str) or not value.strip():
         raise ValueError("Missing publisher link")
-    parts = urlsplit(urljoin(WEBSITE, value.strip()))
+    value = value.strip()
+    if re.search(r"[\s\\\x00-\x1f\x7f]|%(?![0-9a-fA-F]{2})", value):
+        raise ValueError("Malformed publisher link")
+    raw = urlsplit(value)
+    if (raw.scheme and not raw.netloc) or value.startswith("///"):
+        raise ValueError("Malformed publisher link")
+    parts = urlsplit(urljoin(WEBSITE, value))
     if parts.netloc != urlsplit(WEBSITE).netloc or parts.scheme != "https":
         raise ValueError("Expected a public HTTPS link on Opportunity Desk")
+    if not parts.path.strip("/") and not parts.query:
+        raise ValueError("Missing publisher resource")
     return parts._replace(fragment="").geturl()
 
 
-def _rss(body):
+def _rss(body, failures):
     channel = ElementTree.fromstring(body).find("channel")
     if channel is None:
-        raise ValueError("Unreadable Opportunity Desk feed")
+        failures.append("Unreadable Opportunity Desk feed")
+        return {}
     articles = {}
-    for item in channel.findall("item"):
-        url = _url(item.findtext("link"))
-        articles[url.rstrip("/")] = {
+    for index, item in enumerate(channel.findall("item"), 1):
+        try:
+            url = _url(item.findtext("link"))
+        except ValueError:
+            failures.append(f"Invalid RSS link at item {index}")
+            continue
+        key = url.rstrip("/")
+        entry = {
             "url": url, "title": _text(item.findtext("title")),
             "tags": [_text(node.text) for node in item.findall("category")
                      if node.text],
             "published": item.findtext("pubDate"),
         }
+        if key in articles:
+            entry["url"] = articles[key]["url"]
+            if articles[key] != entry:
+                failures.append(f"Conflicting RSS item {index}")
+            continue
+        articles[key] = entry
     print(f"RSS lists {len(articles)} distinct links", flush=True)
     return articles
 
@@ -74,11 +94,18 @@ def _api_header(headers):
     return None
 
 
-def _discover(client, feed_headers, feed, sitemaps):
-    root = _api_header(feed_headers)
+def _discover(client, feed_headers, feed, sitemaps, failures):
+    root = _api_header(feed_headers) if feed_headers is not None else None
     # WordPress exposes its REST index in the HTML head or the HTTP Link field.
     for url in (WEBSITE, next(iter(feed.values()))["url"] if feed else None):
-        if root or not url:
+        if root:
+            try:
+                root = _url(root)
+                break
+            except ValueError:
+                print("Invalid advertised REST index link", flush=True)
+                root = None
+        if not url:
             break
         try:
             body, headers = client.get(url)
@@ -93,7 +120,10 @@ def _discover(client, feed_headers, feed, sitemaps):
         root = _api_header(headers) or links.root
     if not root:
         return {}
-    root = _url(root)
+    try:
+        root = _url(root)
+    except ValueError:
+        return {}
     try:
         body, _ = client.get(root)
         index = json.loads(body)
@@ -113,7 +143,10 @@ def _discover(client, feed_headers, feed, sitemaps):
             continue
         links = route.get("_links", {}).get("self", [])
         if links:
-            endpoints[name] = _url(links[0]["href"])
+            try:
+                endpoints[name] = _url(links[0].get("href"))
+            except ValueError:
+                failures.append(f"Invalid advertised {name} collection link")
         else:
             parts = urlsplit(root)
             if "rest_route" in dict(parse_qsl(parts.query)):
@@ -156,13 +189,21 @@ def _read_sitemap(client, url):
     raise _SitemapGap(reason)
 
 
+def _map_links(values, gaps, source):
+    for index, value in enumerate(values, 1):
+        try:
+            yield _url(value)
+        except ValueError:
+            gaps.append(f"Invalid sitemap link {index} in {source}")
+
+
 def _sitemap_urls(client, sitemaps, failures):
     """Follow advertised post maps only. Never infer numbered siblings."""
-    roots = [_url(link) for link in sitemaps if link]
+    gaps = []
+    roots = list(_map_links(sitemaps, gaps, "advertised maps"))
     pending = [link for link in roots if _post_map(link)] or roots
     seen = set()
     articles = {}
-    gaps = []
     while pending:
         url = pending.pop(0)
         if url in seen:
@@ -175,8 +216,9 @@ def _sitemap_urls(client, sitemaps, failures):
             gaps.append(str(error))
             continue
         if root.tag.split("}")[-1] == "sitemapindex":
-            children = [_url(node.text)
-                        for node in root.findall("./{*}sitemap/{*}loc")]
+            children = _map_links(
+                (node.findtext("{*}loc") for node in root.findall("./{*}sitemap")),
+                gaps, urlsplit(url).path)
             posts = [link for link in children if _post_map(link)]
             if not posts:
                 gaps.append(f"No post maps in {urlsplit(url).path}")
@@ -185,14 +227,17 @@ def _sitemap_urls(client, sitemaps, failures):
         if root.tag.split("}")[-1] != "urlset":
             gaps.append(f"Unreadable sitemap at {urlsplit(url).path}")
             continue
-        urls = [_url(node.findtext("{*}loc"))
-                for node in root.findall("./{*}url")]
-        if not urls or (not _post_map(url) and not all(
-                re.match(r"^/\d{4}/\d\d/\d\d/[^/]+/?$", urlsplit(link).path)
-                for link in urls)):
+        urls = list(_map_links(
+            (node.findtext("{*}loc") for node in root.findall("./{*}url")),
+            gaps, urlsplit(url).path))
+        if not urls:
             gaps.append(f"Unverified post coverage at {urlsplit(url).path}")
             continue
         for link in urls:
+            if not _post_map(url) and not re.match(
+                    r"^/\d{4}/\d\d/\d\d/[^/]+/?$", urlsplit(link).path):
+                gaps.append(f"Unverified post coverage at {urlsplit(url).path}")
+                continue
             articles[link.rstrip("/")] = link
         print(f"Read {len(seen)} sitemaps, found {len(articles)} article URLs",
               flush=True)
@@ -231,12 +276,21 @@ def _read_page(client, endpoint, label, fields, page):
             total = int(headers["X-WP-Total"])
             pages = int(headers["X-WP-TotalPages"])
             if (not isinstance(items, list) or total < 0
-                    or pages != (total + 99) // 100
-                    or len(items) != max(0, min(100, total - (page - 1) * 100))):
+                    or pages != (total + 99) // 100):
                 raise ValueError("Inconsistent page size or totals")
-            ids = [item["id"] for item in items]
-            if (any(type(key) is not int or key <= 0 for key in ids)
-                    or any(a >= b for a, b in zip(ids, ids[1:]))):
+            unique = {}
+            for item in items:
+                key = item["id"]
+                if type(key) is not int or key <= 0:
+                    raise ValueError("Expected a positive integer ID")
+                if key in unique and item != unique[key]:
+                    raise ValueError("Conflicting records for one ID")
+                unique[key] = item
+            items = list(unique.values())
+            if len(items) != max(0, min(100, total - (page - 1) * 100)):
+                raise ValueError("Incomplete page after deduplication")
+            ids = list(unique)
+            if any(a >= b for a, b in zip(ids, ids[1:])):
                 raise ValueError("Expected strictly increasing IDs")
             print(f"{label} page {page} of {pages}, {total} entries", flush=True)
             return items, total
@@ -607,7 +661,9 @@ _LATER_INTAKE = re.compile(
     r"\b(?:next|new|future|later|upcoming|additional|another|multiple|yearly"
     r"|annual|recurring|subsequent|other) (?:application |intake )?"
     rf"(?:rounds?|cycles?|cohorts?|intakes?|sessions?|terms?|seasons?|{_PLACEMENT_TYPE}s?)\b"
-    r"|\b(?:year[- ]round|throughout the year|every (?:year|season|semester)"
+    r"|\b(?:year[- ]round|throughout the year|every (?:year|season|semester"
+    r"|spring|summer|autumn|fall|winter)|thereafter|each (?:spring|summer"
+    r"|autumn|fall|winter|year|semester|season)"
     r"|reopen(?:ed|ing|s)?|renewed|rolling intake|ongoing intake"
     r"|applications? (?:remain|are still) open|until further notice"
     r"|applications? (?:open|reopen|are accepted|are invited) annually)\b", re.I)
@@ -634,14 +690,25 @@ def _past_placement(title, blocks, now):
     if any((match[1] or match[4]).lower() != season
            or int(match[2] or match[3]) != year for match in _TERM.finditer(text)):
         return False
+    # Another advertised season can be explicit even without a year.
+    seasons = r"(?:spring|summer|autumn|fall|winter)"
+    for match in re.finditer(
+            rf"\b(?:({seasons}) {placement}|{placement}(?: is| will run"
+            rf"| takes place| runs)? (?:in|for|during) (?:the )?({seasons}))\b",
+            text, re.I):
+        if (match[1] or match[2]).lower() != season:
+            return False
     # A season mentioned in a biography or an earlier edition is insufficient.
     schedule = re.compile(
-        rf"^(?:the )?(?:applications? (?:are (?:open|invited) )?for (?:the )?"
-        rf"(?:{period} {placement}|{season} {placement} {year})"
-        rf"|{placement}(?: dates?)?"
-        rf"(?:\s*:\s*| (?:is |runs |takes place |will (?:run|take place|be held) )?"
-        rf"(?:in |during |for )){period})[.:]?", re.I)
-    return any(schedule.fullmatch(line) for line in blocks)
+        rf"(?:the )?(?:applications? (?:are (?:open|invited|being accepted) )?"
+        rf"for (?:the )?(?:{period} {placement}|{season} {placement} {year})"
+        rf"|{placement}(?: dates?)?(?:\s*:\s*| "
+        rf"(?:(?:is|runs|takes place|will (?:run|take place|be held|begin|start)"
+        rf"|is scheduled) )?(?:in|during|for) ){period})[.:]?", re.I)
+    # Check complete statements so a qualifying clause cannot be discarded.
+    # Other sentences in the same paragraph can describe unrelated details.
+    return any(schedule.fullmatch(sentence)
+               for line in blocks for sentence in re.split(r"(?<=[.!?])\s+", line))
 
 
 def _past_event(title, blocks, now):
@@ -727,7 +794,22 @@ _ITEM = re.compile(
 )
 
 
-def _numbered_collection(title, blocks, count, shared_target):
+_ROLE = re.compile(
+    r"\b(?:manager|officer|director|coordinator|assistant|specialist|advisor"
+    r"|adviser|analyst|consultant|engineer|researcher|intern|associate"
+    r"|administrator|editor|developer|accountant|lead|expert)\b", re.I)
+_HOST = re.compile(
+    r"\b(?:at|with) ((?:[A-Z][\w&.-]*)(?:\s+(?:of|and|the|[A-Z][\w&.-]*))*)")
+
+
+def _role_host(heading):
+    host = _HOST.search(heading)
+    if host and _ROLE.search(heading[:host.start()]):
+        return host[1].casefold()
+    return None
+
+
+def _numbered_collection(title, article, count, shared_target, labels, diagnostics):
     """Corroborate a collection title with its advertised numbered entries."""
     # A single employer may list several roles under one recruitment call.
     if re.search(r"\b(?:at|with)\s+(?!.*\b(?:organi[sz]ations|companies"
@@ -735,7 +817,7 @@ def _numbered_collection(title, blocks, count, shared_target):
         return False, "single employer"
     entries = {}
     current = None
-    for line in blocks:
+    for line in article.blocks:
         # WordPress sometimes flattens several numbered paragraphs together.
         parts = re.split(r"(?:^|\s)(\d{1,3})[.)]\s+", line)
         if current is not None:
@@ -749,18 +831,23 @@ def _numbered_collection(title, blocks, count, shared_target):
     # its own provider. A matching count of documents or steps is insufficient.
     applications = set()
     providers = set()
+    linked = set()
+    named = set()
     for lines in entries.values():
         label = lines[0].strip()
         if not label:
             continue
         instruction = r"\b(?:click here to apply|apply here|apply now|how to apply)\b"
         heading = re.split(instruction, label, maxsplit=1, flags=re.I)[0].strip()
-        if (_ITEM.search(heading) and re.search(instruction, " ".join(lines), re.I)
-                and not re.search(r"\b(?:eligibility|guidelines?|instructions?"
-                                  r"|requirements?|documents?|forms?|steps?)\b",
-                                  heading, re.I)
-                and not re.match(r"^(?:read|check|review|submit|apply|complete"
-                                 r"|follow|upload|download|visit|see)\b", heading, re.I)):
+        if (not (_ITEM.search(heading) or _ROLE.search(heading))
+                or re.search(r"\b(?:eligibility|guidelines?|instructions?"
+                             r"|requirements?|documents?|forms?|steps?)\b",
+                             heading, re.I)
+                or re.match(r"^(?:read|check|review|submit|apply|complete"
+                            r"|follow|upload|download|visit|see)\b", heading, re.I)):
+            continue
+        named.add(heading.casefold())
+        if re.search(instruction, " ".join(lines), re.I):
             applications.add(heading.casefold())
         provider = re.search(
             r"\b(?:(?:offered|awarded|provided|hosted|administered) by "
@@ -768,6 +855,17 @@ def _numbered_collection(title, blocks, count, shared_target):
             r"([A-Z][\w&.-]*(?:\s+[A-Z][\w&.-]*)+)", label)
         if provider and _ITEM.search(label):
             providers.add(provider[1].strip().casefold())
+        # A named role at a named organisation identifies a listing even
+        # when the heading omits the word "job".
+        host = _role_host(heading)
+        if host:
+            providers.add(host)
+        if not host and heading.casefold() in labels:
+            linked.add(labels[heading.casefold()])
+    diagnostics.update(entries=len(entries), named=len(named), hosts=len(providers),
+                       linked=len(linked), instructions=len(applications))
+    if len(linked) >= 2 and not shared_target and len(named) >= 2:
+        return True, None
     if len(providers) >= 2 or (len(applications) >= 2 and not shared_target):
         return True, None
     if shared_target:
@@ -777,7 +875,7 @@ def _numbered_collection(title, blocks, count, shared_target):
     return False, "numbered entries without independent evidence"
 
 
-def _roundup(title, article, link):
+def _roundup(title, article, link, diagnostics):
     """Require distinct listings or application paths within a collection."""
     shared = any(re.search(
         r"\b(?:(?:single|one|common|shared) application (?:form )?|deadline )"
@@ -795,6 +893,8 @@ def _roundup(title, article, link):
     source = urlsplit(link)
     names = set()
     applications = []
+    labels = {}
+    role_hosts = {}
     for href, label, section, item in article.links:
         try:
             target = urlsplit(urljoin(link, href))
@@ -805,6 +905,10 @@ def _roundup(title, article, link):
         destination = (target.netloc.lower(), target.path.rstrip("/"))
         if destination == (source.netloc, source.path.rstrip("/")):
             continue
+        labels[re.sub(r"^\d+[.)]\s+", "", label).casefold()] = destination
+        host = _role_host(label)
+        if host:
+            role_hosts[label.casefold()] = host
         if re.fullmatch(r"(?:click here to apply|apply(?: here| now| online)?"
                         r"|submit (?:your )?application)[.!]?", label, re.I):
             job_ids = tuple(sorted(
@@ -820,8 +924,13 @@ def _roundup(title, article, link):
             names.add((destination, label.casefold(), section))
     targets = {entry[:2] for entry in applications}
     sections = {entry[2] for entry in applications}
+    diagnostics.update(targets=len(targets))
     if len(targets) >= 2 and len(sections) >= 2:
         return "separate applications", None
+    # Links to roles at one employer do not establish independent calls.
+    # Other listings, item deadlines and providers still need examination.
+    if len(role_hosts) >= 2 and len(set(role_hosts.values())) == 1:
+        names = {entry for entry in names if entry[1] not in role_hosts}
     if (len({entry[0] for entry in names}) >= 2
             and len({entry[1] for entry in names}) >= 2
             and len({entry[2] for entry in names}) >= 2):
@@ -850,7 +959,7 @@ def _roundup(title, article, link):
         return None, "uncounted collection wording"
     shared_target = len(targets) == 1 and len(applications) >= 2
     matched, evidence = _numbered_collection(
-        title, article.blocks, int(collection["count"]), shared_target)
+        title, article, int(collection["count"]), shared_target, labels, diagnostics)
     if matched:
         return "numbered listings", None
     return None, evidence
@@ -983,12 +1092,21 @@ def _posts(client, routes, sitemaps, live, failures):
 
 def get_data(client, robots_text, records):
     """Reconcile the RSS window against the complete archive."""
-    body, headers = client.get(ENTRY, inventory=True)
-    feed = _rss(body)
-    sitemaps = re.findall(r"(?im)^\s*sitemap\s*:\s*([^\s#]+)", robots_text)
-    routes = _discover(client, headers, feed, sitemaps)
-    names = {}
     failures = []
+    feed, headers = {}, None
+    try:
+        body, headers = client.get(ENTRY, inventory=True)
+        feed = _rss(body, failures)
+    except ElementTree.ParseError:
+        failures.append("Invalid RSS XML at /feed/")
+    except RuntimeError as error:
+        if not _gap(error):
+            raise
+        print(str(error), flush=True)
+        failures.append(str(error))
+    sitemaps = re.findall(r"(?im)^\s*sitemap\s*:\s*([^\s#]+)", robots_text)
+    routes = _discover(client, headers, feed, sitemaps, failures)
+    names = {}
     if "categories" in routes:
         terms = set()
         try:
@@ -1003,7 +1121,7 @@ def get_data(client, robots_text, records):
             print(str(error), flush=True)
             failures.append(str(error))
 
-    previous = {record["url"].rstrip("/") for record in records}
+    previous = {record["url"].rstrip("/"): record["id"] for record in records}
     rows = {}
     visited = {}
     live = set()
@@ -1012,13 +1130,15 @@ def get_data(client, robots_text, records):
     placements = 0
     roundups = Counter()
     retained_evidence = {}
+    diagnostics = {}
     protected = no_application = insufficient = 0
     for post in _posts(client, routes, sitemaps, live, failures):
-        if not post.get("link"):
-            gaps[post["id"]] = f"Missing link for post {post['id']}"
+        try:
+            link = _url(post.get("link"))
+        except ValueError:
+            gaps[post["id"]] = f"Invalid link for post {post['id']}"
             print(gaps[post["id"]], flush=True)
             continue
-        link = _url(post["link"])
         key = link.rstrip("/")
         identity = post.get("id", key)
         visited[identity] = key
@@ -1026,14 +1146,23 @@ def get_data(client, robots_text, records):
             live.add(identity)
         item = feed.get(key, {})
         category_ids = post.get("categories", [])
-        if ("categories" in routes and not failures
+        if (not isinstance(category_ids, list)
+                or any(type(i) is not int for i in category_ids)):
+            gaps[identity] = f"Invalid categories for post {post['id']}"
+            category_ids = []
+        if ("categories" in routes and "id" in post
                 and any(i not in names for i in category_ids)):
             gaps[identity] = f"Unresolved category for post {post['id']}"
         tags = [names[i] for i in category_ids if i in names]
         tags = list(dict.fromkeys(tags + item.get("tags", [])))
-        title = (_text(post.get("title", {}).get("rendered"))
-                 or item.get("title"))
+        heading = post.get("title", {})
         content = post.get("content", {})
+        if (not isinstance(heading, dict) or not isinstance(content, dict)
+                or not isinstance(heading.get("rendered", ""), str)
+                or not isinstance(content.get("rendered", ""), str)):
+            gaps[identity] = f"Invalid article fields for post {post['id']}"
+            continue
+        title = _text(heading.get("rendered")) or item.get("title")
         if content.get("protected"):
             protected += 1
             print(f"Skipping password-protected post {post['id']}", flush=True)
@@ -1069,7 +1198,8 @@ def get_data(client, robots_text, records):
         if not application and key not in previous:
             no_application += 1
             continue
-        reason, evidence = _roundup(title, parsed, link)
+        structure = {}
+        reason, evidence = _roundup(title, parsed, link, structure)
         if reason:
             roundups[reason] += 1
             continue
@@ -1107,11 +1237,20 @@ def get_data(client, robots_text, records):
             insufficient += 1
             continue
         eligible, hosts, location = _countries(blocks)
+        try:
+            published = _published(post, item)
+        except (ValueError, TypeError, OverflowError):
+            gaps[identity] = f"Invalid publication date at {urlsplit(link).path}"
+            continue
         if evidence and _COLLECTION.search(title):
             retained_evidence[identity] = evidence
+            diagnostics[identity] = (evidence, structure)
+        elif not choices and _TERM.search(title):
+            diagnostics[identity] = (
+                "rolling intake" if recurring else "placement not confirmed", {})
         rows[identity] = {
             "title": title, "url": item.get("url", link), "tags": tags,
-            "published_at": _published(post, item), "deadlines": choices,
+            "published_at": published, "deadlines": choices,
             "closed": explicitly_closed, "ongoing": ongoing,
             "eligible": eligible, "hosts": hosts,
             "location": location,
@@ -1120,23 +1259,30 @@ def get_data(client, robots_text, records):
     if unresolved:
         failures.append(f"{len(unresolved)} unresolved articles. "
                         f"{gaps[next(iter(unresolved))]}")
-    if failures:
-        raise _InventoryGap(" ".join(failures))
-    links = {visited[key] for key in live}
-    if len(links) != len(live):
-        raise ValueError("Repeated article URL in archive")
+    links = {visited[key] for key in live if key in visited}
+    if len(links) != len(live & visited.keys()):
+        failures.append("Repeated article URL for distinct archive IDs")
     missing = feed.keys() - links
     if missing and missing <= set(visited.values()) - links:
         body, _ = client.get(ENTRY, inventory=True)
-        missing &= _rss(body).keys()
+        missing &= _rss(body, failures).keys()
     if missing:
-        raise ValueError(f"{len(missing)} RSS links absent from the archive")
+        failures.append(f"{len(missing)} RSS links absent from the archive")
+    if failures:
+        raise _InventoryGap(" ".join(failures))
     rows = [row for key, row in rows.items() if key in live]
     candidates = Counter(retained_evidence[key] for key in live
                          if key in retained_evidence)
     print(f"Roundup evidence {dict(roundups)}. "
           f"Retained {sum(candidates.values())} calls with collection-like titles "
           f"{dict(candidates)}", flush=True)
+    samples = [(previous[visited[key]], reason, counts)
+               for key, (reason, counts) in diagnostics.items()
+               if key in live and visited[key] in previous]
+    for record_id, reason, counts in sorted(samples, key=lambda row: row[0])[:120]:
+        if not re.fullmatch(r"[a-f0-9]{24}", record_id):
+            continue
+        print(f"Retained {record_id[:12]} {reason} {counts}", flush=True)
     print(f"Scanned {len(visited)} post URLs, {len(links)} in final inventory, "
           f"excluded {closed} "
           f"closed or expired calls, {placements} concluded placements, "
