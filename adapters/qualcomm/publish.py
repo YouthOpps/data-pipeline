@@ -103,4 +103,8 @@ def publish(baseline, previous, records, state, message, timing):
     if success:
         files["data.json"] = records
     if success or baseline["files"]:
-        print("Published", data_source.commit(SOURCE_ID, baseline, files))
+        revision = data_source.commit(
+            SOURCE_ID, baseline, files,
+            date_zone=data_source.LATEST_DAY if success else None,
+        )
+        print(f"Published {revision} with {metadata['record_count']} records")

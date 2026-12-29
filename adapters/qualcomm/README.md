@@ -25,6 +25,12 @@ uses explicit offsets or calendar dates checked against UTC. Application deadlin
 remain unknown without a stated cutoff. Native numeric IDs retain the qualcomm-
 prefix and existing first-seen dates.
 
+After a complete scan, the shared writer retains previously published records
+with elapsed application deadlines as expired for six calendar months. Current
+renewals take precedence. Date-only deadlines use UTC−12 because Qualcomm's
+application closing zone is unverified. Listing validity alone does not
+establish an application deadline.
+
 Requests share one publisher budget with 12.2-second physical and 30-second
 inventory gaps. The workflow saves timing before token creation. Successful
 refreshes atomically publish the record and metadata pair. Incomplete scans
