@@ -984,7 +984,7 @@ def canonical_url(root, fallback):
     }
     if not canonical:
         return fallback
-    target = one(canonical, "canonical URL")
+    target = one(list(canonical), "canonical URL")
     if not target:
         raise ValueError("Invalid Harno canonical URL")
     # Drupal may point all pages to the unpaginated canonical URL.
