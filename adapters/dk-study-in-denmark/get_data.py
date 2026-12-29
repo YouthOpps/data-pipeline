@@ -2,6 +2,7 @@
 
 from collections import deque
 from html.parser import HTMLParser
+from http.client import HTTPException
 import json
 import re
 from urllib.parse import urljoin, urlsplit
@@ -26,7 +27,24 @@ NAMES = {
 FUNDING = re.compile(r"\b(?:scholarships?|grants?|fellowships?|stipends?)\b", re.I)
 
 
-def _article_urls(client):
+def _read(client, url, gaps, *, inventory=False, retry=None):
+    """Defer only URL failures. Access restrictions and budget stops propagate."""
+    try:
+        body, _ = client.get(url, inventory=inventory)
+        return body
+    except RuntimeError as error:
+        if re.fullmatch(r"HTTP (?:404|410|5\d\d) at /.*", str(error)):
+            if retry is not None:
+                retry.append(url)
+                return None
+        elif not isinstance(error.__cause__, (OSError, HTTPException)):
+            raise
+        # The client already handles bounded transport retries.
+        gaps.append(str(error))
+        return None
+
+
+def _article_urls(client, gaps):
     """Follow all sitemap indexes, regardless of child count or filename."""
     queue = [MAP]
     visited, articles = set(), {ENTRY, PHD}
@@ -35,17 +53,26 @@ def _article_urls(client):
         if url in visited:
             continue
         visited.add(url)
-        body, _ = client.get(url, inventory=True)
-        root = ElementTree.fromstring(body)
+        body = _read(client, url, gaps, inventory=True)
+        if body is None:
+            continue
+        path = urlsplit(url).path
+        try:
+            root = ElementTree.fromstring(body)
+        except ElementTree.ParseError as error:
+            gaps.append(f"Invalid sitemap at {path}: {error}")
+            continue
         kind = root.tag.split("}")[-1]
         if kind not in ("sitemapindex", "urlset"):
-            raise ValueError("Unrecognized Study in Denmark sitemap")
+            gaps.append(f"Unrecognized sitemap at {path}")
+            continue
         for item in root:
             if item.tag.split("}")[-1] not in ("sitemap", "url"):
                 continue
             location = item.findtext("{*}loc")
-            if not location:
-                raise ValueError("Missing sitemap location")
+            if not location or not location.strip():
+                gaps.append(f"Missing sitemap location at {path}")
+                continue
             address = urljoin(url, location.strip())
             if kind == "sitemapindex":
                 queue.append(address)
@@ -56,7 +83,7 @@ def _article_urls(client):
                     and re.search(r"scholar|grant|stipend|fund|fellowship|phd", parts.path, re.I)
                     and not re.search(r"\.[a-z0-9]{2,5}$", parts.path, re.I)):
                 articles.add(address.rstrip("/"))
-    print(f"Read {len(visited)} sitemap files, found {len(articles)} funding article routes")
+    print(f"Visited {len(visited)} sitemap routes, found {len(articles)} funding article routes")
     return [ENTRY, PHD, *sorted(articles - {ENTRY, PHD})]
 
 
@@ -210,30 +237,20 @@ def _programmes(url, sections):
 
 def get_data(client):
     records = {}
-    pages = _article_urls(client)
-    pending = deque(pages)
-    deferred = set()
     gaps = []
+    pending = deque(_article_urls(client, gaps))
+    deferred = set()
     scanned = 0
     while pending:
         url = pending.popleft()
-        try:
-            body, _ = client.get(url)
-        except RuntimeError as error:
-            # Only article-specific HTTP responses can wait. Blocks, cooldowns
-            # and exhausted request budgets must stop the scan immediately.
-            if not re.match(r"HTTP (?:404|410|5\d\d) at /", str(error)):
-                raise
-            if url not in deferred:
-                deferred.add(url)
-                pending.append(url)
-            else:
-                gaps.append(str(error))
+        body = _read(client, url, gaps, retry=None if url in deferred else pending)
+        if body is None:
+            deferred.add(url)
             continue
         for candidate in _programmes(url, _sections(body)).values():
             _prefer(records, candidate)
         scanned += 1
     if gaps:
-        raise RuntimeError(f"Unresolved article failures ({len(gaps)}): {gaps[0]}")
+        raise RuntimeError(f"Unresolved collection gaps ({len(gaps)}): {gaps[0]}")
     print(f"Scanned {scanned} articles and found {len(records)} named programmes")
     return list(records.values())

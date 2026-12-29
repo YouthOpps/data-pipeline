@@ -23,10 +23,12 @@ It uses one serialized Python 3.12 job with no paid dependencies.
    and discover other named funding sections from their headings and context.
    There is no fixed record count. Course directories, general tuition policies,
    editorial news and events do not define the funding inventory.
-   After scanning the other articles, retry each article returning HTTP 404,
-   410 or 5xx once. Any unresolved article fails the refresh because even
-   supplementary pages can list unique programmes. Access blocks and
-   cooldowns stop collection immediately.
+   If a sitemap fails, continue with known sibling maps and both primary
+   articles. A missing map can hide additional routes. Retry each article
+   returning HTTP 404, 410 or 5xx once after the other articles. When the
+   client exhausts its transport attempts, continue with the remaining URLs.
+   Any unresolved map or article gap fails the refresh. Access blocks,
+   quota stops and exhausted request budgets stop collection immediately.
 4. [Publication](publish.py) keeps the existing track-based IDs and first-seen
    times. Ministry framework overviews are not dated individual awards.
    Undated programmes without a closure notice keep an unknown status.
