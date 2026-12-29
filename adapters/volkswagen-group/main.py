@@ -75,7 +75,8 @@ def collect():
         for seed in LISTINGS.values():
             client.rules.check(seed)
         stage = "get_data"
-        result.update(profiles=get_data(client), state="success")
+        profiles, withdrawn = get_data(client)
+        result.update(profiles=profiles, withdrawn=withdrawn, state="success")
     except Exception as error:
         result.update(state="blocked" if isinstance(error, Blocked) else "failed",
                       stage=stage, error=" ".join(str(error).split())[:250])
@@ -87,7 +88,9 @@ def collect():
 
 def report(result):
     line = f"Volkswagen — {result['state']}"
-    if result["state"] != "success":
+    if result["state"] == "success":
+        line += f" — {result['record_count']} records stored"
+    else:
         line += f" during {result['stage']}: {result['error']}"
     print(line)
     if os.environ.get("GITHUB_STEP_SUMMARY"):

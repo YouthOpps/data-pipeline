@@ -51,7 +51,12 @@ stop the affected collection.
    its native JobID, company, canonical URL and title. Location completeness
    remains required for every eligible record; bounded location counts and
    scope diagnostics identify discrepancies without logging page prose.
-   Native expired-posting notices exclude withdrawals; an unexplained missing
+   Native expired-posting notices and direct HTTP 410 detail responses
+   confirm withdrawals. A matching German URL marks a previously published
+   dated record as expired with its original deadline. After a local request
+   failure the collector continues with known permitted pages and details.
+   A 404 or exhausted retry leaves a
+   coverage gap and prevents publication. An unexplained missing
    detail, incompatible scope or incomplete inventory fails rather than
    replacing good records. English aliases share the German JobID and career
    level; eligible aliases must also agree on location. Raw current facts are handed to publication
@@ -65,7 +70,10 @@ stop the affected collection.
    qualification content fails. It retains all supported dates and links. German date-only application
    deadlines remain valid through the publisher's Europe/Berlin day. A
    posting publication date is not a deadline or an invented timestamp;
-   absent deadlines stay unknown. Explicit expired windows do not publish.
+   absent deadlines stay unknown. The shared publisher keeps previously
+   published JobIDs as expired for six calendar months after their deadline,
+   even if the listing disappears. Current renewals take precedence.
+   The workflow reports the confirmed stored count, including expired records.
    The [shared publisher](../../common/data_source.py) atomically writes
    only `datas/volkswagen-group/{data,metadata}.json`. A partial or failed
    collection preserves the previous records and success/check times.

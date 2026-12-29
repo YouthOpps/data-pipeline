@@ -284,7 +284,7 @@ def parse_listing(root, url, language):
     return listings, next_pages, (first, last, total, page, pages)
 
 
-def discover_listing(client, seed, language):
+def discover_listing(client, seed, language, gaps):
     pending = {0: seed}
     visited = set()
     inventory = {}
@@ -296,8 +296,11 @@ def discover_listing(client, seed, language):
         url = pending.pop(offset)
         if offset in visited:
             continue
-        rows, following, span = parse_listing(
-            read_document(client, url, inventory=True), url, language)
+        visited.add(offset)
+        root = read_document(client, url, gaps, inventory=True)
+        if root is None:
+            continue
+        rows, following, span = parse_listing(root, url, language)
         if span[2] == 0 and offset == 0:
             print(f"{language}: explicit empty native census", flush=True)
             return {}, 1
@@ -314,11 +317,13 @@ def discover_listing(client, seed, language):
                 "Volkswagen AG current inventory changed mid-scan", "parse"
             )
         inventory.update(rows)
-        visited.add(offset)
         ranges[span[3]] = span[:2]
         for target, route in following.items():
             if target not in visited:
                 pending[target] = route
+    if expected_pages is None or len(ranges) != expected_pages:
+        gaps.append(f"Incomplete {language} page inventory")
+        return inventory, len(visited)
     if set(ranges) != set(range(1, expected_pages + 1)):
         raise AdapterError("Incomplete current Volkswagen AG page inventory")
     last = 0
@@ -527,8 +532,23 @@ def _directives(root, headers):
     return directives
 
 
-def read_document(client, url, inventory=False):
-    root, headers = _read_html(client, url, inventory)
+def read_document(client, url, gaps, inventory=False):
+    try:
+        root, headers = _read_html(client, url, inventory)
+    except Blocked:
+        raise
+    except RuntimeError as error:
+        message = str(error)
+        if not inventory and message == f"HTTP 410 at {urlsplit(url).path}":
+            return None
+        if not (
+            re.match(r"HTTP (?:404|410|500|502|503|504) at ", message)
+            or re.fullmatch(r"/\S+ failed with \w+", message)
+        ):
+            raise
+        gaps.append(message)
+        print(f"Unresolved {url}: {message}", flush=True)
+        return None
     forbidden = "nofollow" if inventory else "noindex"
     if _directives(root, headers) & {"none", forbidden}:
         if inventory or not _expired_notice(root):
@@ -584,18 +604,28 @@ def read_terms(client, url):
     print(f"Read current public terms at {client.host}", flush=True)
 
 
+def read_details(client, listings, gaps, withdrawn):
+    for url, listing in listings.items():
+        previous_gaps = len(gaps)
+        root = read_document(client, url, gaps)
+        if len(gaps) != previous_gaps:
+            continue
+        profile = parse_detail(root, url, listing) if root is not None else None
+        if profile is None:
+            withdrawn.add(url)
+        else:
+            yield url, profile
+
+
 def get_data(client):
     """Read every native listing and detail; deduplicate English aliases by JobID."""
-    german, german_pages = discover_listing(client, LISTINGS["de"], "de")
-    english, english_pages = discover_listing(client, LISTINGS["en"], "en")
+    gaps = []
+    german, german_pages = discover_listing(client, LISTINGS["de"], "de", gaps)
+    english, english_pages = discover_listing(client, LISTINGS["en"], "en", gaps)
     profiles = {}
     excluded = {}
     withdrawn = set()
-    for url, listing in german.items():
-        profile = parse_detail(read_document(client, url), url, listing)
-        if profile is None:
-            withdrawn.add(url)
-            continue
+    for _, profile in read_details(client, german, gaps, withdrawn):
         identity = profile["identity"]
         if identity in profiles or identity in excluded:
             raise AdapterError("Duplicate current native JobID")
@@ -603,11 +633,10 @@ def get_data(client):
             excluded[identity] = profile["level"]
         else:
             profiles[identity] = profile
-    for url, listing in english.items():
-        alias = parse_detail(read_document(client, url), url, listing)
-        if alias is None:
-            withdrawn.add(url)
-            continue
+    aliases = list(read_details(client, english, gaps, withdrawn))
+    if gaps:
+        raise AdapterError(f"Incomplete Volkswagen scan: {gaps[0]}")
+    for url, alias in aliases:
         identity = alias["identity"]
         if alias["excluded"]:
             if identity not in excluded:
@@ -629,4 +658,4 @@ def get_data(client):
         f"{len(excluded)} non-youth JobIDs, {len(withdrawn)} explicit withdrawals.",
         flush=True,
     )
-    return list(profiles.values())
+    return list(profiles.values()), sorted(withdrawn.intersection(german))
