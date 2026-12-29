@@ -10,6 +10,7 @@ import time
 from urllib.error import HTTPError
 import urllib.parse
 from urllib.request import Request
+import zlib
 
 from common import timing
 from common.http_access import Client, USER_AGENT
@@ -92,7 +93,9 @@ class Publisher(Client):
                         raise Blocked(refusal)
                     try:
                         body = response.read()
-                    except (OSError, HTTPException) as error:
+                        if body.startswith(b"\x1f\x8b"):
+                            body = gzip.decompress(body)
+                    except (OSError, HTTPException, EOFError, zlib.error) as error:
                         if not attempt and status == 200:
                             print(f"{path} response {type(error).__name__}, "
                                   "paced retry")
@@ -100,8 +103,6 @@ class Publisher(Client):
                         raise RuntimeError(
                             f"{path} response {type(error).__name__}"
                         ) from error
-                    if body.startswith(b"\x1f\x8b"):
-                        body = gzip.decompress(body)
                     if re.search(
                         rb"verify (?:that )?you are human|"
                         rb"checking your browser|"
@@ -183,8 +184,8 @@ class Node:
         if self.tag in {
                 "script", "style", "template", "noscript"
         } or self.attrs.get(
-                "aria-hidden") == "true" or "display:none" in self.attrs.get(
-                    "style", "").replace(" ", ""):
+                "aria-hidden") == "true" or "display:none" in (
+                    self.attrs.get("style") or "").replace(" ", ""):
             return ""
         return " ".join(" ".join(c.text() if isinstance(c, Node) else c
                                  for c in self.children).split())
@@ -225,7 +226,7 @@ class Document(HTMLParser):
 
 
 def has_class(node, name):
-    return name in node.attrs.get("class", "").split()
+    return name in (node.attrs.get("class") or "").split()
 
 
 def canonical_job(url):
@@ -239,7 +240,32 @@ def canonical_job(url):
     return match[1], clean
 
 
-def parse_catalog(text, url):
+def parse_card(row):
+    anchors = row.nodes(
+        lambda n: n.tag == "a" and has_class(n, "jobTitle-link"))
+    choices = {
+        (canonical_job(n.attrs.get("href") or ""), n.text()) for n in anchors
+    }
+    if len(choices) != 1:
+        raise AdapterError("Conflicting job identity")
+    ((identifier, canonical), title), = choices
+    if not title:
+        raise AdapterError("Empty Nestle catalogue job")
+    location = row.nodes(
+        lambda n: n.tag == "td" and has_class(n, "colLocation"))
+    dates = row.nodes(lambda n: n.tag == "td" and has_class(n, "colDate"))
+    if len(location) != 1 or len(dates) != 1:
+        raise AdapterError("Nestle catalogue factual columns missing")
+    return {
+        "id": identifier,
+        "url": canonical,
+        "title": title,
+        "location": location[0].text(),
+        "date": dates[0].text()
+    }
+
+
+def parse_catalog(text, url, failures):
     root = Document(text).root
     labels = root.nodes(lambda n: has_class(n, "pagination-label-row"))
     rows = root.nodes(lambda n: n.tag == "tr" and has_class(n, "data-row"))
@@ -262,43 +288,35 @@ def parse_catalog(text, url):
         int(v.replace(",", "")) for v in match.groups())
     if not 1 <= first <= last <= total or not 1 <= page <= pages:
         raise AdapterError("Invalid or fallback Nestle catalogue range")
-    if len(rows) != last - first + 1:
-        raise AdapterError("Nestle row count does not match advertised range")
     records = {}
-    for row in rows:
-        anchors = row.nodes(
-            lambda n: n.tag == "a" and has_class(n, "jobTitle-link"))
-        choices = {
-            (canonical_job(n.attrs.get("href", "")), n.text()) for n in anchors
-        }
-        if len(choices) != 1:
-            raise AdapterError("Conflicting job identity")
-        ((identifier, canonical), title), = choices
-        if not title or identifier in records:
-            raise AdapterError("Empty or duplicate Nestle catalogue job")
-        location = row.nodes(
-            lambda n: n.tag == "td" and has_class(n, "colLocation"))
-        dates = row.nodes(lambda n: n.tag == "td" and has_class(n, "colDate"))
-        if len(location) != 1 or len(dates) != 1:
-            raise AdapterError("Nestle catalogue factual columns missing")
-        records[identifier] = {
-            "id": identifier,
-            "url": canonical,
-            "title": title,
-            "location": location[0].text(),
-            "date": dates[0].text()
-        }
+    for index, row in enumerate(rows, first):
+        try:
+            card = parse_card(row)
+        except ValueError as error:
+            failures.append(f"Page {page} row {index} {error}")
+            continue
+        identifier = card["id"]
+        if records.setdefault(identifier, card) != card:
+            failures.append(f"Conflicting Nestle job {identifier}")
+    if not len(records) <= last - first + 1 <= len(rows):
+        failures.append(f"Page {page} row count does not match advertised range")
     links = {}
     for anchor in root.nodes(lambda n: n.tag == "a"):
         value = anchor.text()
-        target = urllib.parse.urljoin(url, anchor.attrs.get("href", ""))
-        if value.isdigit() and urllib.parse.urlsplit(target).path.startswith(
-                urllib.parse.urlsplit(SOURCE_URL).path):
+        href = anchor.attrs.get("href")
+        if not href or not value.isdecimal():
+            continue
+        try:
             number = int(value)
+            target = urllib.parse.urljoin(url, href)
+            if not urllib.parse.urlsplit(target).path.startswith(
+                    urllib.parse.urlsplit(SOURCE_URL).path):
+                continue
             publisher_url(target)
-            if number in links and links[number] != target:
-                raise AdapterError("Conflicting Nestle pagination link")
-            links[number] = target
+        except ValueError:
+            continue
+        if links.setdefault(number, target) != target:
+            failures.append(f"Conflicting Nestle pagination link {number}")
     return {
         "first": first,
         "last": last,
@@ -320,37 +338,42 @@ def record_failure(client, failures, label, error):
 
 def collect_catalog(client, failures):
     text, _ = client.get(SOURCE_URL, inventory=True)
-    first = parse_catalog(text, SOURCE_URL)
+    first = parse_catalog(text, SOURCE_URL, failures)
     if first["first"] != 1 or first["page"] != 1:
-        raise AdapterError("Nestle catalogue did not begin at page one")
+        failures.append("Nestle catalogue did not begin at page one")
     records = dict(first["records"])
     links = dict(first["links"])
-    expected_first = first["last"] + 1
-    last_page = 1
-    for page in range(2, first["pages"] + 1):
+    pending = {number for number in links if 1 < number <= first["pages"]}
+    ranges = {1: (first["first"], first["last"])}
+    while pending:
+        page = min(pending)
+        pending.remove(page)
         try:
-            if page not in links:
-                raise AdapterError("Missing Nestle pagination link")
             text, _ = client.get(links[page], inventory=True)
-            current = parse_catalog(text, links[page])
-            if (current["page"] != page or
-                    current["pages"] != first["pages"] or
-                    current["total"] != first["total"] or
-                    (page == last_page + 1 and
-                     current["first"] != expected_first) or
-                    set(records).intersection(current["records"])):
-                raise AdapterError(
-                    "Nestle inventory changed or duplicated across pages")
+            current = parse_catalog(text, links[page], failures)
         except (ValueError, RuntimeError, OSError, HTTPException) as error:
             record_failure(client, failures, f"Page {page}", error)
             continue
-        last_page = page
-        expected_first = current["last"] + 1
-        records.update(current["records"])
+        if (current["page"] != page or
+                current["pages"] != first["pages"] or
+                current["total"] != first["total"]):
+            failures.append(f"Page {page} Nestle inventory range mismatch")
+        ranges[page] = current["first"], current["last"]
+        for identifier, card in current["records"].items():
+            if records.setdefault(identifier, card) != card:
+                failures.append(f"Conflicting Nestle job {identifier}")
         for number, target in current["links"].items():
-            if number not in links:
+            if 1 < number <= first["pages"] and number not in links:
                 links[number] = target
-    if len(records) != first["total"] or expected_first != first["total"] + 1:
+                pending.add(number)
+    expected_first = 1
+    for page in sorted(ranges):
+        start, end = ranges[page]
+        if start != expected_first:
+            failures.append(f"Page {page} Nestle inventory range mismatch")
+        expected_first = end + 1
+    if (len(ranges) != first["pages"] or len(records) != first["total"] or
+            expected_first != first["total"] + 1):
         failures.append("Nestle catalogue coverage is incomplete")
     print(f"Inventory {first['pages']} pages, {len(records)} postings")
     return records
