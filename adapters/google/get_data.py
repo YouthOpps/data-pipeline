@@ -306,14 +306,30 @@ def _next_page(document, head_links, url):
     return next(iter(candidates), None)
 
 
-def _page(client, path, stats, inventory=False):
-    markup, headers = client.get(ORIGIN + path, inventory=inventory)
+def _page(client, path, stats, gaps, inventory=False):
+    route = urlsplit(path).path
+    try:
+        markup, headers = client.get(ORIGIN + path, inventory=inventory)
+    except Blocked:
+        raise
+    except RuntimeError as error:
+        message = str(error)
+        if not inventory and message in (f"HTTP 404 at {route}",
+                                         f"HTTP 410 at {route}"):
+            stats["gone_details"] += 1
+            return None
+        # Only defer page failures. Cooldowns and request limits stop the run.
+        if not (re.match(r"HTTP (?:404|408|410|5\d\d) at /", message)
+                or re.fullmatch(r"/\S+ failed with \w+", message)):
+            raise
+        gaps.append(message)
+        return None
     try:
         for value in headers.get_all("X-Robots-Tag", []):
             _check_directives(value, inventory)
         document, title, head_links = _document(markup, inventory)
     except Blocked as error:
-        raise Blocked(f"{error} at {urlsplit(path).path}") from error
+        raise Blocked(f"{error} at {route}") from error
     stats["inventory_pages" if inventory else "detail_pages"] += 1
     return document, title, head_links
 
@@ -542,30 +558,37 @@ def _iie_evidence(document, text):
 def get_data(client, stats):
     """Exhaust Google's public native hubs and supported programme details."""
     details = {path: profile[0] for path, profile in REVIEWED.items()}
-    rows = []
+    rows, gaps = [], []
+    stats["gone_details"] = 0
     counts = Counter()
     for path, name in HUBS.items():
+        if name == "apprenticeships":
+            details.pop(path.rstrip("/"), None)
         page = path
         visited, links = set(), {}
-        while page:
-            if page in visited:
-                raise ValueError(f"Google {name} repeated a page")
-            visited.add(page)
-            document, title, head_links = _page(client, page, stats,
-                                                inventory=True)
-            links.update(_links(document, ORIGIN + page))
-            if name == "apprenticeships":
-                if page != path:
-                    raise ValueError("Unexpected apprenticeship pagination")
-                rows.append(_record(path.rstrip("/"), path, title, document,
-                                    stats))
-                details.pop(path.rstrip("/"), None)
-            page = _next_page(document, head_links, ORIGIN + page)
+        try:
+            while page:
+                if page in visited:
+                    raise ValueError(f"Google {name} repeated a page")
+                visited.add(page)
+                result = _page(client, page, stats, gaps, inventory=True)
+                if result is None:
+                    break
+                document, title, head_links = result
+                links.update(_links(document, ORIGIN + page))
+                if name == "apprenticeships":
+                    if page != path:
+                        raise ValueError("Unexpected apprenticeship pagination")
+                    rows.append(_record(path.rstrip("/"), path, title, document,
+                                        stats))
+                page = _next_page(document, head_links, ORIGIN + page)
+        except ValueError as error:
+            gaps.append(f"{urlsplit(page).path}: {error}")
         if name == "student":
             required = [hub.rstrip("/") for hub in HUBS
                         if hub.startswith(STUDENTS) and hub != STUDENTS]
             if not all(hub in links for hub in required):
-                raise ValueError("Google student navigation is incomplete")
+                gaps.append("Google student navigation is incomplete")
         if name != "apprenticeships":
             for key, (target, label) in links.items():
                 if not PROGRAMME_PATH.fullmatch(key):
@@ -578,20 +601,28 @@ def get_data(client, stats):
                 if any(parameter not in TRACKING_PARAMETERS
                        and (parameter, value) not in english
                        for parameter, value in parameters):
-                    raise ValueError("Unrecognized Google programme link "
-                                     f"parameters at {key}")
+                    gaps.append(f"Unrecognized Google link parameters at {key}")
+                    continue
                 details.setdefault(key, target.path)
                 counts[name] += 1
         directory = name in {
             "scholarships", "programmes", "internships", "early-career",
         }
         if directory and not counts[name]:
-            raise ValueError(f"Google {name} programme links are unreadable")
+            gaps.append(f"Google {name} programme links are unreadable")
     stats["inventory_links"] = dict(counts)
     for key, path in details.items():
-        document, title, _ = _page(client, path, stats)
-        rows.append(_record(key, path, title, document, stats))
+        try:
+            result = _page(client, path, stats, gaps)
+            if result is not None:
+                document, title, _ = result
+                rows.append(_record(key, path, title, document, stats))
+        except ValueError as error:
+            gaps.append(f"{path}: {error}")
     stats["records_read"] = len(rows)
+    if gaps:
+        stats["coverage_gaps"] = len(gaps)
+        raise ValueError(f"Incomplete Google inventory: {gaps[0]}")
     return rows
 
 
