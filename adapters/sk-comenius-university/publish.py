@@ -29,7 +29,10 @@ def format_records(records, previous, checked):
             if not prior or prior.get("deadline") == deadline:
                 continue
         elif record.get("closed"):
-            continue
+            deadline = deadline or prior.get("deadline")
+            if not prior or not deadline:
+                continue
+            elapsed = True
         elif not deadline and prior.get("deadline") and prior["deadline"] < today:
             # Leave elapsed records to shared retention.
             continue

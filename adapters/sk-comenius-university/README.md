@@ -29,7 +29,15 @@ explicitly inactive. Its entries are excluded unless an active list also
 links to the notice. The study office has a separate notice above the pager.
 On a missed page the collector follows other advertised pager links and
 retries the gap under the same budget. It checks contiguous card ranges
-along the next links and refreshes a changed archive once. Failed details
+along the next links and refreshes a changed archive once.
+[Run 52509611343](https://github.com/YouthOpps/data-pipeline/actions/runs/52509611343)
+showed a smaller total on the first page than on every continuation.
+The collector checks the terminal count and rejects overlapping cards across
+pages. Distinct cards may share a destination. A persistent root discrepancy
+requires the same ordered cards on both scans. An advertised first-page alias
+must agree with the first cards, next link and terminal count.
+A larger root count requires that alias to confirm the shorter inventory.
+Failed details
 can use another listed alias or a deferred retry. Unresolved required gaps
 fail the refresh after unrelated collection. A refusal stops the origin.
 
