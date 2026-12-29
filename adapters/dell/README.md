@@ -12,10 +12,13 @@ each 24-row page. On any total change it discards earlier pages, finishes
 the current range and fills gaps from the start. This includes a return to
 the original count, as in [run 52355588633](https://github.com/YouthOpps/data-pipeline/actions/runs/52355588633)
 where 649 fell to 648 at offset 168 and rose to 649 at 552. Missing pages
-are retried with normal pacing. Duplicate IDs trigger a fresh scan because
-the order may have changed. After three passes, unresolved gaps or duplicates
+and unreadable compressed pages are retried with normal pacing. Identical
+rows count once. Conflicting rows or a short distinct count trigger a fresh
+scan because the order may have changed. After three passes, unresolved gaps
 fail publication. Logs report offsets and reasons without query strings.
-A catalog with no eligible titles must also agree with both keyword searches.
+When the catalog has no eligible jobs, both keyword searches must finish
+and confirm zero. An exhausted search leaves a gap while the other proceeds
+subject to the same access and timing rules.
 The API supplies the required fields directly. A change that preserves both
 the count and ID uniqueness can still escape detection between requests.
 
