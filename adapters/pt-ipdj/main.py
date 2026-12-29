@@ -35,7 +35,7 @@ def collect(step):
         previous = data_source.read(SOURCE_ID, baseline, "metadata.json", {})
         outcome = dict(
             baseline=baseline, previous=previous, attempt=utc_now(),
-            records=[], timing={}, run=RUN,
+            records=[], failures=[], timing={}, run=RUN,
         )
     client = Publisher(
         outcome["previous"], outcome["timing"],
@@ -57,15 +57,22 @@ def collect(step):
             outcome["completed"] = 0
         else:
             urls = outcome["urls"]
-            if len(urls) + outcome["completed"] != outcome["total"]:
+            covered = outcome["completed"] + len(outcome["failures"])
+            if len(urls) + covered != outcome["total"]:
                 raise ValueError("Incomplete IPDJ detail plan")
             count = (len(urls) + 1) // 2 if step == 1 else len(urls)
-            records = collect_details(
+            records, failures = collect_details(
                 lambda url: read_html(client, url), urls[:count], client
             )
             outcome["records"].extend(records)
-            outcome["completed"] += count
+            outcome["failures"].extend(failures)
+            outcome["completed"] += count - len(failures)
             outcome["urls"] = urls[count:]
+            if step == 2 and outcome["failures"]:
+                gaps = outcome["failures"]
+                raise RuntimeError(
+                    f"{len(gaps)} incomplete details: {gaps[0]}"
+                )
         state = "pending" if step < 2 else "success"
         message = f"Read {outcome['completed']} of {outcome['total']} details"
     except Blocked as error:
@@ -101,7 +108,7 @@ def finish():
             outcome["records"] = format_records(
                 outcome["records"], old, outcome["attempt"], utc_now()
             )
-            outcome["message"] += f", {len(outcome['records'])} opportunities"
+            outcome["message"] += ", complete IPDJ collection"
         except Exception as error:
             outcome.update(
                 state="failed", message=f"format: {type(error).__name__}"
