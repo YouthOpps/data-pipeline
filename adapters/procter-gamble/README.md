@@ -14,6 +14,10 @@ through the same publisher budget. A 410 confirms withdrawal. A 404
 requires another read if the sitemap still lists the job. After at most
 three detail passes, any outstanding job in the latest sitemap fails the
 refresh. An empty inventory or a scan without readable details also fails.
+Identical links count once. Malformed entries and conflicting links leave
+the other jobs eligible for collection. The final sitemap must resolve
+those gaps. A damaged gzip response leaves the detail pending for the
+next pass if the sitemap still lists it.
 
 The formatter checks the embedded job's requisition number, employer
 and open status. It uses JobPosting and the canonical link when
@@ -29,7 +33,10 @@ cutoff. Missing deadlines stay unknown. Date-only validity runs through
 the publisher's day in Cincinnati. Explicit offsets determine the instant.
 When a previously published job reveals an elapsed deadline, the formatter
 passes its ID, deadline and expired status to shared publication for the
-six-calendar-month retention window. Publication age never sets expiry.
+six-calendar-month retention window. Confirmed closures and withdrawals
+retain the known deadline even when the job closes early and disappears
+from the next sitemap. A current listing takes precedence. Publication
+age never sets expiry.
 
 The [ordinary workflow](../../.github/workflows/fetch-procter-gamble.yml)
 runs daily at 16:47 UTC, on scoped main pushes and by manual dispatch.

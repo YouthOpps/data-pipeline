@@ -32,8 +32,9 @@ def utc_now():
 class PostingMarkup(HTMLParser):
     """Read canonical links, indexing directives and embedded JobPosting."""
 
-    def __init__(self):
+    def __init__(self, read_postings=True):
         super().__init__(convert_charrefs=False)
+        self.read_postings = read_postings
         self.parts = None
         self.postings = []
         self.canonicals = []
@@ -41,16 +42,18 @@ class PostingMarkup(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
-        if tag == "script":
-            if values.get("type", "").casefold() == "application/ld+json":
+        if tag == "script" and self.read_postings:
+            if (values.get("type") or "").casefold() == "application/ld+json":
                 self.parts = []
         elif tag == "link":
-            if "canonical" in values.get("rel", "").casefold().split():
-                self.canonicals.append(values.get("href"))
+            if "canonical" in (values.get("rel") or "").casefold().split():
+                href = values.get("href")
+                if href not in self.canonicals:
+                    self.canonicals.append(href)
         elif tag == "meta":
-            name = values.get("name", "").casefold()
+            name = (values.get("name") or "").casefold()
             if name in {"robots", "youthoppsbot", "youthopps"}:
-                content = values.get("content", "").casefold()
+                content = (values.get("content") or "").casefold()
                 self.noindex |= bool(re.search(r"\b(noindex|none)\b", content))
 
     def handle_data(self, value):
@@ -69,18 +72,13 @@ class PostingMarkup(HTMLParser):
                 types = node.get("@type", [])
                 if isinstance(types, str):
                     types = [types]
-                if "JobPosting" in types:
+                if "JobPosting" in types and node not in self.postings:
                     self.postings.append(node)
                 if isinstance(node.get("@graph"), list):
                     queue.extend(node["@graph"])
 
 
-def posting_for(key, url, document):
-    parsed = PostingMarkup()
-    parsed.feed(document)
-    parsed.close()
-    if parsed.noindex:
-        return None
+def embedded_job(key, document):
     # P&G embeds the current requisition even on pages without JSON-LD.
     match = re.search(r"\bphApp\.ddo\s*=\s*", document)
     if not match:
@@ -92,6 +90,21 @@ def posting_for(key, url, document):
         raise ValueError(f"{key}: inconsistent publisher job identity")
     if job["postingStatus"] not in {"OPEN", "CLOSED"}:
         raise ValueError(f"{key}: unknown job status")
+    return job
+
+
+def parse_markup(document, read_postings=True):
+    parsed = PostingMarkup(read_postings)
+    parsed.feed(document)
+    parsed.close()
+    return parsed
+
+
+def posting_for(key, url, document):
+    parsed = parse_markup(document)
+    if parsed.noindex:
+        return None
+    job = embedded_job(key, document)
     closed = job["postingStatus"] == "CLOSED"
     if closed and not any(item.get("validThrough") for item in parsed.postings):
         return {"closed": True, "description": job.get("description") or ""}
@@ -265,8 +278,10 @@ def format_posting(key, url, posting, previous, now):
     text = html.unescape(re.sub(r"<[^>]*>", " ", description))
     plain = " ".join(text.split())
     if closed:
-        deadline, ended = application_deadline(posting, plain, now)
-        if ended:
+        deadline = old.get("deadline")
+        if not deadline:
+            deadline, _ = application_deadline(posting, plain, now)
+        if deadline:
             return expired_record(old, url, deadline, now), "expired"
         return None, "closed"
     title = posting["title"].strip()
@@ -322,16 +337,36 @@ def format_posting(key, url, posting, previous, now):
 
 
 def format_records(catalog, previous):
-    jobs, pages = catalog
+    jobs, pages, removed = catalog
     old = {item["id"]: item for item in previous}
     now = datetime.now(timezone.utc)
     records = []
     counts = Counter()
-    for key, url in jobs.items():
-        if pages[key] is None:
-            counts["withdrawn"] += 1
+    details = {key: (url, pages[key]) for key, url in jobs.items()}
+    for key, (url, page) in (removed | details).items():
+        prior = old.get(f"{SOURCE}-{key}")
+        if key not in jobs and page is not None:
+            if not prior:
+                continue
+            try:
+                if parse_markup(page, read_postings=False).noindex:
+                    counts["noindex"] += 1
+                    continue
+                job = embedded_job(key, page)
+            except (ValueError, KeyError, TypeError, RecursionError,
+                    AssertionError) as error:
+                print(key, "Unverified removal", type(error).__name__)
+                continue
+            if job["postingStatus"] != "CLOSED":
+                continue
+        if page is None or key not in jobs:
+            counts["withdrawn" if page is None else "closed"] += 1
+            if prior and prior.get("deadline"):
+                records.append(expired_record(
+                    prior, url, prior["deadline"], now
+                ))
             continue
-        posting = posting_for(key, url, pages[key])
+        posting = posting_for(key, url, page)
         if posting is None:
             counts["noindex"] += 1
             continue
