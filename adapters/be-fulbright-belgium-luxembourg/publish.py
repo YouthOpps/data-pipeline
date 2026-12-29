@@ -505,20 +505,61 @@ def application_info(page):
     opened = re.search(
         r"\b(?:call open|start application|applications are open)\b", text, re.I
     )
-    closed = False
-    for notice in re.finditer(
-        r"\b(?:call|competition|applications?) (?:is |are )?closed\b",
-        text, re.I,
+    editions = set()
+    for source in texts:
+        for notice in re.finditer(
+            r"\b(?:(20\d{2})(?:[-–]\d{2,4})? )?"
+            r"(?:application call|call|competition|applications?) "
+            r"(?:is |are )?closed\b(?: for (?:the )?(20\d{2})\b)?",
+            source, re.I,
+        ):
+            years = set(filter(None, notice.groups()))
+            if len(years) > 1:
+                raise AdapterError("Conflicting editions at " + page["url"])
+            year = next(iter(years), None)
+            if deadline and not year:
+                # A programme name may separate the older year from the notice.
+                prefix = source[max(0, notice.start() - 70):notice.start()]
+                older = re.search(
+                    r"\b(20\d{2})(?:[-–]\d{2,4})? [^.!?]{0,40}$", prefix
+                )
+                if older and older[1] < deadline[:4]:
+                    continue
+            if year and deadline and year < deadline[:4]:
+                continue
+            editions.add(year)
+    if editions and (
+        len(editions) > 1 or opened or (deadline and deadline[:4] not in editions)
     ):
-        # A previous edition's closure cannot cancel a later dated round.
-        prefix = text[max(0, notice.start() - 70):notice.start()]
-        edition = re.search(r"(20\d{2})(?:[-–]\d{2,4})? [^.]{0,40}$", prefix)
-        if edition and deadline and edition[1] < deadline[:4]:
-            continue
-        closed = True
-    if closed and (opened or deadline):
         raise AdapterError("Conflicting call information at " + page["url"])
-    return deadline, closed, bool(opened)
+    return deadline, editions, bool(opened)
+
+
+def closed_records(page, old, cycle, editions):
+    """Reuse a verified cutoff only for the same award and edition."""
+    key = SOURCE_ID + "-" + page["native"]
+    keys = [key]
+    if page["url"].rstrip("/").endswith("/harvard-boas-awards"):
+        keys = [key + "-graduate-study", key + "-international-legal-studies"]
+    for key in keys:
+        prior = old.get(key)
+        if not prior or not (page["deadline"] or prior.get("deadline")):
+            continue
+        if prior["url"] != page["url"]:
+            continue
+        if cycle:
+            if not prior["title"].endswith(" " + cycle):
+                continue
+        elif prior["title"] != page["title"]:
+            continue
+        else:
+            year = next(iter(editions))
+            if not year:
+                raise AdapterError("Unclear closure edition at " + page["url"])
+            if prior.get("deadline") and year != prior["deadline"][:4]:
+                raise AdapterError("Different closure edition at " + page["url"])
+        deadline = page["deadline"] or prior["deadline"]
+        yield dict(prior, status="expired", deadline=deadline)
 
 
 def format_records(inventory, previous):
@@ -526,6 +567,8 @@ def format_records(inventory, previous):
     directories, details = inventory
     cycle, closing, closed = current_cycle(directories[SOURCE_URL])
     records = partner_records(directories[PARTNERS])
+    old = {r["id"]: r for r in previous}
+    closures = {}
     for page in details:
         url = page["url"]
         directory = page["directory"]
@@ -536,10 +579,16 @@ def format_records(inventory, previous):
             "graduate-studies-pre-doctoral-research", "doctoral-research",
             "post-doctoral-research", "harvard-boas-awards",
         }
-        if commission and (closed and opened or not closed and ended):
+        if commission and (
+            closed and (opened or deadline or ended - {None, cycle[:4]})
+            or not closed and ended
+        ):
             raise AdapterError("Conflicting commission state " + url)
         if ended or (commission and closed):
             print("Closed", url)
+            edition = cycle if commission else None
+            for record in closed_records(page, old, edition, ended):
+                closures[record["id"]] = record
             continue
         start = len(records)
         if directory == INCOMING:
@@ -559,7 +608,8 @@ def format_records(inventory, previous):
             evidence[0] = directories[directory]["url"]
             evidence.extend(call["url"] for call in page["calls"])
 
-    old = {r["id"]: r for r in previous}
+    current = {record["id"] for record in records}
+    records.extend(row for key, row in closures.items() if key not in current)
     now = datetime.datetime.now(datetime.timezone.utc)
     checked = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     today = now.astimezone(DATE_ZONE).date().isoformat()
@@ -571,7 +621,7 @@ def format_records(inventory, previous):
     for record in records:
         key = record["id"]
         deadline = record["deadline"]
-        if deadline:
+        if deadline and record["status"] != "expired":
             expired = (
                 today > deadline if len(deadline) == 10
                 else now >= datetime.datetime.fromisoformat(deadline)
