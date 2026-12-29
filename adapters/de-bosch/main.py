@@ -60,7 +60,9 @@ def collect():
 
 def report(result):
     line = f"Bosch — {result['state']}"
-    if result["state"] != "success":
+    if result["state"] == "success":
+        line += f", stored {result['record_count']} records"
+    else:
         line += f" during {result['stage']}: {result['error']}"
     print(line)
     if os.environ.get("GITHUB_STEP_SUMMARY"):

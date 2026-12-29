@@ -92,7 +92,9 @@ navigation, legal text or presentation do not by themselves reject a run.
    degree, grades, sponsorship, academic, experience and institute requirements over
    generic programme descriptions. Only explicit application availability
    establishes open status. A future deadline alone leaves status unknown.
-   Explicitly closed calls and expired application deadlines are excluded.
+   Closed calls and elapsed deadlines leave the current inventory. Previously
+   published calls with a confirmed deadline remain marked `expired` through
+   six calendar months after that deadline. Renewals take precedence.
    Date-only deadlines remain valid through the publisher's calendar day in
    India, Singapore and South Africa. For country-wide US and Canadian
    descriptions without a specified zone, use the latest ordinary country
@@ -111,6 +113,7 @@ the fallback starts at 30 minutes and doubles on repeated throttling.
 Collection has 50 minutes within a 60-minute job. The App token is created
 only after collection. The [writer](../../common/data_source.py) atomically
 commits the source's data.json and metadata.json on a complete refresh.
+The Actions summary reports the stored count, including retained expiries.
 Failures retain the last successful data and timestamp. Metadata distinguishes
 `success`, `failed` and `blocked` with website-compatible `success` or `fail`
 status. No past workflow receipts or page hashes are needed to start.
