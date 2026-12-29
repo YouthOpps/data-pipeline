@@ -78,6 +78,9 @@ no PDF. Documents with amendments are checked separately. A missing or
 unreadable required document fails collection and preserves the prior pair.
 Linked amendments are checked even when the parent period has ended.
 An unavailable page leaves known sibling pages and notices in the queue.
+Faculty links and archive cards are checked individually. Identical links
+are collected once. Invalid faculty routes, conflicting card links and
+malformed PDF links leave a gap while other permitted targets continue.
 Changing pagination receives one full rescan if the first scan had no
 resource failures. Known documents and inventory gaps pass to the second
 job. It checks permitted documents before rejecting an incomplete refresh
