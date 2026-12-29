@@ -1042,10 +1042,11 @@ def get_data(client, stats, observations):
         html = _read_page(client, url, gaps, inventory=True)
         if html is None:
             continue
+        response_url = client.response_url
         root = _document(html, f"news archive page {page + 1}", observations=observations)
         _policies(client, root, visited_policies, observations)
         try:
-            if _page_index(client.response_url) != page:
+            if _page_index(response_url) != page:
                 raise ValueError("News archive redirected away from requested page")
             count, numbered = _news_page(root, url, archive, gaps)
         except ValueError as error:
