@@ -39,8 +39,8 @@ def inventory(result, deadlines):
     facts = {}
     for row in rows:
         number = row["bourseId"]
-        if type(number) is not int or number <= 0 or number in facts:
-            raise ValueError("Invalid or duplicate programme ID")
+        if type(number) is not int or number <= 0:
+            raise ValueError("Invalid programme ID")
         title = " ".join(unescape(row["title"]).split())
         if not title or re.search(r"<[^>]+>", title):
             raise ValueError(f"Invalid programme title for {number}")
@@ -53,7 +53,10 @@ def inventory(result, deadlines):
                 deadline = date.fromisoformat(deadline).isoformat()
             except (TypeError, ValueError):
                 deadline = None
-        facts[number] = title, types, deadline or None
+        programme = title, types, deadline or None
+        if number in facts and facts[number] != programme:
+            raise ValueError(f"Conflicting programme facts for {number}")
+        facts[number] = programme
     return facts
 
 

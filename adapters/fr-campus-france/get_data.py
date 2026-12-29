@@ -6,6 +6,7 @@ import json
 import re
 import ssl
 import time
+import zlib
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
@@ -58,6 +59,10 @@ class Budget(RateLimit):
         print("Completed", now, "next", self.retry_at)
 
 
+class RequestFailure(RuntimeError):
+    """A local request failure, separate from access and budget stops."""
+
+
 class Publisher(Client):
     def _request(self, url, inventory):
         """Read error bodies before retrying and never replay a failed read."""
@@ -77,20 +82,28 @@ class Publisher(Client):
                 budget.physical_gap = max(budget.physical_gap, 24.4)
                 reason = error.reason if isinstance(error, URLError) else error
                 if attempt or isinstance(reason, ssl.SSLError):
-                    raise RuntimeError(f"Connection failed at {url}") from error
+                    raise RequestFailure(f"Connection failed at {url}") from error
                 continue
+            status = response.status
             try:
                 with response:
-                    status, headers = response.status, response.headers
+                    headers = response.headers
                     budget.observe(status, headers)
+                    if headers.get("cf-mitigated", "").lower() == "challenge":
+                        raise Blocked(f"Publisher challenge at {url}")
+                    if status in (401, 403, 451):
+                        return status, headers, b""
                     body = response.read()
                     if body.startswith(b"\x1f\x8b"):
                         body = gzip.decompress(body)
+            except (OSError, HTTPException, EOFError, zlib.error) as error:
+                if status == 429:
+                    raise RuntimeError(f"Publisher cooldown at {url}") from error
+                raise RequestFailure(f"Read failed at {url}") from error
             finally:
                 budget.complete(inventory)
             print("HTTP", status, len(body))
-            challenge = headers.get("cf-mitigated", "").lower() == "challenge"
-            if challenge or re.search(
+            if re.search(
                 rb"(?i)cf-chl-|<(\s*title|h1)\b[^>]*>\s*(access denied|"
                 rb"request blocked|verify (that )?you are human|"
                 rb"checking your browser|just a moment|captcha|login|sign in)"
@@ -99,6 +112,8 @@ class Publisher(Client):
             ):
                 raise Blocked(f"Publisher challenge at {url}")
             if attempt or not (status == 429 or 500 <= status < 600):
+                if 500 <= status < 600:
+                    raise RequestFailure(f"HTTP {status} at {url}")
                 return status, headers, body
 
 
@@ -143,7 +158,7 @@ def check_terms(terms):
         raise Blocked("CampusBourses restriction in publisher terms")
 
 
-def get_data(budget):
+def verify_catalogue(budget):
     ui = access(HOME, budget)
     home, _ = ui.get(HOME, inventory=True)
     scripts = re.findall(r'<script\b[^>]*\bsrc=["\']([^"\']+)', home, re.I)
@@ -151,17 +166,50 @@ def get_data(budget):
     script, _ = ui.get("https://" + ui.host + "/" + bundle.lstrip("/"))
     if API not in script or "sgetgrants/" not in script:
         raise ValueError("Public catalogue route unverified")
+    return ui, script
+
+
+def verify_dates(ui, script):
     labels, _ = ui.get("https://" + ui.host + "/i18n/en.json")
     try:
         label = json.loads(labels)["vlist"]["date-candidature"]
     except (ValueError, KeyError, TypeError):
         label = ""
-    deadlines = isinstance(label, str) and application_dates(script, label)
-    print("Application dates verified:", deadlines)
-    legal = access(TERMS, budget)
-    terms, _ = legal.get(TERMS)
-    check_terms(terms)
+    return isinstance(label, str) and application_dates(script, label)
+
+
+def get_data(budget):
+    failure = None
+    label_failure = None
+    try:
+        ui, script = verify_catalogue(budget)
+    except RequestFailure as error:
+        failure = error
+    else:
+        try:
+            deadlines = verify_dates(ui, script)
+            print("Application dates verified:", deadlines)
+        except RequestFailure as error:
+            print(error)
+            label_failure = error
+    try:
+        legal = access(TERMS, budget)
+        check_terms(legal.get(TERMS)[0])
+    except RequestFailure as error:
+        print(error)
+        failure = failure or error
+    if failure:
+        raise failure
     api = access(INDEX, budget)
-    first = json.loads(api.get(INDEX, inventory=True)[0])
-    second = json.loads(api.get(INDEX, inventory=True)[0])
-    return first, second, deadlines
+    reads = []
+    for _ in range(2):
+        try:
+            reads.append(json.loads(api.get(INDEX, inventory=True)[0]))
+        except (RequestFailure, json.JSONDecodeError,
+                UnicodeDecodeError) as error:
+            print(f"Catalogue read failed at {INDEX}: {error}")
+    if len(reads) != 2:
+        raise RuntimeError("Two complete CampusBourses reads required")
+    if label_failure:
+        raise label_failure
+    return reads[0], reads[1], deadlines

@@ -14,8 +14,10 @@ The script and its [English labels](https://campusbourses.campusfrance.org/i18n/
 connect `endAt` to the application date displayed as “Apply before”.
 
 Both full reads must agree on unique grant IDs, titles, support types
-and dates. Each count must match its returned array. This covers older
-entries, edits and removals. An empty or incomplete inventory fails.
+and verified dates. Each count must match its returned array before
+deduplication. Repeated IDs with identical facts count once. Conflicting
+facts fail the refresh. This covers older entries, edits and removals.
+An empty or incomplete inventory fails.
 A complete inventory can publish zero when no current or retained
 programmes qualify.
 
@@ -26,8 +28,12 @@ A renewal takes precedence. The published count includes retained
 programmes.
 
 When the client binding or label is unclear, the catalogue remains usable with
-unknown deadlines. Missing dates and open status remain unknown. The source lists programmes with
-different applicant tracks. The adapter keeps distinct IDs even when
+unknown deadlines. If the English label request fails in transit, the adapter
+checks the terms and completes both permitted catalogue reads, then fails the
+refresh to preserve verified deadlines and expiry history. Access refusals,
+challenges and publisher cooldowns still stop
+collection. Missing dates and open status remain unknown. The source lists
+programmes with different applicant tracks. The adapter keeps distinct IDs even when
 titles or catalogue links coincide. It retains the original support
 categories, source attribution and the verified Sciences Po CARE link
 when the publisher supplies that URL as its title. It omits copied
