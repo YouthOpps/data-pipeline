@@ -27,7 +27,7 @@ def collect(directory):
         stage = "formatting"
         records = format_records(rows, old, attempt)
         print(f"Read {len(rows)}, excluded {len(rows) - len(records)}, "
-              f"retained {len(records)}")
+              f"formatted {len(records)}")
     except Exception as exc:
         outcome = "blocked" if isinstance(exc, Blocked) else "failed"
         if client.rules is None:

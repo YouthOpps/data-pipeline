@@ -76,4 +76,8 @@ def publish(baseline, previous, attempt, timing, records, error):
         metadata.update(last_success_at=attempt, last_checked_at=timestamp(),
                         record_count=len(records))
         files["data.json"] = records
-    print("Published revision", data_source.commit(SOURCE, baseline, files))
+        data_source.commit(
+            SOURCE, baseline, files, date_zone=data_source.LATEST_DAY
+        )
+    else:
+        print("Published revision", data_source.commit(SOURCE, baseline, files))

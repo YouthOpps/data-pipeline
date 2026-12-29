@@ -20,6 +20,10 @@ advance the update time on content changes. Exclude titles explicitly marking
 a completed operation (ολοκληρωμένη Πράξη). Funding years alone do not
 establish expiry. The remaining overview records have unknown application
 status and deadline. This index covers programme facts, not individual calls.
+On a complete refresh, the shared writer retains previously published records
+with elapsed deadlines as expired for six calendar months after expiry.
+Current overviews take precedence. With no verified closing-day timezone,
+the writer uses UTC−12 for date-only deadlines. Undated removals leave the index.
 The [terms](https://www.iky.gr/oroi-proypotheseis-xrisis-istoselidas-iky/)
 restrict reuse of protected content. Use minimal facts, attribution and an
 original English summary. Exclude publisher descriptions, PDFs and images.
