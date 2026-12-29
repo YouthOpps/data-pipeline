@@ -61,7 +61,14 @@ def format_records(rows, previous, checked):
         if identity in seen:
             raise ValueError("Duplicate Fulbright Bulgaria track")
         seen.add(identity)
-        if "excluded" in row or expired(row["deadline"], now):
+        if "excluded" in row and row["excluded"] != "deadline":
+            continue
+        if expired(row["deadline"], now):
+            if identity in old:
+                records[identity] = dict(
+                    old[identity], deadline=row["deadline"], status="expired",
+                    last_checked_at=checked,
+                )
             continue
         category = row["categories"]
         countries = row["hosts"] + row["eligible"]
@@ -132,7 +139,6 @@ def publish(outcome):
                            error=type(error).__name__)
         else:
             files["data.json"] = records
-            stats["excluded"] = len(outcome["rows"]) - len(records)
     success = outcome["state"] == "success"
     if not success and not has_pair:
         return
@@ -149,7 +155,7 @@ def publish(outcome):
         "last_checked_at": (checked if success else
                             previous.get("last_checked_at")),
         "record_count": count,
-        "message": (f"Collected {count} current Fulbright Bulgaria records"
+        "message": (f"Stored {count} Fulbright Bulgaria records"
                     if success else "Last good Fulbright records retained"),
         "error": outcome.get("error"),
     }
@@ -164,6 +170,15 @@ def publish(outcome):
                 "robots_delay"):
         metadata[key] = outcome[key]
     files["metadata.json"] = metadata
-    outcome["revision"] = data_source.commit(SOURCE_ID, baseline, files)
     if success:
-        stats["published"] = count
+        outcome["revision"] = data_source.commit(
+            SOURCE_ID, baseline, files, date_zone=data_source.LATEST_DAY
+        )
+        stats["published"] = files["metadata.json"]["record_count"]
+        stats["expired"] = sum(
+            record["status"] == "expired" for record in files["data.json"]
+        )
+        current = stats["published"] - stats["expired"]
+        stats["excluded"] = len(outcome["rows"]) - current
+    else:
+        outcome["revision"] = data_source.commit(SOURCE_ID, baseline, files)

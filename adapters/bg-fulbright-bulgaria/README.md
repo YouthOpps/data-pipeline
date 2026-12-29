@@ -52,7 +52,10 @@ including an escalating minimum of 30 minutes. Known restrictions survive
 in source metadata. A refusal or genuine verification challenge blocks the
 run. A detail page still returning a server error after one retry moves
 to the end of the queue for one final attempt at least two minutes later.
-An unresolved transport or parsing failure leaves the prior dataset intact.
+After a local page failure, collection continues with other known permitted
+listings and details. A 404 or 410 removes an unlinked detail only if no
+scanned page links to it. Missing listings, unavailable linked details and
+other unresolved gaps leave the prior dataset intact.
 
 ## Records
 
@@ -73,8 +76,11 @@ do not establish a passport whitelist.
 Only application closings become deadlines. A known closing instant retains
 its offset. A date without a documented timezone remains eligible through
 the end of that day at UTC−12. A missing or yearless deadline stays unknown.
-Explicitly closed calls, expired deadlines and demonstrably past editions
-are excluded. Local course schedules use Europe/Sofia. A month-only course
+Closed calls and past editions leave the current inventory. On a complete
+refresh, the shared writer retains previously published calls as expired
+for six calendar months after their application deadline. A renewed call
+takes precedence. The published count includes retained expiries.
+Local course schedules use Europe/Sofia. A month-only course
 remains eligible through its stated month without inventing a day or
 application deadline. A complete inventory
 may yield zero current opportunities.

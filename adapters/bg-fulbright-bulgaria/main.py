@@ -305,8 +305,9 @@ def main():
                 SOURCE_ID, outcome["baseline"], "data.json", []
             )
             records = format_records(outcome["rows"], previous, utc_now())
-            outcome["stats"]["eligible"] = len(records)
-            outcome["stats"]["excluded"] = len(outcome["rows"]) - len(records)
+            eligible = sum(record["status"] != "expired" for record in records)
+            outcome["stats"]["eligible"] = eligible
+            outcome["stats"]["excluded"] = len(outcome["rows"]) - eligible
             prior = {item["id"]: item for item in previous}
             current = {item["id"] for item in records}
             if any(item["first_seen_at"] != prior[item["id"]]["first_seen_at"]
