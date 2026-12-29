@@ -19,6 +19,7 @@ from common.rate_limit import _integer, _retry_delay
 from common.robots import Blocked
 
 SOURCE_ID = "dk-fulbright-center"
+CLOSING_ZONE = ZoneInfo("Europe/Copenhagen")
 
 SOURCE_URL = (
     "https://fulbrightcenter.dk/go-to-the-us/"
@@ -38,6 +39,10 @@ ATTRIBUTION = "Fulbright Denmark — Danish-American Fulbright Commission"
 
 class QuotaExhausted(RuntimeError):
     """Stop the run with the recorded publisher reset."""
+
+
+class GoneProgramme(RuntimeError):
+    """A programme URL returned HTTP 404 or 410."""
 
 
 class Publisher(Client):
@@ -127,9 +132,21 @@ class Publisher(Client):
                         raise Blocked(f"Publisher challenge at {path}")
                     if status in (401, 451) or status == 403 and not exhausted:
                         raise Blocked(f"HTTP {status} at {path}")
-                    body = response.read()
-                    if headers.get("Content-Encoding") == "gzip":
-                        body = gzip.decompress(body)
+                    quota_stop = status == 403 or (status == 429 and attempt == 1)
+                    try:
+                        body = response.read()
+                        if headers.get("Content-Encoding") == "gzip":
+                            body = gzip.decompress(body)
+                    except (OSError, HTTPException, EOFError) as error:
+                        if quota_stop:
+                            raise QuotaExhausted(
+                                f"HTTP {status} quota at {path}"
+                            ) from error
+                        if not attempt and status == 200:
+                            continue
+                        raise RuntimeError(
+                            f"HTTP {status} at {path}: {type(error).__name__}"
+                        ) from error
                     if re.search(
                         rb"<(?:title|h1)\b[^>]*>\s*(?:access denied|"
                         rb"request blocked|verify (?:that )?you are human|"
@@ -145,13 +162,15 @@ class Publisher(Client):
                         body, re.I,
                     ):
                         raise Blocked(f"Publisher challenge at {path}")
-                    if status == 403 or status == 429 and attempt:
+                    if quota_stop:
                         raise QuotaExhausted(f"HTTP {status} quota at {path}")
                     if status in (301, 302, 303, 307, 308) and re.search(
                         r"/(?:wp-login\.php|login|sign-in)(?:[/?]|$)",
                         headers.get("Location", ""), re.I,
                     ):
                         raise Blocked(f"Publisher login at {path}")
+                    if status in (404, 410) and programme_path(url):
+                        raise GoneProgramme(f"HTTP {status} at {path}")
                     if not attempt and status in (429, 500, 502, 503, 504):
                         continue
                     return status, headers, body
@@ -339,33 +358,47 @@ def programme_path(url):
     return not re.search(r"/fulbright-arctic-initiative-", path)
 
 
-def discover_urls(client):
+def discover_urls(client, failures):
     """Read the entire public WordPress page collection."""
     urls, identifiers = set(), set()
-    page = 1
-    while True:
-        endpoint = WEBSITE_URL + f"wp-json/wp/v2/pages?per_page=100&page={page}"
-        document, headers = client.get(endpoint, inventory=True)
-        items = json.loads(document)
-        count = int(headers["X-WP-Total"])
-        pages = int(headers["X-WP-TotalPages"])
-        if page == 1:
-            expected = count, pages
-        if (count, pages) != expected or not items or page > pages:
-            raise ValueError("Incomplete WordPress page inventory")
-        print("Inventory", page, "of", pages, len(items), "pages")
-        for item in items:
-            target = own_url(item["link"])
-            if not target or item["id"] in identifiers:
-                raise ValueError("Invalid or repeated WordPress page")
-            identifiers.add(item["id"])
-            if programme_path(target):
-                urls.add(target)
-        if page == pages:
-            break
+    page, pages = 0, 1
+    expected = None
+    while page < pages:
         page += 1
-    if len(identifiers) != count or not urls:
-        raise ValueError("Incomplete programme inventory")
+        endpoint = WEBSITE_URL + f"wp-json/wp/v2/pages?per_page=100&page={page}"
+        try:
+            document, headers = client.get(endpoint, inventory=True)
+            count = int(headers["X-WP-Total"])
+            total = int(headers["X-WP-TotalPages"])
+            if page == 1:
+                if not 1 <= total <= count:
+                    raise ValueError("Invalid WordPress page totals")
+                expected = count, total
+                pages = total
+            if (count, total) != expected:
+                raise ValueError("Changed WordPress page totals")
+            items = json.loads(document)
+            if not isinstance(items, list) or not items:
+                raise ValueError("Incomplete WordPress page inventory")
+            print("Inventory", page, "of", pages, len(items), "pages")
+            for item in items:
+                target = own_url(item["link"])
+                if not target or item["id"] in identifiers:
+                    raise ValueError("Invalid or repeated WordPress page")
+                identifiers.add(item["id"])
+                if programme_path(target):
+                    urls.add(target)
+        except (Blocked, QuotaExhausted):
+            raise
+        except (ValueError, RuntimeError, KeyError, TypeError, OSError,
+                HTTPException) as error:
+            if client.limiter.retry_at + 300 > client.job_end:
+                raise
+            label = f"inventory page {page}"
+            print("Unresolved", label, type(error).__name__)
+            failures[label] = type(error).__name__
+    if not failures and (len(identifiers) != expected[0] or not urls):
+        failures["inventory"] = "Incomplete programme inventory"
     return urls
 
 
@@ -719,7 +752,7 @@ def parse_programme(url, root, pages, checked):
                 record["status"] = "open" if deadline >= checked else "expired"
             else:
                 today = datetime.fromisoformat(checked).astimezone(
-                    ZoneInfo("Europe/Copenhagen")
+                    CLOSING_ZONE
                 ).date()
                 if deadline < today.isoformat():
                     record["status"] = "expired"
@@ -877,11 +910,11 @@ def excerpt(text, size):
     return text if text.endswith(("…", "!", "?")) else text + "."
 
 
-def read_pages(client, urls):
-    pages, pending, failures = {}, sorted(urls), {}
+def read_pages(client, urls, failures):
+    pages, pending, gone = {}, sorted(urls), set()
     while pending:
         url = pending.pop(0)
-        if url in pages or url in failures:
+        if url in pages or url in failures or url in gone:
             continue
         try:
             document, _ = client.get(url)
@@ -891,6 +924,13 @@ def read_pages(client, urls):
                 raise ValueError("Empty article")
         except (Blocked, QuotaExhausted):
             raise
+        except GoneProgramme as error:
+            if url in urls:
+                failures[url] = str(error)
+            else:
+                print("Gone linked programme", url, error)
+                gone.add(url)
+            continue
         except (ValueError, RuntimeError, OSError, HTTPException) as error:
             if client.limiter.retry_at + 300 > client.job_end:
                 raise
@@ -904,12 +944,14 @@ def read_pages(client, urls):
                 pending.append(target)
     if failures:
         url, cause = next(iter(failures.items()))
-        raise RuntimeError(f"Unresolved programme {url}: {cause}")
+        raise RuntimeError(f"Unresolved {url}: {cause}")
     return pages
 
 
 def get_data(client):
-    return read_pages(client, discover_urls(client))
+    failures = {}
+    urls = discover_urls(client, failures)
+    return read_pages(client, urls, failures)
 
 
 def make_record(

@@ -4,7 +4,8 @@ from datetime import datetime, timezone
 
 from common import data_source
 from get_data import (
-    ATTRIBUTION, SOURCE_ID, SOURCE_URL, WEBSITE_URL, parse_programme,
+    ATTRIBUTION, CLOSING_ZONE, SOURCE_ID, SOURCE_URL, WEBSITE_URL,
+    parse_programme,
 )
 
 
@@ -26,7 +27,7 @@ def format_records(pages, previous, checked):
             if key in seen:
                 raise ValueError(f"Duplicate programme identity at {url}")
             seen.add(key)
-            if row["status"] == "expired":
+            if row["status"] == "expired" and key not in old:
                 print("Excluded", row["title"], row["deadline"])
                 continue
             if key in old:
@@ -40,7 +41,7 @@ def format_records(pages, previous, checked):
     if not seen:
         raise ValueError("No programme tracks identified")
     print("Read", len(seen), "excluded", len(seen) - len(records),
-          "retained", len(records))
+          "submitted", len(records))
     return [records[key] for key in sorted(records)]
 
 
@@ -62,12 +63,18 @@ def publish(baseline, previous, attempt, timing, records=None, failure=None):
             last_success_at=previous["last_success_at"],
             last_checked_at=previous["last_checked_at"],
         )
-    else:
-        metadata.update(
-            state="success", status="success", error=None,
-            message=f"Validated {len(records)} Fulbright Denmark programmes",
-            last_success_at=timestamp(), last_checked_at=timestamp(),
-            record_count=len(records),
-        )
-        files["data.json"] = records
-    print("Published", data_source.commit(SOURCE_ID, baseline, files))
+        revision = data_source.commit(SOURCE_ID, baseline, files)
+        print("Published failure metadata", revision)
+        return
+
+    metadata.update(
+        state="success", status="success", error=None,
+        message=f"Validated {len(records)} Fulbright Denmark programmes",
+        last_success_at=timestamp(), last_checked_at=timestamp(),
+        record_count=len(records),
+    )
+    files["data.json"] = records
+    revision = data_source.commit(
+        SOURCE_ID, baseline, files, date_zone=CLOSING_ZONE
+    )
+    print("Published", revision, "records", metadata["record_count"])
