@@ -552,7 +552,7 @@ def article(root):
     raise AdapterError("Missing programme body")
 
 
-def script_links(root):
+def script_links(root, url, bad):
     """Read inert Divi navigation JSON without executing JavaScript."""
     result = {}
     for script in nodes(root, "script"):
@@ -564,19 +564,24 @@ def script_links(root):
         for match in matches:
             try:
                 options = json.loads(match)
-            except ValueError as error:
-                raise AdapterError("Invalid Divi navigation JSON") from error
+            except ValueError:
+                record_gap(url, "Invalid Divi navigation JSON", bad)
+                continue
             if not isinstance(options, list):
-                raise AdapterError("Invalid Divi navigation options")
+                record_gap(url, "Invalid Divi navigation options", bad)
+                continue
             for option in options:
                 if not isinstance(option, dict):
-                    raise AdapterError("Invalid Divi navigation entry")
-                name, url = option.get("class"), option.get("url")
-                if not isinstance(name, str) or not isinstance(url, str):
-                    raise AdapterError("Incomplete Divi navigation entry")
-                if name in result and result[name] != url:
-                    raise AdapterError("Ambiguous Divi navigation entry")
-                result[name] = url
+                    record_gap(url, "Invalid Divi navigation entry", bad)
+                    continue
+                name, target = option.get("class"), option.get("url")
+                if not isinstance(name, str) or not isinstance(target, str):
+                    record_gap(url, "Incomplete Divi navigation entry", bad)
+                    continue
+                targets = result.setdefault(name, set())
+                if targets and target not in targets:
+                    record_gap(url, "Ambiguous Divi navigation entry", bad)
+                targets.add(target)
     return result
 
 
@@ -1286,7 +1291,12 @@ def public_path(url):
 
 
 def canonical_link(url, href):
-    parts = urlsplit(urljoin(url, href.strip()))
+    if not href.strip():
+        return None
+    try:
+        parts = urlsplit(urljoin(url, href.strip()))
+    except ValueError:
+        return None
     if (parts.scheme != "https"
             or parts.netloc not in {"www.fulbright.bg", "fulbright.bg"}):
         return None
@@ -1315,7 +1325,7 @@ def page_number(url, key):
     return number
 
 
-def pages_from(root, url, key):
+def pages_from(root, url, key, bad):
     """Follow numbered and forward links within this listing only."""
     current = page_number(url, key)
     targets = {}
@@ -1340,23 +1350,26 @@ def pages_from(root, url, key):
         if not href and not forward and node.has("current"):
             continue
         target = canonical_link(url, href)
-        if not target:
-            raise AdapterError("Unsupported pagination link")
-        number = page_number(target, key)
-        if forward and number != current + 1:
-            raise AdapterError("Repeated or skipped forward cursor")
-        if numbered and number != int(heading):
-            raise AdapterError("Inconsistent numbered page")
+        try:
+            if not target:
+                raise AdapterError("Unsupported pagination link")
+            number = page_number(target, key)
+            if forward and number != current + 1:
+                raise AdapterError("Repeated or skipped forward cursor")
+            if numbered and number != int(heading):
+                raise AdapterError("Inconsistent numbered page")
+        except (AdapterError, ValueError) as error:
+            page_failure(url, error, bad)
+            continue
         if number > current:
             if forward or number not in targets:
                 targets[number] = target
     return targets
 
 
-def links_from(root, url, key):
+def links_from(root, url, key, bad):
     """Discover relevant calls from navigation and call-bearing news cards."""
     links = set()
-    configured = script_links(root)
     body = article(root)
     if key in {"news", "conferences"}:
         cards = (nodes(body, "article", "et_pb_post")
@@ -1382,10 +1395,12 @@ def links_from(root, url, key):
                     and not PROPOSAL.search(title)):
                 continue
             if not candidates:
-                raise AdapterError("Missing listing card destination")
+                record_gap(url, "Missing listing card destination", bad)
+                continue
             href = candidates[0].attrs.get("href", "")
             links.add((href, label))
     else:
+        configured = script_links(root, url, bad)
         for item in modules(root):
             for anchor in nodes(item, "a"):
                 label = anchor.text()
@@ -1395,8 +1410,8 @@ def links_from(root, url, key):
                 links.add((anchor.attrs.get("href", ""), label))
             if item.has("et_clickable"):
                 for name in item.attrs.get("class", "").split():
-                    if name in configured:
-                        links.add((configured[name], item.text()))
+                    for target in configured.get(name, ()):
+                        links.add((target, item.text()))
         menus = [*nodes(root, "nav"), *nodes(root, "ul", "menu")]
         for container in [body, *menus]:
             for anchor in nodes(container, "a"):
@@ -1405,24 +1420,24 @@ def links_from(root, url, key):
         selected = key in {"news", "conferences"}
         if not href or href.startswith(("#", "mailto:", "tel:")):
             if selected:
-                raise AdapterError("Missing public listing destination")
+                record_gap(url, "Missing public listing destination", bad)
             continue
         target = canonical_link(url, href)
         if not target:
             if selected:
-                raise AdapterError("Unsupported listing destination")
+                record_gap(url, "Unsupported listing destination", bad)
             continue
         path = urlsplit(target).path
         if path in NON_PROGRAMME:
             continue
         if target == url or urlsplit(target).query:
             if selected:
-                raise AdapterError("Invalid listing card destination")
+                record_gap(url, "Invalid listing card destination", bad)
             continue
         mapped = CATALOGUE.get(path)
         if mapped in INVENTORIES or re.search(r"/page/\d+/$", path):
             if selected:
-                raise AdapterError("Listing card points to an inventory")
+                record_gap(url, "Listing card points to an inventory", bad)
             continue
         if selected or mapped in PROGRAMMES or mapped in REPORTS:
             yield target
@@ -1553,14 +1568,19 @@ def api_programme(client, api, url, stats):
     return root
 
 
+def record_gap(url, reason, bad):
+    """Keep local coverage gaps until all independent routes are checked."""
+    print("Unresolved page", urlsplit(url).path, reason, flush=True)
+    bad.add(url)
+
+
 def page_failure(url, error, bad):
     """Continue only for local failures. Propagate publisher-wide stops."""
     if isinstance(error, Blocked) or str(error).startswith((
             "HTTP 429 at ", "Publisher requests deferred until ")):
         raise error
     reason = str(error) if isinstance(error, RuntimeError) else type(error).__name__
-    print("Unresolved page", urlsplit(url).path, reason, flush=True)
-    bad.add(url)
+    record_gap(url, reason, bad)
 
 
 def read_inventory(client, stats, prior):
@@ -1570,7 +1590,6 @@ def read_inventory(client, stats, prior):
     discovered = set()
     bad = set()
     cursors = {(key, 1) for key in INVENTORIES}
-    listing_cards = {}
     api = None
     while pending:
         url, key = pending.popleft()
@@ -1582,35 +1601,31 @@ def read_inventory(client, stats, prior):
         if key == "home":
             api = next((node.attrs.get("href") for node in nodes(root, "link")
                         if "https://api.w.org/" in node.attrs.get("rel", "")), None)
+        targets = pages_from(root, url, key, bad)
+        for number, target in sorted(targets.items()):
+            if (key, number) not in cursors:
+                cursors.add((key, number))
+                pending.append((target, key))
         try:
-            article(root)
-            routes = set(links_from(root, url, key))
+            routes = set(links_from(root, url, key, bad))
             if key not in {"news", "conferences"} and not routes:
                 raise AdapterError("Unreadable programme directory")
-            if key in {"news", "conferences"}:
-                cards = listing_cards.setdefault(key, set())
-                if routes and routes <= cards:
-                    raise AdapterError("Repeated listing contents")
-                cards.update(routes)
             discovered.update(routes)
-            targets = pages_from(root, url, key)
-            for number, target in sorted(targets.items()):
-                if (key, number) not in cursors:
-                    cursors.add((key, number))
-                    pending.append((target, key))
         except AdapterError as error:
             evidence(url, root, error)
             bad.add(url)
     for key in INVENTORIES:
         numbers = {n for listing, n in cursors if listing == key}
         if len(numbers) != max(numbers):
-            page_failure(PAGES[key], AdapterError("Missing listing page"), bad)
+            record_gap(PAGES[key], "Missing listing page", bad)
     # Direct official programme pages can remain current after a menu change.
     direct = {PAGES[key] for key in PROGRAMMES if not key.startswith("fis")}
     for record in prior:
         target = canonical_link(WEBSITE_URL, record["url"])
         if not target:
-            raise AdapterError("Unsupported previous programme route")
+            record_gap(WEBSITE_URL, "Unsupported previous programme route",
+                       bad)
+            continue
         direct.add(target)
     queued = discovered | direct
     pending = deque(sorted(queued))
@@ -1663,7 +1678,7 @@ def read_inventory(client, stats, prior):
         try:
             article(root)
             pages[url] = root
-            for target in links_from(root, url, key):
+            for target in links_from(root, url, key, bad):
                 discovered.add(target)
                 if target not in queued:
                     queued.add(target)
@@ -1673,8 +1688,8 @@ def read_inventory(client, stats, prior):
             bad.add(url)
     for url in sorted(removed):
         if url in discovered:
-            raise AdapterError("Linked programme unavailable at " +
-                               urlsplit(url).path)
+            record_gap(url, "Linked programme unavailable", bad)
+            continue
         print("Unlinked programme removed", urlsplit(url).path, flush=True)
     return pages, bad, removed
 

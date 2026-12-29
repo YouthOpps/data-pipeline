@@ -53,8 +53,11 @@ in source metadata. A refusal or genuine verification challenge blocks the
 run. A detail page still returning a server error after one retry moves
 to the end of the queue for one final attempt at least two minutes later.
 After a local page failure, collection continues with other known permitted
-listings and details. A 404 or 410 removes an unlinked detail only if no
-scanned page links to it. Missing listings, unavailable linked details and
+listings and details. A malformed card or pager link leaves a coverage gap
+while valid links on the same page still enter the queue. Repeated links
+to the same programme share one detail request. A 404 or 410 removes an
+unlinked detail only if no scanned page links to it. Missing listings,
+unavailable linked details and
 other unresolved gaps leave the prior dataset intact.
 
 ## Records
