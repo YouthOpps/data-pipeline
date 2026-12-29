@@ -822,7 +822,12 @@ def check_robots(url):
         if status in (404, 410):
             _ROBOTS[origin] = None
         elif status == 200:
-            text = body.decode("utf-8", "strict")
+            try:
+                text = body.decode("utf-8", "strict")
+            except UnicodeDecodeError as error:
+                raise AdapterError(
+                    "Invalid UTF-8 in robots.txt", "access"
+                ) from error
             meaningful = [
                 line.split("#", 1)[0].strip()
                 for line in text.splitlines()
