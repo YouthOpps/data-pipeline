@@ -12,7 +12,7 @@ URL = "https://study.anu.edu.au/apply/international-applications"
 CANBERRA = ZoneInfo("Australia/Canberra")
 INTAKE = re.compile(r"Semester\s+(\d+),?\s+(\d{4})", re.I)
 CLOSING = re.compile(
-    r"\bapplications?\b.*?\bclos(?:e|es|ing)\b"
+    r"\bapplications?\b.*?\bclos(?:e|es|ing|ed)\b"
     r"(?:\s+(?:on|the|by|date))*\s*:?\s*(\d{1,2} [A-Za-z]+ \d{4})"
     r"(.*)$",
     re.I,
@@ -152,13 +152,17 @@ def _deadline(lines):
     for line in lines:
         if re.search(r"\bacceptance\b", line, re.I):
             continue
-        if re.search(r"applications? (?:are |have )?(?:now )?closed",
+        if re.search(r"applications? (?:are |have )?(?:now )?closed\b",
                      line, re.I):
-            return None, "closed"
-        if re.search(r"applications? (?:are )?(?:now )?open\b", line, re.I):
+            status = "closed"
+        elif status != "closed" and re.search(
+            r"applications? (?:are )?(?:now )?open\b", line, re.I
+        ):
             status = "open"
         for match in CLOSING.finditer(line):
             dates.add(_closing(match))
+    if not dates and status == "closed":
+        return None, status
     if len(dates) != 1:
         raise ValueError("Missing or ambiguous application closing date")
     return dates.pop(), status

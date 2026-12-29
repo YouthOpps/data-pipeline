@@ -23,8 +23,10 @@ Date-only deadlines include the entire Canberra day. Explicit closing times
 use the stated offset or Canberra local time. Complete refreshes retain
 previously published intakes as expired for six calendar months after
 their deadline, even if the panel disappears. A renewed intake takes
-precedence. Closed intakes without an elapsed deadline and newly seen
-expired intakes are excluded. Content changes update the modification time.
+precedence. Explicit closure expires a published intake immediately. Use
+the application deadline in its panel or the same intake's published
+deadline if ANU removes the date. Exclude unseen expiries and withdrawals
+without a verified deadline. Content changes update the modification time.
 Ordinary refreshes advance the last-seen and last-checked times.
 
 The Action runs daily at 03:55 UTC with manual dispatch and scoped main
