@@ -2,7 +2,7 @@
 
 from html.parser import HTMLParser
 import re
-from urllib.parse import parse_qsl, urljoin, urlsplit
+from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
 from common.robots import Blocked
 
@@ -102,7 +102,8 @@ def nodes(node, tag=None, class_name=None):
         for n in node.walk()
         if (tag is None or n.tag == tag)
         and (
-            class_name is None or class_name in n.attrs.get("class", "").split()
+            class_name is None
+            or class_name in (n.attrs.get("class") or "").split()
         )
     ]
 
@@ -141,22 +142,6 @@ _ENGLISH_LEVELS = {
 }
 
 
-def document_root(text, complete=True):
-    if complete and not re.search(
-        r"</body\s*>\s*</html\s*>\s*(?:<!--[\s\S]*?-->\s*)*$", text, re.I
-    ):
-        raise AdapterError("Incomplete public HTML", "parse")
-    root = PublisherHTML(text).root
-    title = " ".join(n.text() for n in nodes(root, "title")).lower()
-    if re.match(
-        r"just a moment|access denied|attention required|"
-        r"checking your browser|verify you are human",
-        title,
-    ):
-        raise Blocked("Publisher access challenge")
-    return root
-
-
 def unique_property(root, key):
     values = {
         n.text()
@@ -170,16 +155,30 @@ def unique_property(root, key):
     return values.pop()
 
 
-def listing_route(base, href, locale):
-    """Follow literal pagination links within the advertised AG partition."""
-    url = urljoin(base, href)
-    parsed = urlsplit(url)
-    pairs = parse_qsl(parsed.query, keep_blank_values=True)
-    query = dict(pairs)
+def literal_url(base, href):
+    if not href or re.search(r"[\s\\\x00-\x1f\x7f#]|%(?![0-9a-fA-F]{2})", href):
+        raise AdapterError("Invalid Volkswagen link")
+    try:
+        url = urljoin(base, href)
+        parsed = urlsplit(url)
+    except ValueError as error:
+        raise AdapterError("Malformed Volkswagen link") from error
     if (
         parsed.scheme != "https"
         or parsed.netloc != "jobs.volkswagen-group.com"
-        or parsed.path != "/Volkswagen/search/"
+        or any(part in {".", ".."} for part in unquote(parsed.path).split("/"))
+    ):
+        raise AdapterError("Off-route Volkswagen link")
+    return url, parsed
+
+
+def listing_route(base, href, locale):
+    """Follow literal pagination links within the advertised AG partition."""
+    url, parsed = literal_url(base, href)
+    pairs = parse_qsl(parsed.query, keep_blank_values=True)
+    query = dict(pairs)
+    if (
+        parsed.path != "/Volkswagen/search/"
         or parsed.fragment
         or len(pairs) != len(query)
         or query.get("optionsFacetsDD_facility") != "Volkswagen AG"
@@ -193,28 +192,35 @@ def listing_route(base, href, locale):
         raise AdapterError("Changed Volkswagen AG pagination route")
     if "locale" not in query:
         url += "&locale=" + locale
-    return url, int(query["startrow"])
+    try:
+        return url, int(query["startrow"])
+    except ValueError as error:
+        raise AdapterError("Invalid Volkswagen pagination offset") from error
 
 
-def parse_listing(root, url, language):
+def listing_span(root, language):
     expression = (
         r"Ergebnisse (\d+) [–-] (\d+) von (\d+) Seite (\d+) von (\d+)"
         if language == "de"
         else r"Results (\d+) [–-] (\d+) of (\d+) Page (\d+) of (\d+)"
     )
-    spans = {
-        tuple(map(int, match)) for match in re.findall(expression, root.text())
-    }
+    try:
+        spans = {
+            tuple(map(int, match))
+            for match in re.findall(expression, root.text())
+        }
+    except ValueError as error:
+        raise AdapterError("Invalid Volkswagen AG page range") from error
     if not spans and not nodes(root, "tr", "data-row"):
         empty = (r"Keine (?:passenden )?(?:Stellen|Ergebnisse) gefunden"
                  if language == "de" else r"No (?:matching )?(?:jobs|results) found")
         if re.search(empty, root.text(), re.I):
-            return {}, {}, (0, 0, 0, 0, 0)
+            return 0, 0, 0, 0, 0
     if len(spans) != 1:
         raise AdapterError("Missing complete advertised Volkswagen AG census")
     first, last, total, page, pages = spans.pop()
     if total == 0 and not nodes(root, "tr", "data-row") and first == last == 0:
-        return {}, {}, (0, 0, 0, 0, 0)
+        return 0, 0, 0, 0, 0
     if (
         not 1 <= first <= last <= total
         or not 1 <= page <= pages
@@ -222,69 +228,46 @@ def parse_listing(root, url, language):
         or (page == pages and last != total)
     ):
         raise AdapterError("Invalid Volkswagen AG page range", "parse")
-    rows = nodes(root, "tr", "data-row")
-    if len(rows) != last - first + 1:
-        raise AdapterError(
-            "Incomplete native Volkswagen AG listing page", "parse"
-        )
-    listings = {}
-    for row in rows:
-        anchors = nodes(row, "a", "jobTitle-link")
-        urls = {
-            urljoin(url, n.attrs.get("href", "")) for n in anchors
-        }
-        titles = {n.text() for n in anchors}
-        if len(urls) != 1 or len(titles) != 1:
-            raise AdapterError(
-                "Conflicting native individual job links", "parse"
-            )
-        detail, title = urls.pop(), titles.pop()
-        parsed = urlsplit(detail)
+    return first, last, total, page, pages
+
+
+def listing_card(row, url, language, gaps):
+    anchors = nodes(row, "a", "jobTitle-link")
+    links = set()
+    for anchor in anchors:
+        href = anchor.attrs.get("href")
+        try:
+            detail, parsed = literal_url(url, href)
+        except AdapterError as error:
+            gaps.append(f"{language} card: {error}")
+            continue
+        title = anchor.text().replace("\xad", "")
+        path = unquote(parsed.path)
         if (
-            parsed.scheme != "https"
-            or parsed.netloc != "jobs.volkswagen-group.com"
+            anchor.duplicate_attrs
             or not re.fullmatch(
                 r"/Volkswagen/job/[^/]+/[1-9][0-9]*/", parsed.path
             )
-            or parsed.query
-            or parsed.fragment
-            or not title
-            or detail in listings
+            or re.search(r"[\\\x00-\x1f\x7f]", path)
+            or path.count("/") != parsed.path.count("/")
+            or "?" in href
+            or not title.strip()
         ):
-            raise AdapterError(
-                "Invalid literal Volkswagen AG detail route", "parse"
-            )
-        company = one(nodes(row, "td", "colFacility"), "company cell").text()
-        location = one(nodes(row, "td", "colLocation"), "location cell").text()
-        if company != "Volkswagen AG" or not re.fullmatch(
-            r"DE|.+, DE, \d{5}(?: \+\d+ weitere …)?", location
-        ):
-            raise AdapterError(
-                "Advertised Volkswagen AG partition changed", "parse"
-            )
-        listings[detail] = {
-            "title": title,
-            "location": location,
-            "language": language,
-        }
-    locale = "de_DE" if language == "de" else "en_US"
-    next_pages = {}
-    for anchor in nodes(root, "a"):
-        href = anchor.attrs.get("href", "")
-        if "startrow=" in href:
-            route, offset = listing_route(url, href, locale)
-            if offset >= total:
-                raise AdapterError("Pagination exceeds current census", "parse")
-            before = next_pages.get(offset)
-            if before and before != route:
-                raise AdapterError(
-                    "Conflicting native pagination routes", "parse"
-                )
-            next_pages[offset] = route
-    return listings, next_pages, (first, last, total, page, pages)
+            gaps.append("Invalid literal Volkswagen AG detail route")
+            continue
+        links.add((detail, title))
+    detail, title = one(list(links), "native individual job link")
+    company = one(nodes(row, "td", "colFacility"), "company cell").text()
+    location = one(nodes(row, "td", "colLocation"), "location cell").text()
+    if company != "Volkswagen AG" or not re.fullmatch(
+        r"DE|.+, DE, \d{5}(?: \+\d+ weitere …)?", location
+    ):
+        raise AdapterError("Advertised Volkswagen AG partition changed")
+    return detail, {"title": title, "location": location, "language": language}
 
 
 def discover_listing(client, seed, language, gaps):
+    locale = "de_DE" if language == "de" else "en_US"
     pending = {0: seed}
     visited = set()
     inventory = {}
@@ -294,45 +277,69 @@ def discover_listing(client, seed, language, gaps):
     while pending:
         offset = min(pending)
         url = pending.pop(offset)
-        if offset in visited:
-            continue
         visited.add(offset)
         root = read_document(client, url, gaps, inventory=True)
         if root is None:
             continue
-        rows, following, span = parse_listing(root, url, language)
-        if span[2] == 0 and offset == 0:
+        try:
+            first, last, total, page, pages = listing_span(root, language)
+        except AdapterError as error:
+            gaps.append(f"{language} offset {offset}: {error}")
+            total = None
+
+        for anchor in nodes(root, "a"):
+            href = anchor.attrs.get("href") or ""
+            if "startrow=" not in href:
+                continue
+            try:
+                if anchor.duplicate_attrs:
+                    raise AdapterError("Ambiguous Volkswagen pagination link")
+                route, target = listing_route(url, href, locale)
+            except AdapterError as error:
+                gaps.append(f"{language} offset {offset}: {error}")
+                continue
+            if total is not None and target >= total:
+                gaps.append("Pagination exceeds current census")
+            elif target not in visited:
+                previous = pending.setdefault(target, route)
+                if previous != route:
+                    gaps.append("Conflicting native pagination routes")
+
+        rows = set()
+        for row in nodes(root, "tr", "data-row"):
+            try:
+                detail, listing = listing_card(row, url, language, gaps)
+            except AdapterError as error:
+                gaps.append(f"{language} offset {offset}: {error}")
+                continue
+            if inventory.setdefault(detail, listing) != listing:
+                path = urlsplit(detail).path
+                gaps.append(f"Conflicting Volkswagen listing at {path}")
+            rows.add(detail)
+
+        if total is None:
+            continue
+        if total == 0 and offset == 0:
             print(f"{language}: explicit empty native census", flush=True)
-            return {}, 1
-        if span[0] != offset + 1:
-            raise AdapterError(
-                "Volkswagen AG pagination did not advance", "parse"
-            )
+            expected_total = expected_pages = 0
+            continue
+        if first != offset + 1 or len(rows) != last - first + 1:
+            gaps.append(f"Incomplete {language} listing at offset {offset}")
         if expected_total is None:
-            expected_total = span[2]
-            expected_pages = span[4]
-        if (span[2] != expected_total or span[4] != expected_pages
-                or span[3] in ranges or set(inventory) & set(rows)):
-            raise AdapterError(
-                "Volkswagen AG current inventory changed mid-scan", "parse"
-            )
-        inventory.update(rows)
-        ranges[span[3]] = span[:2]
-        for target, route in following.items():
-            if target not in visited:
-                pending[target] = route
+            expected_total, expected_pages = total, pages
+        if total != expected_total or pages != expected_pages or page in ranges:
+            gaps.append("Volkswagen AG current inventory changed mid-scan")
+        ranges[page] = first, last
+
     if expected_pages is None or len(ranges) != expected_pages:
         gaps.append(f"Incomplete {language} page inventory")
-        return inventory, len(visited)
-    if set(ranges) != set(range(1, expected_pages + 1)):
-        raise AdapterError("Incomplete current Volkswagen AG page inventory")
-    last = 0
-    for first, end in (ranges[page] for page in sorted(ranges)):
-        if first != last + 1:
-            raise AdapterError("Noncontiguous Volkswagen AG page ranges")
-        last = end
-    if last != expected_total or len(inventory) != expected_total:
-        raise AdapterError("Incomplete current Volkswagen AG pagination")
+    end = 0
+    for number, (page, (first, last)) in enumerate(sorted(ranges.items()), 1):
+        if page != number or first != end + 1:
+            gaps.append("Noncontiguous Volkswagen AG page ranges")
+        end = last
+    if end != expected_total or len(inventory) != expected_total:
+        gaps.append("Incomplete current Volkswagen AG pagination")
     return inventory, len(visited)
 
 
@@ -437,7 +444,10 @@ def parse_detail(root, url, listing):
     advertised = listing["location"]
     truncation = re.fullmatch(r"(.+, DE, \d{5}) \+(\d+) weitere …", advertised)
     first = truncation[1] if truncation else advertised
-    expected = int(truncation[2]) + 1 if truncation else 1
+    try:
+        expected = int(truncation[2]) + 1 if truncation else 1
+    except ValueError as error:
+        raise AdapterError("Invalid native location count") from error
     locations = (
         re.findall(r"[^,]+, DE, \d{5}", location)
         if location != "DE"
@@ -494,29 +504,51 @@ def parse_detail(root, url, listing):
     }
 
 
-def _read_html(client, url, inventory=False):
+def _read_html(client, url, inventory=None):
     """Read a permitted HTML page; retry one transient server failure."""
     for attempt in range(2):
         try:
-            body, headers = client.get(url, inventory=inventory)
+            body, headers = client.get(url, inventory=bool(inventory))
             break
         except RuntimeError as error:
             if isinstance(error, Blocked) or attempt or not re.match(
                 r"HTTP (?:500|502|503|504) at ", str(error)
             ):
                 raise
+    root = PublisherHTML(body).root
+    title = " ".join(n.text() for n in nodes(root, "title")).lower()
+    if re.match(
+        r"just a moment|access denied|attention required|"
+        r"checking your browser|verify you are human",
+        title,
+    ):
+        raise Blocked("Publisher access challenge")
+    # Check restrictions before a malformed response can become a local gap.
+    # Terms are read for policy only, without indexing or following links.
+    if inventory is not None:
+        forbidden = "nofollow" if inventory else "noindex"
+        if _directives(root, headers) & {"none", forbidden}:
+            if inventory or not _expired_notice(root):
+                path = urlsplit(url).path
+                raise Blocked(f"Publisher {forbidden} directive at {path}")
     content_type = headers.get("Content-Type", "").split(";", 1)[0].strip().lower()
     if content_type not in {"text/html", "application/xhtml+xml"}:
         raise AdapterError("Unexpected Volkswagen AG document format")
-    return document_root(body), headers
+    if not re.search(
+        r"</body\s*>\s*</html\s*>\s*(?:<!--[\s\S]*?-->\s*)*$", body, re.I
+    ):
+        raise AdapterError("Incomplete public HTML", "parse")
+    return root
 
 
 def _directives(root, headers):
     """Read directives applicable to this crawler, not unrelated bot groups."""
     directives = set()
     for meta in nodes(root, "meta"):
-        if meta.attrs.get("name", "").lower() in {"robots", "youthoppsbot", "youthopp"}:
-            directives.update(re.findall(r"[a-z]+", meta.attrs.get("content", "").lower()))
+        name = (meta.attrs.get("name") or "").lower()
+        if name in {"robots", "youthoppsbot", "youthopp"}:
+            content = (meta.attrs.get("content") or "").lower()
+            directives.update(re.findall(r"[a-z]+", content))
     for header in headers.get_all("X-Robots-Tag", []):
         # A scoped directive applies only to its named product.
         active = True
@@ -534,31 +566,37 @@ def _directives(root, headers):
 
 def read_document(client, url, gaps, inventory=False):
     try:
-        root, headers = _read_html(client, url, inventory)
+        return _read_html(client, url, inventory)
     except Blocked:
         raise
+    except (AdapterError, UnicodeError) as error:
+        gaps.append(f"{urlsplit(url).path}: {error}")
+        return None
+    except ValueError as error:
+        if str(error) not in {
+            "Unexpected publisher redirect origin", "Invalid IPv6 URL"
+        }:
+            raise
+        gaps.append(f"{urlsplit(url).path}: invalid publisher redirect")
+        return None
     except RuntimeError as error:
         message = str(error)
         if not inventory and message == f"HTTP 410 at {urlsplit(url).path}":
             return None
         if not (
-            re.match(r"HTTP (?:404|410|500|502|503|504) at ", message)
+            message == "Publisher redirect limit exceeded"
+            or re.match(r"HTTP (?:404|410|500|502|503|504) at ", message)
             or re.fullmatch(r"/\S+ failed with \w+", message)
         ):
             raise
         gaps.append(message)
-        print(f"Unresolved {url}: {message}", flush=True)
+        print(f"Unresolved {urlsplit(url).path}: {message}", flush=True)
         return None
-    forbidden = "nofollow" if inventory else "noindex"
-    if _directives(root, headers) & {"none", forbidden}:
-        if inventory or not _expired_notice(root):
-            raise Blocked(f"Publisher {forbidden} directive at {urlsplit(url).path}")
-    return root
 
 
 def read_terms(client, url):
     """Honor explicit applicable use restrictions, without pinning legal prose."""
-    root, _ = _read_html(client, url)
+    root = _read_html(client, url)
     if url == CAREER_TERMS:
         article = one(nodes(root, "main"), "career terms article")
     else:
@@ -610,7 +648,13 @@ def read_details(client, listings, gaps, withdrawn):
         root = read_document(client, url, gaps)
         if len(gaps) != previous_gaps:
             continue
-        profile = parse_detail(root, url, listing) if root is not None else None
+        try:
+            profile = (
+                parse_detail(root, url, listing) if root is not None else None
+            )
+        except AdapterError as error:
+            gaps.append(f"{urlsplit(url).path}: {error}")
+            continue
         if profile is None:
             withdrawn.add(url)
         else:
@@ -628,7 +672,8 @@ def get_data(client):
     for _, profile in read_details(client, german, gaps, withdrawn):
         identity = profile["identity"]
         if identity in profiles or identity in excluded:
-            raise AdapterError("Duplicate current native JobID")
+            gaps.append(f"Conflicting native JobID {identity}")
+            continue
         if profile["excluded"]:
             excluded[identity] = profile["level"]
         else:

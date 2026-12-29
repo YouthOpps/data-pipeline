@@ -54,9 +54,11 @@ stop the affected collection.
    Native expired-posting notices and direct HTTP 410 detail responses
    confirm withdrawals. A matching German URL marks a previously published
    dated record as expired with its original deadline. After a local request
-   failure the collector continues with known permitted pages and details.
-   A 404 or exhausted retry leaves a
-   coverage gap and prevents publication. An unexplained missing
+   or parsing failure the collector continues with known permitted pages
+   and details in both languages. It counts identical cards once and checks
+   the distinct URLs against each advertised range and the full inventory.
+   Conflicting cards, a 404 or an exhausted retry leave a coverage gap
+   and prevent publication. An unexplained missing
    detail, incompatible scope or incomplete inventory fails rather than
    replacing good records. English aliases share the German JobID and career
    level; eligible aliases must also agree on location. Raw current facts are handed to publication
