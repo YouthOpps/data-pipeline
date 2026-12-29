@@ -41,7 +41,7 @@ def collect(directory):
         checked = dt.datetime.now(dt.timezone.utc)
         records = format_records(posts, previous, checked)
         state = "success"
-        message = f"Read {len(posts)}, retained {len(records)}"
+        message = f"Read {len(posts)}, submitted {len(records)}"
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
         message = f"{step}: {type(error).__name__}"

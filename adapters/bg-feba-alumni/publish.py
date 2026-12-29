@@ -16,6 +16,7 @@ LANGUAGE = "bg/en"
 PUBLISHER_COUNTRY = "BG"
 PUBLISHER_TYPE = "unknown"
 ATTRIBUTION = "FEBA Alumni"
+CLOSING_ZONE = ZoneInfo("Europe/Sofia")
 
 _RELEVANT = re.compile(
     r"стипенд|scholarship|академи|обучени|certificate|"
@@ -147,7 +148,7 @@ def plain(value):
 
 def format_records(posts, previous, checked):
     """Keep unknown deadlines and preserve the original URL-derived IDs."""
-    today = checked.astimezone(ZoneInfo("Europe/Sofia")).date().isoformat()
+    today = checked.astimezone(CLOSING_ZONE).date().isoformat()
     now = checked.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     old = {item["id"]: item for item in previous}
     records = {}
@@ -163,12 +164,11 @@ def format_records(posts, previous, checked):
         body = plain(post["content"]["rendered"])
         if not body:
             raise ValueError(f"Missing call body for post {post['id']}")
-        if re.search(
+        closed = re.search(
             r"(?:приемът|кандидатстването|регистрацията) приключи|"
             r"applications? (?:are|is) closed|no longer accepting applications",
             body, re.I
-        ):
-            continue
+        )
         editorial = re.search(r"(?:разговор с|интервю с)\s", body, re.I)
         if editorial and not re.search(
             r"обявяват? стипенд|кандидатств|прием на кандидат|записван|"
@@ -176,10 +176,15 @@ def format_records(posts, previous, checked):
         ):
             continue
         dates = post_application_deadlines(title, body)
-        if dates and max(dates) < today:
-            expired += 1
+        elapsed = bool(dates and dates[-1] < today)
+        deadline = dates[-1] if dates and (elapsed or len(dates) == 1) else None
+        if closed and not elapsed:
             continue
         url = post["link"]
+        key = hashlib.sha256(f"{SOURCE_ID}|{url}".encode()).hexdigest()[:24]
+        if elapsed and key not in old:
+            expired += 1
+            continue
         parts = urlsplit(url)
         if parts.scheme != "https" or parts.netloc not in (
             "febalumni.org", "www.febalumni.org"
@@ -189,7 +194,6 @@ def format_records(posts, previous, checked):
             name for name, pattern in _CATEGORIES
             if re.search(pattern, title, re.I)
         )
-        key = hashlib.sha256(f"{SOURCE_ID}|{url}".encode()).hexdigest()[:24]
         if key in records:
             raise ValueError("Duplicate FEBA notice URL")
         published = post.get("date_gmt")
@@ -208,7 +212,7 @@ def format_records(posts, previous, checked):
             "summary": "",
             "tags": [category],
             "location": None,
-            "deadline": dates[0] if dates and len(dates) == 1 else None,
+            "deadline": deadline,
             "language": LANGUAGE,
             "category": category,
             "categories": [category],
@@ -216,7 +220,7 @@ def format_records(posts, previous, checked):
             "host_countries": ["BG"],
             "eligible_countries": [],
             "publisher_country": PUBLISHER_COUNTRY,
-            "status": "unknown",
+            "status": "expired" if elapsed else "unknown",
             "classification": {
                 "method": "feba-publisher-api",
                 "status": "classified",
@@ -234,8 +238,8 @@ def format_records(posts, previous, checked):
         )
         records[key] = record
     excluded = len(posts) - expired - len(records)
-    print(f"Read {len(posts)}, expired {expired}, other exclusions {excluded}, "
-          f"retained {len(records)}")
+    print(f"Read {len(posts)}, unseen expired {expired}, "
+          f"other exclusions {excluded}, submitted {len(records)}")
     return list(records.values())
 
 
@@ -268,5 +272,8 @@ def publish(baseline, records, metadata, state, message, timing):
     if success:
         metadata.update(last_success_at=now, last_checked_at=now)
         files["data.json"] = records
-    revision = data_source.commit(SOURCE_ID, baseline, files)
-    print(f"Published {state} at {revision}")
+    revision = data_source.commit(
+        SOURCE_ID, baseline, files, date_zone=CLOSING_ZONE if success else None
+    )
+    print(f"Published {state} at {revision}, "
+          f"stored {files['metadata.json']['record_count']} records")
