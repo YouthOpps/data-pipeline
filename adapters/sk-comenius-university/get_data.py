@@ -413,10 +413,26 @@ def active_pager(page, path):
     return active[0]
 
 
+def card_ids(entries):
+    """Compare article aliases by slug and other cards by destination."""
+    identities = []
+    for title, href, excerpt in entries:
+        url = urldefrag(urljoin(SITE, href)).url
+        route = urlsplit(url).path.rstrip("/")
+        if "/article/" in route:
+            identities.append((urlsplit(url).netloc,
+                               route.rsplit("/article/", 1)[-1]))
+        else:
+            identities.append((url, title, excerpt))
+    return identities
+
+
 def archive(client, path, gaps):
     """Follow advertised pages around gaps and validate the final ranges."""
     root = urljoin(SITE, path)
+    previous = None
     for scan in range(2):
+        first_alias = None
         pending = [root]
         seen = set()
         missing = []
@@ -450,6 +466,9 @@ def archive(client, path, gaps):
                 if pagers:
                     for _, href in links(pagers[index]):
                         target = urldefrag(urljoin(url, href)).url
+                        if (youth_url(target)
+                                and urlsplit(target).path == path + "browse/0/"):
+                            first_alias = target
                         if (youth_url(target) and re.fullmatch(
                             path + r"browse/[1-9]\d*/", urlsplit(target).path
                         ) and target not in seen and target not in pending):
@@ -459,22 +478,70 @@ def archive(client, path, gaps):
                     if target not in seen and target not in pending:
                         pending.insert(0, target)
         entries = []
+        totals = []
+        identities = []
+        locations = {}
+        overlap = 0
         cursor = root
         visited = set()
         while cursor in ranges and cursor not in visited:
-            visited.add(cursor)
             first, total, batch = ranges[cursor]
-            if first != len(entries) + 1 or total != ranges[root][1]:
+            if first != len(entries) + 1:
+                print("Notice range gap", path, len(entries) + 1, first)
                 break
+            visited.add(cursor)
+            totals.append(total)
+            page_range = (first, first + len(batch) - 1)
+            for identity in card_ids(batch):
+                prior = locations.setdefault(identity, page_range)
+                if prior != page_range:
+                    print("Overlapping notice", path, prior, page_range)
+                    overlap += 1
+                identities.append(identity)
             entries.extend(batch)
             cursor = next_pages.get(cursor)
-        if (cursor is None and visited == ranges.keys()
-                and len(entries) == total):
-            return entries
+        complete = (bool(totals) and cursor is None and visited == ranges.keys()
+                    and len(entries) == totals[-1])
+        print("Archive", path, "pages", len(visited), "cards", len(entries),
+              "totals", sorted(set(totals)), "overlap", overlap)
+        if complete and not overlap:
+            if len(set(totals)) == 1:
+                return entries
+            # A stale first-page count needs a stable, complete continuation.
+            if len(set(totals[1:])) == 1 and previous == identities:
+                confirmed = not first_alias and totals[0] < totals[-1]
+                if first_alias:
+                    try:
+                        alias = article(client.page(first_alias))
+                        batch, first, count, following = inventory(
+                            alias, active_pager(alias, path)
+                        )
+                    except (MissingPage, ValueError) as error:
+                        print("First page alias unavailable", path, error)
+                    else:
+                        target = urldefrag(
+                            urljoin(first_alias, following or "")
+                        ).url
+                        print("First page alias", path, "total", count)
+                        confirmed = (
+                            first == 1 and count == totals[-1]
+                            and card_ids(batch) == card_ids(ranges[root][2])
+                            and target == next_pages[root]
+                        )
+                        if not confirmed:
+                            print("First page alias disagrees", path)
+                            entries.extend(batch)
+                if confirmed:
+                    print("Stable archive with differing root count", path)
+                    return entries
+                print("Unresolved root count or first-page conflict", path)
+            elif scan:
+                print("Changed card identities or inconsistent continuation", path)
+            previous = identities
         if len(ranges) != len(seen) or scan:
             gaps.append(path)
-            return [entry for _, _, batch in ranges.values()
-                    for entry in batch]
+            return entries + [entry for url, (_, _, batch) in ranges.items()
+                              if url not in visited for entry in batch]
         print("Changed notice ranges, refreshing", path)
         for url in seen:
             client.pages.pop(url, None)
