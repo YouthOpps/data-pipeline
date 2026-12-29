@@ -34,16 +34,12 @@ class NASAClient(Client):
                 )
             limiter.wait(inventory)
             print(f"GET {url}", flush=True)
+            status = None
             try:
                 try:
                     response = self.opener.open(request, timeout=90)
                 except HTTPError as error:
                     response = error
-                except (OSError, HTTPException) as error:
-                    reason = getattr(error, "reason", error)
-                    if attempt or isinstance(reason, ssl.SSLError):
-                        raise
-                    continue
                 with response:
                     status, headers = response.status, response.headers
                     if status == 429 and not _retry_delay(
@@ -70,6 +66,15 @@ class NASAClient(Client):
                 if attempt or not (status == 429 or 500 <= status < 600):
                     return status, headers, body
                 print(f"HTTP {status} at {url}, retrying after pacing")
+            except (OSError, HTTPException, EOFError) as error:
+                reason = getattr(error, "reason", error)
+                if status == 429 and attempt:
+                    raise RuntimeError(
+                        f"HTTP 429 at {url} — publisher cooldown"
+                    ) from error
+                if attempt or isinstance(reason, ssl.SSLError):
+                    raise
+                print(f"{type(reason).__name__} at {url}, retrying after pacing")
             finally:
                 limiter.complete(inventory)
                 now = time.time()
@@ -89,11 +94,26 @@ class NASAClient(Client):
 def get_data(client):
     """Read both advertised WordPress topics, checking their public links."""
     topics = {}
+    failures = []
     for url, topic_id in TOPICS.items():
         client.rules.check(url)
         endpoint = f"{WEBSITE}wp-json/wp/v2/topic/{topic_id}"
-        topic = json.loads(client.get(endpoint)[0])
-        if topic["link"] != url or topic["status"] != "publish":
-            raise ValueError(f"Unexpected NASA topic at {url}")
+        try:
+            topic = json.loads(client.get(endpoint)[0])
+            if topic["link"] != url or topic["status"] != "publish":
+                raise ValueError("Unexpected topic identity or status")
+        except Blocked:
+            raise
+        except RuntimeError as error:
+            if str(error).startswith(("HTTP 429 ", "Publisher requests deferred")):
+                raise
+            failures.append(f"NASA topic {topic_id}: {error}")
+            continue
+        except (OSError, HTTPException, EOFError, ValueError, LookupError,
+                TypeError) as error:
+            failures.append(f"NASA topic {topic_id}: {type(error).__name__}")
+            continue
         topics[url] = topic
+    if failures:
+        raise RuntimeError("; ".join(failures))
     return topics
