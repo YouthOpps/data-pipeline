@@ -137,12 +137,13 @@ PERIOD = re.compile(
 CUTOFF = re.compile(
     r'(\d{1,2})/(\d{1,2})/(\d{4})\s*[,à]?\s*'
     r'(\d{1,2})\s*h\s*(\d{2})?', re.I)
+CYCLE = re.compile(r'\b20\d\d\s*[-–/]\s*(20\d\d)\b')
 
 
 class AcademicHTML(HTMLParser):
     """Read visible programme blocks, table rows and submission links."""
 
-    blocks = {'h1', 'h2', 'p', 'li', 'td', 'th', 'a'}
+    blocks = {'h1', 'h2', 'h3', 'p', 'li', 'td', 'th', 'a'}
     hidden = {'script', 'style', 'template', 'nav', 'footer', 'aside', 'svg'}
     void = {'area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input',
             'link', 'meta', 'param', 'source', 'track', 'wbr'}
@@ -209,15 +210,19 @@ def one(values, field):
     return values.pop()
 
 
+def closing_date(match):
+    day, month, year = match.groups()[-3:]
+    return date(int(year), MONTHS.index(month.lower()) + 1, int(day))
+
+
 def application_dates(period):
     match = PERIOD.search(period)
     if not match:
         raise ValueError('Unreadable application dates')
-    start, first, year, end, last, closing_year = match.groups()
+    start, first, year = match.groups()[:3]
     first = MONTHS.index(first.lower()) + 1
-    last = MONTHS.index(last.lower()) + 1
-    closing = date(int(closing_year), last, int(end))
-    opening = date(int(year or closing.year - (first > last)), first,
+    closing = closing_date(match)
+    opening = date(int(year or closing.year - (first > closing.month)), first,
                    int(start))
     if opening > closing:
         raise ValueError('Reversed application window')
@@ -251,6 +256,65 @@ def submission_enabled(sections, closing):
     return False
 
 
+def stated_years(text):
+    label = CYCLE.sub(r'\1', text)
+    return set(map(int, re.findall(r'\b20\d\d\b', label)))
+
+
+def notice_years(sections):
+    """Associate each notice with its own label or enclosing heading."""
+    scope = set()
+    notices = set()
+    in_call = False
+    reopened = set()
+    for tag, text, _ in sections:
+        if tag == 'a':
+            continue
+        years = stated_years(text)
+        if tag in ('h1', 'h2', 'h3'):
+            in_call = bool(re.search(
+                r'phd track|candidatur|dépôt des dossiers|calendrier', text,
+                re.I) and not re.search(r'\barchives?\b', text, re.I))
+            scope = years if in_call else set()
+        for pattern, target in (
+                (r'\bréouverture des candidatures|candidatures?\s+'
+                 r'(?:20\d\d\s+)?réouvertes?\b', reopened),
+                (r'\b(?:candidatures?\s+(?:20\d\d\s+)?'
+                 r'(?:closes?|fermées?|terminées?)|'
+                 r'appel à candidatures clos)\b', notices)):
+            if re.search(pattern, text, re.I) and (years or scope or in_call):
+                target.add(one(years or scope or {None}, 'notice year'))
+    if notices and reopened and (notices & reopened or
+                                 None in notices or None in reopened):
+        raise ValueError('Conflicting closure and reopening notices')
+    return notices, reopened
+
+
+def closed_call(periods, headings, cutoffs, years, deadline):
+    """Identify a closed cycle from explicit calendar or heading evidence."""
+    deadlines = {deadline} if deadline else set()
+    for day, month, year, _, _ in cutoffs:
+        deadlines.add(date(int(year), int(month), int(day)))
+    if periods and re.fullmatch(r'20\d\d', periods[0]):
+        years.add(int(periods[0]))
+    for heading in headings:
+        for match in re.finditer(
+                r'(?i)\b(?:date limite|clôture|fin|jusqu[’\']au|avant)'
+                r'(?: des candidatures)?\s*(?:le|au|:)?\s*'
+                r'(\d{1,2})/(\d{1,2})/(\d{4})\b', heading):
+            day, month, year = map(int, match.groups())
+            deadlines.add(date(year, month, day))
+    if len(deadlines) > 1:
+        raise ValueError('Conflicting closing dates')
+    deadline = next(iter(deadlines), None)
+    if deadline:
+        years.add(deadline.year)
+    if not years:
+        return None
+    return dict(cohort=one(years, 'closed cycle'), deadline=deadline,
+                closed=True)
+
+
 def extract_announcement(document):
     """Reconcile the application row with the submission heading."""
     page = AcademicHTML()
@@ -271,18 +335,46 @@ def extract_announcement(document):
     periods = [cells[1] for cells in page.rows if len(cells) >= 2
                and re.search(r'candidatures?|dépôt des dossiers',
                              cells[0], re.I)]
-    if re.search(r'(?i)candidatures?\s+(?:closes?|fermées?|terminées?)|'
-                 r'appel à candidatures clos', visible):
-        if len(periods) > 1:
-            raise ValueError('Ambiguous closure across application windows')
-        return None
+    notices, reopened = notice_years(page.sections)
+    if notices and len(periods) > 1:
+        raise ValueError('Ambiguous closure across application windows')
+    calendar = PERIOD.search(periods[0]) if periods else None
+    deadline = closing_date(calendar) if calendar else None
+    if reopened and (not deadline or reopened - {None, deadline.year}):
+        raise ValueError('Missing matching calendar for reopened call')
+    if deadline:
+        archived = notices - {None, deadline.year}
+        headings = [heading for heading in headings
+                    if not stated_years(heading)
+                    or stated_years(heading) - archived]
+    years = {int(year) for heading in headings
+             for year in CYCLE.findall(heading)}
+    application_headings = [
+        heading for heading in headings
+        if re.search(r'candidatur|dépôt des dossiers|date limite', heading,
+                     re.I)]
+    cutoffs = [match.groups() for heading in headings
+               if not re.search(r'(?i)\bouverture\b', heading)
+               and (not notices or heading in application_headings)
+               for match in CUTOFF.finditer(heading)]
+    if notices:
+        if not deadline:
+            return closed_call(periods, application_headings, cutoffs,
+                               years | (notices - {None}), None)
+        if deadline.year in notices:
+            return closed_call(periods, application_headings, cutoffs,
+                               years, deadline)
+        if None in notices:
+            if len(notices) > 1:
+                raise ValueError('Ambiguous closure notice')
+            if submission_enabled(page.sections, deadline):
+                raise ValueError('Unscoped closure beside submission link')
+            return closed_call(periods, application_headings, cutoffs,
+                               years, deadline)
     opening, closing = one(map(application_dates, periods), 'calendar')
-    years = {int(year) for heading in headings for year in re.findall(
-        r'20\d\d\s*[-–/]\s*(20\d\d)', heading)}
     if years and years != {closing.year}:
         raise ValueError('Inconsistent programme cycle')
-    cutoff = one((match.groups() for heading in headings
-                  for match in CUTOFF.finditer(heading)), 'cutoff')
+    cutoff = one(cutoffs, 'cutoff')
     day, month, year, hour, minute = cutoff
     if date(int(year), int(month), int(day)) != closing:
         raise ValueError('Conflicting closing dates')
