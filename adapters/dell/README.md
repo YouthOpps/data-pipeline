@@ -43,6 +43,11 @@ remains unknown. Use explicit closing instants in UTC. Dell has not supplied
 a verified timezone for date-only closures, so those require review before
 replacing the previous records.
 
+For an explicit closure, match the prior requisition, role title and category.
+Use Dell's closing instant or the prior deadline if Dell removed it. Keep
+the published facts and last-seen time, and refresh the check time. Exclude
+undated withdrawals. A reopened vacancy takes priority over expired history.
+
 Exclude elapsed deadlines from active results. When a published requisition
 gains a new or corrected elapsed deadline, send its previous record as
 expired with that instant and preserve its last-seen time. Shared publication

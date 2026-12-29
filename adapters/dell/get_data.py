@@ -40,6 +40,9 @@ PROGRAM_OWNER = re.compile(
 POOL = re.compile(
     r'talent (?:community|pool|network)|future opportunities|'
     r'expression of interest', re.I)
+CLOSURE = re.compile(
+    r'\b(?:applications (?:are )?closed|no longer accepting applications|'
+    r'(?:position|vacancy|requisition) (?:is )?(?:closed|filled))\b', re.I)
 
 
 def category(title):
@@ -52,21 +55,24 @@ def category(title):
     return None
 
 
-def track(job):
-    """Match explicit US vacancies and exclude registrations and closures."""
+def classify(job):
+    """Return the eligible track and any explicit closure for that role."""
     if job['PrimaryLocationCountry'] != 'US':
-        return None
+        return None, False
     title = job['Title']
     fields = ('ShortDescriptionStr', 'ExternalQualificationsStr',
               'ExternalResponsibilitiesStr')
     description = ' '.join(job.get(key) or '' for key in fields)
-    if POOL.search(description) or re.search(
-        r'\b(?:applications (?:are )?closed|no longer accepting applications|'
-        r'(?:position|vacancy|requisition) (?:is )?(?:closed|filled))\b',
-        title + ' ' + description, re.I
-    ):
-        return None
-    return category(title)
+    role = category(title)
+    if not role or POOL.search(description):
+        return None, False
+    return role, bool(CLOSURE.search(title + ' ' + description))
+
+
+def track(job):
+    """Count only open vacancies in the inventory and keyword checks."""
+    role, closed = classify(job)
+    return None if closed else role
 
 
 class PageError(ValueError):
