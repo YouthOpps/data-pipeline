@@ -1,5 +1,6 @@
 """Collect the Hungarian-American Fulbright Commission's award catalogues."""
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
@@ -12,6 +13,7 @@ from urllib.error import HTTPError
 import urllib.parse
 from urllib.parse import urlsplit
 from urllib.request import Request
+import zlib
 from zoneinfo import ZoneInfo
 
 from common import timing
@@ -119,7 +121,8 @@ class Access(Client):
             except Exception as error:
                 if refusal and not isinstance(error, Blocked):
                     raise Blocked(refusal) from error
-                if isinstance(error, (OSError, HTTPException)):
+                if isinstance(error, (OSError, HTTPException, EOFError,
+                                      zlib.error)):
                     raise RuntimeError(
                         f"{phase}: {type(error).__name__}") from error
                 raise
@@ -351,7 +354,28 @@ def deadline_summary(summary, note):
     return summary[: 600 - len(note) - 1].rstrip() + " " + note
 
 
-def dated_calls(root, client, prior):
+@contextmanager
+def collect_page(client, failures, url):
+    """Record local gaps while letting access refusals stop collection."""
+    client.path = urlsplit(url).path
+    try:
+        yield
+    except Blocked:
+        raise
+    except (ValueError, KeyError, RuntimeError, OSError, HTTPException,
+            TypeError, IndexError) as error:
+        cause = type(error).__name__
+        if isinstance(error, (AdapterError, RuntimeError)):
+            cause = str(error)
+        failures.append(f"{client.path} {cause}")
+        print(failures[-1])
+
+
+def deferred(client, failures):
+    return failures and client.limiter.retry_at > time() + 1800
+
+
+def dated_calls(root, client, prior, failures):
     cards = [
         node
         for node in nodes(root, "div", "box")
@@ -362,121 +386,127 @@ def dated_calls(root, client, prior):
     records = []
     seen = set()
     for card in cards:
-        title = one(nodes(card, "h3"), "award title").text()
-        summary = one(nodes(card, "p", "text"), "award description").text()
-        date = deadline(
-            one(nodes(card, "p", "deadline"), "award deadline").text()
-        )
-        url = urllib.parse.urljoin(
-            SOURCE_URL,
-            one(nodes(card, "a", "btn"), "award link").attrs.get("href", ""),
-        )
-        if url in seen:
-            continue
-        seen.add(url)
-        if not url.startswith(SOURCE_URL) or not re.search(
-            r"20\d{2}[-–]20\d{2}", summary
-        ):
-            raise AdapterError(
-                "Award lacks official URL or dated cycle"
+        with collect_page(client, failures, SOURCE_URL):
+            title = one(nodes(card, "h3"), "award title").text()
+            summary = one(nodes(card, "p", "text"), "award description").text()
+            date = deadline(
+                one(nodes(card, "p", "deadline"), "award deadline").text()
             )
-        cycle = re.search(r"20\d{2}[-–]20\d{2}", summary)[0]
-        key = hashlib.sha256(
-            f"{SOURCE_ID}|{url}|{cycle}".encode()
-        ).hexdigest()[:24]
-        if deadline_status(date) == "expired":
-            print("Expired", title, date)
-            if key in prior:
-                # The expired card can omit the detail page's exact time.
-                previous = prior[key].get("deadline")
-                if previous and len(date) == 10 and len(previous) > 10:
-                    instant = datetime.fromisoformat(
-                        previous.replace("Z", "+00:00")
-                    )
-                    if instant.utcoffset() is not None:
-                        local = instant.astimezone(ZoneInfo("Europe/Budapest"))
-                        if local.date().isoformat() == date:
-                            date = previous
-                records.append(dict(prior[key], deadline=date, status="expired"))
-            continue
-        root = PublisherHTML(client.page(url)).root
-        detail = one(nodes(root, "div", "entry-content"), "award detail")
-        date, clock_note = deadline_details(detail.text())
-        if deadline_status(date) == "expired":
-            if key in prior:
-                records.append(dict(prior[key], deadline=date, status="expired"))
-            continue
-        record = make_record(
-            title,
-            url,
-            ["scholarships"],
-            host_countries=["US"],
-            method="publisher-call-html",
-            evidence=[SOURCE_URL, url],
-        )
-        record["id"] = key
-        record.update(
-            summary=deadline_summary(summary[:600], clock_note),
-            deadline=date,
-            status=deadline_status(date),
-            eligible_countries=(
-                ["HU"]
-                if re.search(r"magyar állampolgárság", detail.text(), re.I)
-                else []
-            ),
-        )
-        records.append(record)
-        records.extend(joint_calls(detail, record, cycle, client))
+            url = urllib.parse.urljoin(
+                SOURCE_URL,
+                one(nodes(card, "a", "btn"), "award link").attrs.get("href", ""),
+            )
+            if url in seen:
+                continue
+            seen.add(url)
+            if not url.startswith(SOURCE_URL) or not re.search(
+                r"20\d{2}[-–]20\d{2}", summary
+            ):
+                raise AdapterError(
+                    "Award lacks official URL or dated cycle"
+                )
+            cycle = re.search(r"20\d{2}[-–]20\d{2}", summary)[0]
+            key = hashlib.sha256(
+                f"{SOURCE_ID}|{url}|{cycle}".encode()
+            ).hexdigest()[:24]
+            if deadline_status(date) == "expired":
+                print("Expired", title, date)
+                if key in prior:
+                    # The expired card can omit the detail page's exact time.
+                    previous = prior[key].get("deadline")
+                    if previous and len(date) == 10 and len(previous) > 10:
+                        instant = datetime.fromisoformat(
+                            previous.replace("Z", "+00:00")
+                        )
+                        if instant.utcoffset() is not None:
+                            local = instant.astimezone(ZoneInfo("Europe/Budapest"))
+                            if local.date().isoformat() == date:
+                                date = previous
+                    records.append(dict(prior[key], deadline=date, status="expired"))
+                continue
+            root = PublisherHTML(client.page(url)).root
+            detail = one(nodes(root, "div", "entry-content"), "award detail")
+            date, clock_note = deadline_details(detail.text())
+            if deadline_status(date) == "expired":
+                if key in prior:
+                    records.append(dict(prior[key], deadline=date, status="expired"))
+                continue
+            record = make_record(
+                title,
+                url,
+                ["scholarships"],
+                host_countries=["US"],
+                method="publisher-call-html",
+                evidence=[SOURCE_URL, url],
+            )
+            record["id"] = key
+            record.update(
+                summary=deadline_summary(summary[:600], clock_note),
+                deadline=date,
+                status=deadline_status(date),
+                eligible_countries=(
+                    ["HU"]
+                    if re.search(r"magyar állampolgárság", detail.text(), re.I)
+                    else []
+                ),
+            )
+            records.append(record)
+            records.extend(joint_calls(detail, record, cycle, client, failures))
+        if deferred(client, failures):
+            break
     return records
 
 
-def joint_calls(detail, parent, cycle, client):
+def joint_calls(detail, parent, cycle, client, failures):
     """Collect separately described university awards in the current call."""
     records = []
     for link in nodes(detail, "a"):
-        url = urllib.parse.urljoin(parent["url"], link.attrs.get("href", ""))
-        if not url.startswith(
-            SOURCE_URL + "fulbright-vendegoktatoi-osztondij-"
-        ):
-            continue
-        root = PublisherHTML(client.page(url)).root
-        content = one(
-            nodes(root, "div", "entry-content"), "joint award content"
-        )
-        title = one(
-            nodes(root, "h1", "entry-title"), "joint award title"
-        ).text()
-        routes = [n.attrs.get("href", "") for n in nodes(content, "a")]
-        if not any(
-            "oktato-kutatoi-palyazati-anyag" in route for route in routes
-        ):
-            raise AdapterError("Joint award application route changed")
-        cycles = re.findall(r"20\d{2}[-–]20\d{2}", content.text())
-        if not cycles or cycle not in cycles:
-            continue
-        paragraphs = [n.text() for n in nodes(content, "p") if n.text()]
-        if not paragraphs:
-            raise AdapterError("Joint award description missing")
-        record = make_record(
-            title,
-            url,
-            ["scholarships"],
-            host_countries=["US"],
-            method="publisher-call-html",
-            evidence=[parent["url"], url],
-        )
-        record["id"] = hashlib.sha256(
-            f"{SOURCE_ID}|{url}|{cycle}".encode()
-        ).hexdigest()[:24]
-        record.update(
-            summary=deadline_summary(
-                paragraphs[0][:600], deadline_details(detail.text())[1]
-            ),
-            deadline=parent["deadline"],
-            status=parent["status"],
-            eligible_countries=parent["eligible_countries"],
-        )
-        records.append(record)
+        with collect_page(client, failures, parent["url"]):
+            url = urllib.parse.urljoin(parent["url"], link.attrs.get("href", ""))
+            if not url.startswith(
+                SOURCE_URL + "fulbright-vendegoktatoi-osztondij-"
+            ):
+                continue
+            root = PublisherHTML(client.page(url)).root
+            content = one(
+                nodes(root, "div", "entry-content"), "joint award content"
+            )
+            title = one(
+                nodes(root, "h1", "entry-title"), "joint award title"
+            ).text()
+            routes = [n.attrs.get("href", "") for n in nodes(content, "a")]
+            if not any(
+                "oktato-kutatoi-palyazati-anyag" in route for route in routes
+            ):
+                raise AdapterError("Joint award application route changed")
+            cycles = re.findall(r"20\d{2}[-–]20\d{2}", content.text())
+            if not cycles or cycle not in cycles:
+                continue
+            paragraphs = [n.text() for n in nodes(content, "p") if n.text()]
+            if not paragraphs:
+                raise AdapterError("Joint award description missing")
+            record = make_record(
+                title,
+                url,
+                ["scholarships"],
+                host_countries=["US"],
+                method="publisher-call-html",
+                evidence=[parent["url"], url],
+            )
+            record["id"] = hashlib.sha256(
+                f"{SOURCE_ID}|{url}|{cycle}".encode()
+            ).hexdigest()[:24]
+            record.update(
+                summary=deadline_summary(
+                    paragraphs[0][:600], deadline_details(detail.text())[1]
+                ),
+                deadline=parent["deadline"],
+                status=parent["status"],
+                eligible_countries=parent["eligible_countries"],
+            )
+            records.append(record)
+        if deferred(client, failures):
+            break
     return records
 
 
@@ -777,11 +807,10 @@ def extract(client, prior):
     records = {}
     failures = []
     for url in (SOURCE_URL, _SHORT_URL, US):
-        client.path = urlsplit(url).path
-        try:
+        with collect_page(client, failures, url):
             root = catalogue(client, url)
             if url == SOURCE_URL:
-                calls = dated_calls(root, client, prior)
+                calls = dated_calls(root, client, prior, failures)
             elif url == _SHORT_URL:
                 calls = rolling_calls(root, prior)
             else:
@@ -798,17 +827,8 @@ def extract(client, prior):
                         continue
                 records[key] = record
             print(url, len(calls), "collected")
-        except Blocked:
-            raise
-        except (ValueError, KeyError, RuntimeError, OSError, HTTPException,
-                TypeError, IndexError) as error:
-            cause = type(error).__name__
-            if isinstance(error, (AdapterError, RuntimeError)):
-                cause = str(error)
-            failures.append(f"{client.path} {cause}")
-            print(failures[-1])
-            if client.limiter.retry_at > time() + 1800:
-                break
+        if deferred(client, failures):
+            break
     if failures:
         raise AdapterError("Incomplete catalogue " + ", ".join(failures))
     return list(records.values())
