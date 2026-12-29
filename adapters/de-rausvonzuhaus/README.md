@@ -12,7 +12,11 @@ listing provides the necessary fields in one response, including older
 calls. A sitemap of links would require additional detail requests.
 Read every card and require a complete document and unique numeric detail
 IDs. A missing inventory fails the refresh. A complete inventory with
-only expired calls can publish an empty list.
+only expired calls can publish an empty list once retention ends.
+After a local page failure, scan the remaining known listing pages.
+Retry connection failures, HTTP 408 and transient server errors once
+with normal pacing. A missing or unreadable listing page still fails
+the refresh. Detail links identify cards and are never fetched.
 
 Use the publisher's programme and country labels. Host country alone
 does not establish applicant nationality. Preserve the reported project
@@ -22,6 +26,10 @@ leave reversed intervals unset and retain the original text as evidence.
 Unknown closing times use the website's conservative end of day in
 UTC−12. A deadline on that day has unknown status. Preserve existing
 ID hashes and first-seen dates. Only changed content advances updated_at.
+After a complete refresh, the shared writer keeps previously published
+vacancies as expired through six calendar months after their deadline,
+even if the card disappears. A revised deadline takes precedence.
+The published count includes retained records.
 
 The daily workflow runs at 14:33 UTC and serializes publisher access.
 The bot checks robots before the listing and applies at least 180 seconds
