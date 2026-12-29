@@ -573,7 +573,7 @@ def format_records(data, previous, attempt, checked):
             rounds[url] = record
     now = datetime.now(CYPRUS)
     today = now.date().isoformat()
-    prior_ids = {record["id"] for record in previous}
+    prior = {record["id"]: record for record in previous}
     records = []
     for key, record in rounds.items():
         deadline = record["deadline"]
@@ -581,8 +581,15 @@ def format_records(data, previous, attempt, checked):
         elapsed = deadline and (deadline < today or (
             "T" in deadline and datetime.fromisoformat(deadline) <= now))
         if elapsed or record["status"] == "expired":
-            if not deadline or record["id"] not in prior_ids:
+            old = prior.get(record["id"])
+            if not old:
                 continue
+            if not deadline:
+                # Only a matched closure can reach here without a date.
+                deadline = old.get("deadline")
+                if not deadline:
+                    continue
+                record = old.copy()
             record["status"] = "expired"
             print(f"Expired: {key} {deadline}")
         elif event_end and event_end < today:
@@ -597,12 +604,11 @@ def format_records(data, previous, attempt, checked):
             record["status"] = "open"
         record["summary"] = short_excerpt(record["summary"], 600)
         records.append(record)
-    fresh_records(records, previous, attempt, checked)
+    fresh_records(records, prior, attempt, checked)
     return records
 
 
-def fresh_records(records, old, attempt, checked):
-    prior = {record["id"]: record for record in old}
+def fresh_records(records, prior, attempt, checked):
     temporal = {
         "created_at",
         "updated_at",

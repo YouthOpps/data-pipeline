@@ -41,7 +41,9 @@ in the summary. Citizenship remains unspecified. Records link to ONEK and
 attribute the publisher. No open licence is claimed.
 
 Previously published calls with a deadline remain marked expired after closure
-until six calendar months after that deadline. Date-only deadlines use
+until six calendar months after that deadline. If a matched closure leaves
+the round undated, the collector uses the last published record for that
+exact ID, including its original deadline. Date-only deadlines use
 `Asia/Nicosia`. A renewed call takes precedence. The published count includes
 retained records.
 
