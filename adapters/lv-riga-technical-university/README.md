@@ -86,12 +86,11 @@ fail the collection rather than publish a partial result.
 ## Run and publication
 
 ```sh
-python -B adapters/lv-riga-technical-university/adapter.py
+PYTHONPATH=. python -B adapters/lv-riga-technical-university/adapter.py
 ```
 
-The single live test emits the complete JSON record array on stdout and test
-diagnostics on stderr. It needs no publication credentials and writes no output
-files. The adapter's ordinary command also collects without publication.
+The nonpublishing command reports metadata on stdout. The workflow supplies
+the repository root for the shared retention import and uses `--publish`.
 
 The matching workflow runs only in the upstream repository on main, after
 changes to this adapter or its workflow, by manual dispatch, and once daily at 12:59 UTC. Its narrowly scoped GitHub App token targets only `data-source`.
@@ -105,16 +104,11 @@ tests do not publish or run Actions.
 
 ## Robots availability and production recovery
 
-[RFC9309 section 2.3.1.3](https://www.rfc-editor.org/rfc/rfc9309.html#section-2.3.1.3)
-permits treating an unavailable robots file separately from content refusal.
-Only robots retrieval 400–499, except 429, caches an absent policy for that
-collection, including 401, 403, 404 and 410.
-An actual Disallow, applicable legacy product rule or stricter publisher limit
-still applies. Content 401/403/451 and a recognized challenge/refusal page stop
-collection and durably retain the refusal. Robots 429, 5xx and TLS/network
-failure are not converted to an empty policy. No browser impersonation,
-credentials workaround or content-status fallback is used. Robots absence is
-neither a reuse licence nor a requirement for universal written permission.
+Only HTTP 404 or 410 establishes a missing robots file. HTTP 401, 403, 451
+or a recognized challenge on robots or content stops collection and records
+a durable refusal. The December 28 robots challenge keeps this workflow
+paused under [issue #16](https://github.com/YouthOpps/data-pipeline/issues/16).
+The earlier recovery history below does not authorize another attempt.
 
 All responses preserve valid Retry-After. A 429 stops the attempt without an
 immediate unchanged retry and records at least 30 minutes of backoff, doubled
@@ -171,26 +165,19 @@ Postdoctoral timestamps retain the publisher's explicit EET (+02:00) offset.
 The doctoral date-only closing and unstated-zone local clock remain date-only;
 the local clock cannot authorize an earlier inferred instant.
 
-After a complete nonempty retrieval passes validation, the successful refresh
-removes records with verified past application deadlines before preparing the
-single atomic data/metadata publication. The next dataset fully replaces the
-old dataset; old records are never merged back, including expired old IDs
-still returned by the publisher. Status, record age, absence from a response
-and missing or ambiguous deadlines do not establish expiry.
+After complete validation and ID reconciliation, the shared retention helper
+uses the current call for each matching ID, including deadline extensions.
+Previously published expired calls remain for six calendar months after actual
+expiry, even when absent from the new inventory. Unseen expired calls are
+excluded. The doctoral date uses the end of the day in UTC-12 as a conservative
+bound. The postdoctoral closing uses its explicit offset. Record age, status
+and missing or ambiguous deadlines cannot establish expiry.
 
-For a supported date-only closing without a documented timezone, UTC-12 is
-used only as a conservative global certainty bound, not an inferred publisher
-timezone: retain the record throughout its possible local closing day, and
-remove it only once that date has ended everywhere. Aware timestamps are
-retained at the exact cutoff and removed afterwards.
-
-If every validated retrieved record has expired, publish an empty data array
-and success metadata atomically, with record_count zero. An empty or invalid
-upstream collection still fails. Later runs accept this valid empty prior
-pair; failures preserve it and its last-success timestamp, updating only safe
-failure metadata. No cleanup write precedes successful collection, and no
-other source's files are touched. The live test remains a complete raw
-nonpublishing collection; production publication is reviewed statically.
+The doctoral listing independently supplies the ERDF call. Only for a verified
+past closing day may a missing corroborating notice (HTTP 404 or 410) be logged
+and skipped. A conflicting notice, missing required page or incomplete scan
+preserves the prior data and success time. A successful atomic publication
+counts the final validated records, including retained history.
 
 ## Bot identity
 
@@ -253,8 +240,8 @@ older snapshots without it remain valid.
 unusable Retry-After handling and the actual content451 denial branch. Valid
 longer embargoes, exponential 429 fallback, doubled current physical spacing,
 existing refusal/artifact/recovery identity and all successful parsing, facts,
-validation, expiry and publication remain unchanged. Literal robots451 retains
-the existing unavailable-REP treatment. No workflow or timing floor changes.
+validation, expiry and publication were unchanged at that revision. Issue #847
+supersedes the former robots451 exception.
 This is not a page-gap/schema migration: the existing RTU state has no durable
 inventory page-interval or legacy-rate-unknown field, and an absent historical
 counter is not proof of lifetime zero rate limits.

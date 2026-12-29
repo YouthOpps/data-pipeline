@@ -23,6 +23,8 @@ import urllib.parse
 import urllib.request
 import zipfile
 
+from common.data_source import retain_expired
+
 SOURCE_ID = "lv-riga-technical-university"
 SOURCE_URL = (
     "https://www.rtu.lv/en/studies/doctoral-studies/scholarships-and-grants"
@@ -44,6 +46,7 @@ _DOCTORAL_NOTICE = (
 _MOBILITY_BASE = (
     "https://www.rtu.lv/en/internationalization/outgoing-exchange/"
 )
+LATEST_DAY = timezone(timedelta(hours=-12))
 _ROBOTS = {}
 _STATE_TRUSTED = False
 _COLLECTION_LOCK = None
@@ -76,7 +79,7 @@ class Node:
 class PublisherHTML(HTMLParser):
     """Read the actual page content and complete outer funding accordions."""
 
-    def __init__(self, document):
+    def __init__(self, document, *, challenge_only=False):
         super().__init__(convert_charrefs=True)
         self.root, self.complete = Node(), False
         self.stack = [self.root]
@@ -105,6 +108,8 @@ class PublisherHTML(HTMLParser):
             raise AdapterError(
                 "Publisher returned a visible access challenge", "access"
             )
+        if challenge_only:
+            return
         if len(blocks) != 1 or not self.complete:
             raise AdapterError(
                 "Incomplete or changed publisher content", "parse"
@@ -455,7 +460,7 @@ def erdf_record(title, text):
         deadline_local_time=clock,
         deadline_timezone=None,
     )
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(LATEST_DAY).date()
     record["status"] = (
         "open" if day > today else "expired" if day < today else "unknown"
     )
@@ -762,20 +767,7 @@ def collect():
     _ROBOTS.clear()
     content = publisher_page(SOURCE_URL)
     records = doctoral_records(content)
-    notice = publisher_page(_DOCTORAL_NOTICE).text()
-    notice_closing = match(
-        notice,
-        r"submitted by ([A-Za-z]+ \d{1,2}, \d{4}) at (\d{2}[:.]\d{2})",
-    )
-    notice_day = datetime.strptime(notice_closing[1], "%B %d, %Y").date()
-    erdf = [record for record in records if record["url"] == _DOCTORAL_NOTICE]
-    if (
-        len(erdf) != 1
-        or erdf[0]["deadline"] != notice_day.isoformat()
-        or erdf[0]["deadline_local_time"]
-        != notice_closing[2].replace(".", ":")
-    ):
-        raise AdapterError("Doctoral call notices disagree", "parse")
+    check_doctoral_notice(records)
     records.append(postdoc_record(publisher_page(_POSTDOC)))
     records.append(state_record(publisher_page(_STATE)))
     for path in _MOBILITY:
@@ -784,6 +776,36 @@ def collect():
         )
     validate_records(records)
     return records
+
+
+def check_doctoral_notice(records):
+    erdf = [record for record in records if record["url"] == _DOCTORAL_NOTICE]
+    if len(erdf) != 1:
+        raise AdapterError("Missing or duplicate doctoral call", "parse")
+    call = erdf[0]
+    try:
+        notice = publisher_page(_DOCTORAL_NOTICE).text()
+    except AdapterError as error:
+        # The validated listing independently supplies the expired call.
+        if (
+            error.stage != "fetch"
+            or error.status not in (404, 410)
+            or date.fromisoformat(call["deadline"])
+            >= datetime.now(LATEST_DAY).date()
+        ):
+            raise
+        print(safe_error(error), file=sys.stderr)
+        return
+    notice_closing = match(
+        notice,
+        r"submitted by ([A-Za-z]+ \d{1,2}, \d{4}) at (\d{2}[:.]\d{2})",
+    )
+    notice_day = datetime.strptime(notice_closing[1], "%B %d, %Y").date()
+    if (
+        call["deadline"] != notice_day.isoformat()
+        or call["deadline_local_time"] != notice_closing[2].replace(".", ":")
+    ):
+        raise AdapterError("Doctoral call notices disagree", "parse")
 
 
 CATEGORIES = (
@@ -1475,18 +1497,46 @@ def request_bytes(
                     "Publisher rate limit; retained backoff", "access", 429
                 )
             if publisher and response.status in (401, 403, 451):
-                if not robots:
-                    budget["blocked"] = True
-                    save_budget(state, budget)
-                    raise AdapterError(
-                        "Publisher refused content: HTTP "
-                        + str(response.status),
-                        "access",
-                        response.status,
-                    )
+                budget["blocked"] = True
+                save_budget(state, budget)
+                route = "robots.txt" if robots else "content"
+                raise AdapterError(
+                    f"Publisher refused {route}: HTTP {response.status}",
+                    "access",
+                    response.status,
+                )
+            if publisher and (
+                response.headers.get("cf-mitigated", "").strip().lower()
+                == "challenge"
+            ):
+                budget["blocked"] = True
+                save_budget(state, budget)
+                raise AdapterError("Publisher challenge: " + url, "access")
             body = response.read(5_000_001)
             if len(body) > 5_000_000:
                 raise AdapterError("Response exceeds 5 MB", "fetch")
+            if publisher and response.status in (404, 410):
+                # Check visible refusals before treating a page as missing.
+                encoding = response.headers.get_content_charset() or "utf-8"
+                try:
+                    PublisherHTML(
+                        body.decode(encoding, errors="replace"),
+                        challenge_only=True,
+                    )
+                except AdapterError:
+                    budget["blocked"] = True
+                    save_budget(state, budget)
+                    raise
+            if publisher and re.search(
+                rb"<(?:title|h1)\b[^>]*>\s*(?:access denied|request blocked|"
+                rb"verify (?:that )?you are human|checking your browser|"
+                rb"just a moment\.\.\.)\s*</(?:title|h1)>",
+                body,
+                re.I,
+            ):
+                budget["blocked"] = True
+                save_budget(state, budget)
+                raise AdapterError("Publisher challenge: " + url, "access")
             return response.status, response.headers, body
     finally:
         if manager is not None:
@@ -1609,11 +1659,7 @@ def check_robots(url):
             )
             _ROBOTS[origin] = text
     except AdapterError as error:
-        if (
-            error.status is None
-            or not 400 <= error.status < 500
-            or error.status == 429
-        ):
+        if error.stage != "fetch" or error.status not in (404, 410):
             raise
         # Only this robots retrieval is unavailable, not the content page.
         text = ""
@@ -1730,43 +1776,6 @@ def make_record(
             "evidence": evidence or [],
         },
     }
-
-
-def remove_expired_records(records, checked_at):
-    """Filter validated deadlines after retrieval, before atomic publication.
-
-    Unknown publisher zones use UTC-12 only as a global certainty bound:
-    a date remains eligible until its closing day has ended everywhere.
-    No age, status, missing response or unstated local clock implies expiry.
-    """
-    checked = datetime.fromisoformat(checked_at.replace("Z", "+00:00"))
-    if checked.tzinfo is None:
-        raise AdapterError(
-            "Cleanup requires an aware check timestamp", "validate"
-        )
-    latest_day = checked.astimezone(timezone(timedelta(hours=-12))).date()
-    retained = []
-    for record in records:
-        deadline = record.get("deadline")
-        expired = False
-        if isinstance(deadline, str):
-            try:
-                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", deadline):
-                    closing_day = datetime.strptime(
-                        deadline, "%Y-%m-%d"
-                    ).date()
-                    expired = closing_day < latest_day
-                else:
-                    cutoff = datetime.fromisoformat(
-                        deadline.replace("Z", "+00:00")
-                    )
-                    expired = cutoff.tzinfo is not None and cutoff < checked
-            except ValueError:
-                # Unsupported or ambiguous deadlines never authorize removal.
-                pass
-        if not expired:
-            retained.append(record)
-    return retained
 
 
 def validate_records(records, *, allow_empty=False):
@@ -2135,7 +2144,9 @@ def run():
         records.sort(
             key=lambda record: record["published_at"] or "", reverse=True
         )
-        records = remove_expired_records(records, utc_now())
+        records = retain_expired(
+            records, old, datetime.now(timezone.utc), date_zone=LATEST_DAY
+        )
         validate_records(records, allow_empty=True)
     except Exception as error:
         failure, records = error, old
