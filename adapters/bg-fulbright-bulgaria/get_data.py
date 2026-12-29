@@ -1590,6 +1590,7 @@ def read_inventory(client, stats, prior):
     discovered = set()
     bad = set()
     cursors = {(key, 1) for key in INVENTORIES}
+    listing_cards = {}
     api = None
     while pending:
         url, key = pending.popleft()
@@ -1610,6 +1611,11 @@ def read_inventory(client, stats, prior):
             routes = set(links_from(root, url, key, bad))
             if key not in {"news", "conferences"} and not routes:
                 raise AdapterError("Unreadable programme directory")
+            if key in {"news", "conferences"}:
+                cards = listing_cards.setdefault(key, set())
+                if routes and routes <= cards:
+                    record_gap(url, "Repeated listing contents", bad)
+                cards.update(routes)
             discovered.update(routes)
         except AdapterError as error:
             evidence(url, root, error)
@@ -1797,7 +1803,8 @@ def course_rows(key, url, root, now):
                              r"has been )?completed\b", text, re.I)
                 or re.fullmatch(r"fully booked|completed|sold out|cancelled|"
                                 r"registration is closed", label, re.I)):
-            yield {"track": identity, "excluded": "ended edition"}
+            yield {"track": identity, "excluded": "ended edition",
+                   "deadline": deadline_for(key, text)}
             continue
         deadline = deadline_for(key, text)
         if expired(deadline, now):
@@ -1967,10 +1974,8 @@ def known_rows(key, url, root, now):
         label = TRACK_SECTIONS.get(track)
         own = scopes.get(track, "")
         if reason and not own:
-            exclusion = {"track": track, "excluded": reason}
-            if reason == "deadline":
-                exclusion["deadline"] = common_deadline
-            yield exclusion
+            yield {"track": track, "excluded": reason,
+                   "deadline": common_deadline}
             continue
         if label and not own:
             yield {"track": track, "excluded": "removed track"}
@@ -1988,7 +1993,8 @@ def known_rows(key, url, root, now):
             continue
         if reason_for_track or currently_closed(own, own, today):
             yield {"track": track,
-                   "excluded": reason_for_track or "track closure"}
+                   "excluded": reason_for_track or "track closure",
+                   "deadline": deadline}
             continue
         if not label and own:
             summary = "An applicant track offered by Fulbright Bulgaria."
@@ -2018,10 +2024,7 @@ def dynamic_row(url, root, now):
     identity = "call-" + urlsplit(url).path.strip("/").replace("/", "-")
     reason = closed_programme(root, text, deadline, now)
     if reason:
-        exclusion = {"track": identity, "excluded": reason}
-        if reason == "deadline":
-            exclusion["deadline"] = deadline
-        return exclusion
+        return {"track": identity, "excluded": reason, "deadline": deadline}
     if re.search(r"nominees|awardees|winners|recap|report|alumni news|"
                  r"orientation|information session|info session", title, re.I):
         return None
