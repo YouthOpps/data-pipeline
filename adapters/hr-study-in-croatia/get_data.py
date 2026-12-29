@@ -320,7 +320,12 @@ def _one(nodes, label):
 
 
 def _publisher_url(value, base=WEBSITE):
-    candidate = urlsplit(urljoin(base, value or ""))
+    if not value or re.search(r"[\x00-\x20\x7f]|%(?![0-9a-fA-F]{2})", value):
+        return None
+    try:
+        candidate = urlsplit(urljoin(base, value))
+    except ValueError:
+        return None
     if candidate.scheme != "https" or candidate.netloc != urlsplit(WEBSITE).netloc:
         return None
     return candidate._replace(fragment="").geturl()
@@ -457,7 +462,22 @@ def _page_index(url):
     return int(match[1])
 
 
-def _news_page(root, url):
+def _news_card(link, title_nodes):
+    title = _one(title_nodes, "news card title").text()
+    date_node = _one((node for node in link.walk() if _class(node, "NewsLinkDatum")),
+                     "news card publication date")
+    synopsis = _one((node for node in link.walk() if _class(node, "NewsLinkTekst")),
+                    "news card synopsis").text()
+    if not title or not date_node.text():
+        raise ValueError("News card lacks its title or publication date")
+    try:
+        published = datetime.strptime(date_node.text(), "%d %B %Y").date().isoformat()
+    except ValueError:
+        raise ValueError("Unreadable news card publication date") from None
+    return title, synopsis, published
+
+
+def _news_page(root, url, archive, gaps):
     listing = _one(
         (node for node in root.walk()
          if node.attrs.get("id") == "main" and _class(node, "NewsSadrzajCnt")),
@@ -466,67 +486,75 @@ def _news_page(root, url):
     pager = _one((node for node in listing.walk() if _class(node, "paginacijaCnt")),
                  "news archive navigation")
     navigation = [node for node in pager.walk() if node.tag == "a"]
+    current = _page_index(url)
     numbered = {}
-    active = []
+    active = set()
     for link in navigation:
         if not link.text().isdigit():
             continue
         target = _publisher_url(link.attrs.get("href"), url)
-        if not target:
-            raise ValueError("News pagination points outside the portal")
-        page = _page_index(target)
-        if page in numbered or int(link.text()) != page + 1:
-            raise ValueError("News pagination number and link disagree")
+        try:
+            if not target:
+                raise ValueError("News pagination points outside the portal")
+            page = _page_index(target)
+            if int(link.text()) != page + 1 or numbered.get(page, target) != target:
+                raise ValueError("News pagination number and link disagree")
+        except ValueError as error:
+            gaps.append(f"Archive page {current + 1}: {error}")
+            continue
         numbered[page] = target
         if _class(link, "active"):
-            active.append(page)
-    current = _page_index(url)
-    if active != [current]:
-        raise ValueError(f"News archive did not return requested page {current + 1}")
+            active.add(page)
+    if active != {current}:
+        gaps.append(f"News archive did not confirm requested page {current + 1}")
     following = numbered.get(current + 1)
     if navigation and not navigation[-1].text().isdigit():
         href = navigation[-1].attrs.get("href")
         if href and href != "#":
             target = _publisher_url(href, url)
-            if not target or _page_index(target) != current + 1:
-                raise ValueError("News archive next link repeats or skips a page")
-            following = target
-            numbered[current + 1] = target
+            try:
+                if not target or _page_index(target) != current + 1:
+                    raise ValueError("News archive next link repeats or skips a page")
+                if following and following != target:
+                    raise ValueError("News archive next and numbered links conflict")
+            except ValueError as error:
+                gaps.append(f"Archive page {current + 1}: {error}")
+            else:
+                following = target
+                numbered[current + 1] = target
         elif following:
-            raise ValueError("News archive next and numbered links conflict")
+            gaps.append(f"News archive next and numbered links conflict on page {current + 1}")
     if not following and any(page > current for page in numbered):
-        raise ValueError("News archive skips a numbered page")
+        gaps.append(f"News archive skips a numbered page after page {current + 1}")
 
-    cards = {}
+    count = 0
     for link in (node for node in listing.walk() if node.tag == "a" and node not in navigation):
         target = _publisher_url(link.attrs.get("href"), url)
-        title_nodes = [node for node in link.walk() if _class(node, "NewsLinkNaslov")]
-        if not title_nodes and (not target or not NEWS_ROUTE.fullmatch(urlsplit(target).path)):
-            continue
         if not target or not NEWS_ROUTE.fullmatch(urlsplit(target).path):
-            raise ValueError("News card lacks a same-origin article URL")
-        target = urlsplit(target)._replace(query="").geturl()
-        title = _one(title_nodes, "news card title").text()
-        date_node = _one((node for node in link.walk() if _class(node, "NewsLinkDatum")),
-                         "news card publication date")
-        synopsis = _one((node for node in link.walk() if _class(node, "NewsLinkTekst")),
-                        "news card synopsis").text()
-        if not title or not date_node.text():
-            raise ValueError("News card lacks its title or publication date")
+            if any(_class(node, name) for node in link.walk()
+                   for name in ("NewsLinkNaslov", "NewsLinkDatum", "NewsLinkTekst")):
+                gaps.append(f"Invalid news card URL on archive page {current + 1}")
+            continue
+        title_nodes = [node for node in link.walk() if _class(node, "NewsLinkNaslov")]
+        target = _article_path(target)
+        path = urlsplit(target).path
         try:
-            published = datetime.strptime(date_node.text(), "%d %B %Y").date().isoformat()
-        except ValueError:
-            raise ValueError(
-                f"Unreadable publication date on news archive page {current + 1}"
-            ) from None
-        if target in cards and cards[target] != (title, synopsis, published):
-            raise ValueError("Conflicting news cards share one article URL")
-        cards[target] = (title, synopsis, published)
-    if not cards and (following or not re.search(
+            card = _news_card(link, title_nodes)
+        except ValueError as error:
+            gaps.append(f"{path} on archive page {current + 1}: {error}")
+            archive.setdefault(target, (link.text(), "", None))
+            continue
+        count += 1
+        prior = archive.get(target)
+        if prior and prior[2] and prior != card:
+            gaps.append(f"Conflicting news cards at {path} on archive page {current + 1}")
+            continue
+        archive[target] = card
+    if not count and (following or not re.search(
             r"\b(?:no news|no (?:news )?items found|there are no (?:articles|news))\b",
             listing.text(), re.I)):
-        raise ValueError("News archive page has no readable cards or explicit empty state")
-    return cards, numbered
+        gaps.append(f"News archive page {current + 1} has no readable cards or empty state")
+    return count, numbered
 
 
 def _categories(text):
@@ -955,14 +983,20 @@ def _read_page(client, url, gaps, *, inventory):
         return html
     except Blocked:
         raise
+    except ValueError as error:
+        if str(error) != "Unexpected publisher redirect origin":
+            raise
+        gaps.append(f"{urlsplit(url).path}: {error}")
+        return None
     except RuntimeError as error:
         message = str(error)
-        if not re.match(r"^(?:HTTP (?:404|410|5\d\d) at /|/.* failed with )", message):
+        if message != "Publisher redirect limit exceeded" and not re.match(
+                r"^(?:HTTP (?:404|410|5\d\d) at /|/.* failed with )", message):
             raise
         if not inventory and client.response_url == url and message.startswith("HTTP 410 "):
             print(f"Removed news article: {message}", flush=True)
             return None
-        gaps.append(message)
+        gaps.append(f"{urlsplit(url).path}: {message}" if message.startswith("Publisher") else message)
         print(f"Unresolved collection gap: {message}", flush=True)
         return None
 
@@ -1008,19 +1042,21 @@ def get_data(client, stats, observations):
         html = _read_page(client, url, gaps, inventory=True)
         if html is None:
             continue
-        if _page_index(client.response_url) != page:
-            raise ValueError(f"News archive redirected away from page {page + 1}")
+        response_url = client.response_url
         root = _document(html, f"news archive page {page + 1}", observations=observations)
         _policies(client, root, visited_policies, observations)
-        cards, numbered = _news_page(root, url)
+        try:
+            if _page_index(response_url) != page:
+                raise ValueError("News archive redirected away from requested page")
+            count, numbered = _news_page(root, url, archive, gaps)
+        except ValueError as error:
+            gaps.append(f"Archive page {page + 1}: {error}")
+            continue
         for index, target in numbered.items():
             if index not in visited:
                 pending[index] = target
-        if archive.keys() & cards.keys():
-            raise ValueError(f"News archive repeats an article on page {page + 1}")
-        archive.update(cards)
         stats["archive_pages"] += 1
-        stats["archive_cards"] += len(cards)
+        stats["archive_cards"] += count
     if len(visited) != max(visited) + 1:
         gaps.append("News archive skipped a page without an advertised link")
 
@@ -1037,7 +1073,11 @@ def get_data(client, stats, observations):
         response_url = client.response_url
         root = _document(html, urlsplit(response_url).path, observations=observations)
         _policies(client, root, visited_policies, observations)
-        row, related = _article(root, target, response_url, card)
+        try:
+            row, related = _article(root, target, response_url, card)
+        except ValueError as error:
+            gaps.append(f"{urlsplit(target).path}: {error}")
+            continue
         resolved.add(_article_path(response_url))
         for link, label in related.items():
             if link not in articles:
@@ -1045,7 +1085,10 @@ def get_data(client, stats, observations):
                 articles.add(link)
         stats["articles"] += 1
         if row:
-            article_rows[row["url"]] = _merge_article(article_rows.get(row["url"]), row)
+            try:
+                article_rows[row["url"]] = _merge_article(article_rows.get(row["url"]), row)
+            except ValueError as error:
+                gaps.append(str(error))
 
     stats["editorial"] = len(resolved - article_rows.keys())
     if gaps:
