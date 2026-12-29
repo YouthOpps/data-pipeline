@@ -135,7 +135,8 @@ the reported value and receive unknown status until verified. The website
 keeps these references out of active applications. No year is inferred.
 Undated calls need concrete invitation evidence, rolling intake or an
 explicit no-fixed-deadline statement. Editorial and uncategorized posts
-need an invitation or rolling intake even when previously published.
+need an invitation or rolling intake even when previously published or
+when the article mentions a deadline. Confirmed closures follow retention.
 Generic application advice alone is insufficient. A missing
 date stays unknown for current feed calls and explicitly rolling or ongoing
 applications. Previously published calls still present in the archive retain

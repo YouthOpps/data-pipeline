@@ -1273,8 +1273,8 @@ def get_data(client, robots_text, records):
         # Feed membership and prior publication cannot turn advice into a call.
         editorial = EDITORIAL.intersection(tag.casefold() for tag in tags)
         uncategorized = not (tags or category_ids)
-        if (not explicitly_closed and not choices and not recurring and not invitation
-                and (editorial or uncategorized or not ongoing)):
+        if (not explicitly_closed and not recurring and not invitation
+                and (editorial or uncategorized or not (choices or ongoing))):
             insufficient += 1
             continue
         eligible, hosts, location = _countries(blocks)
