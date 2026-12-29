@@ -28,6 +28,10 @@ It uses one serialized Python 3.12 job with no paid dependencies.
    Where no specific closing date is provided, deadline and status stay unknown.
    Only an explicit award application deadline or closed notice can expire a
    section. Date-only deadlines run through the stated day in Europe/Copenhagen.
+   The writer retains previously published records as expired for six calendar
+   months after an elapsed deadline, even if the listing disappears. A current
+   renewal takes precedence. The Actions summary reports the stored count,
+   including retained records.
    Admission deadlines, annual allocations, example salaries and academic
    periods are not award deadlines. Institutional Industrial PhD grants stay
    distinct from direct student applications. A known host never implies

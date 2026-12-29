@@ -11,6 +11,7 @@ from get_data import ENTRY, SOURCE, WEBSITE
 
 PUBLISHER = "Danish Ministry of Science, Higher Education and Digital Affairs"
 ATTRIBUTION = "Study in Denmark — " + PUBLISHER
+DATE_ZONE = ZoneInfo("Europe/Copenhagen")
 TIMES = {"created_at", "updated_at", "first_seen_at", "last_seen_at", "last_checked_at"}
 PROGRAMMES = {
     "government": "Danish government scholarships",
@@ -38,7 +39,7 @@ def _deadline(value, checked):
         return deadline, closing < checked
     fmt = "%d %B %Y" if " " in value else "%Y-%m-%d"
     day = datetime.strptime(value, fmt).date()
-    return day.isoformat(), day < checked.astimezone(ZoneInfo("Europe/Copenhagen")).date()
+    return day.isoformat(), day < checked.astimezone(DATE_ZONE).date()
 
 
 def _summary(key, title, context):
@@ -94,15 +95,15 @@ def _records(rows, previous, checked):
     records = []
     for row in rows:
         deadline, expired = _deadline(row.get("deadline"), datetime.fromisoformat(checked))
-        if expired or row.get("closed"):
-            continue
         key = row["track"]
+        record_id = hashlib.sha256((SOURCE + "|" + key).encode()).hexdigest()[:24]
+        if row.get("closed") or (expired and record_id not in existing):
+            continue
         title = PROGRAMMES.get(key, row["heading"])
         if key == "government" and re.search(
             r"\bfor (?:highly qualified )?non[- ]EU\s*/\s*EEA students\b", row["heading"], re.I
         ):
             title += " for non-EU/EEA students"
-        record_id = hashlib.sha256((SOURCE + "|" + key).encode()).hexdigest()[:24]
         categories = ["scholarships"]
         if key == "industrial-phd":
             categories = ["grants", "jobs"]
@@ -123,7 +124,7 @@ def _records(rows, previous, checked):
             "kind": "institutional-grant" if key == "industrial-phd" else "programme-overview",
             "host_countries": ["DK"] if key in PROGRAMMES and key != "nordplus" else [],
             "eligible_countries": [], "deadline": deadline,
-            "status": "open" if deadline else "unknown",
+            "status": "expired" if expired else "open" if deadline else "unknown",
             "classification": {
                 "method": "ministry-funding-article", "status": "classified",
                 "evidence": [ATTRIBUTION, row["url"], row["heading"]],
@@ -148,7 +149,8 @@ def publish(outcome):
             previous = data_source.read(SOURCE, baseline, "data.json", [])
             files["data.json"] = _records(outcome["rows"], previous, checked)
             scanned = len(outcome["rows"])
-            print(f"Scanned {scanned} records, excluded {scanned - len(files['data.json'])} closed or expired.")
+            print(f"Scanned {scanned} records, excluded {scanned - len(files['data.json'])} "
+                  "closed or previously unseen expired records.")
         except Exception as error:
             outcome.update(state="failed", stage="format", error=str(error)[:250])
     success = outcome["state"] == "success"
@@ -175,8 +177,10 @@ def publish(outcome):
     if outcome["retry_at"] > time.time():
         metadata["retry_at"] = outcome["retry_at"]
     files["metadata.json"] = metadata
-    revision = data_source.commit(SOURCE, baseline, files)
+    revision = data_source.commit(SOURCE, baseline, files, date_zone=DATE_ZONE if success else None)
+    count = files["metadata.json"]["record_count"]
     if success:
+        outcome["record_count"] = count
         print(f"Published {count} records at data-source revision {revision}")
     else:
         print(f"Published {outcome['state']} metadata at {revision}, retained {count} records")
