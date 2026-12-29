@@ -8,10 +8,11 @@ The homepage advertises WordPress REST and no RSS or Atom feed. The public
 pages endpoint supplies the article bodies, parent links and canonical URLs.
 The December 28 host check returned 100 and 15 pages, matching the reported
 total. The collector checks pagination and unique identities before formatting.
-After a page fails with a transport error or HTTP 5xx despite a paced retry,
-the collector continues through the remaining known pages. A missing inventory
-page (HTTP 404 or 410) also leaves a gap. Either gap fails the refresh and
-preserves the previous records. Article bodies come from the inventory itself.
+The first page sets the pagination bounds. The collector continues through
+those pages after a local transport error, missing page, malformed batch or
+inconsistent pagination. An unresolved gap fails the refresh and preserves
+the previous records. Repeated IDs with identical URLs and bodies count once.
+Conflicting pages fail reconciliation. Article bodies come from the inventory.
 This covers the shared programmes without crawling external providers.
 Portraits, individual foundation profiles, advice and representation are
 outside scope. The student and apprentice pages describe one distinct
