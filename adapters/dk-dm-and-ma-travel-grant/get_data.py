@@ -274,6 +274,20 @@ def own_url(value, base):
 
 
 MEMBERSHIP_PATHS = ("/students/membership/", "/studerende/medlemskab/")
+POLICY_PATH = re.compile(
+    r"cookie|privatliv|privacy|handelsvilkaar|konkurrencebetingelser"
+)
+
+
+def report_gap(failures, path, message):
+    """Only standalone privacy and cookie notices are optional."""
+    if re.fullmatch(
+        r"/(?:privacy(?:-policy)?|privatliv(?:spolitik)?|"
+        r"cookies?(?:-policy|politik)?)/?", path
+    ):
+        print(f"Optional notice {path}: {message}")
+    else:
+        failures.append(message)
 
 
 def in_discovery_scope(path, query):
@@ -290,10 +304,7 @@ def in_discovery_scope(path, query):
     return (
         path == "/om-dm/refusion/"
         or (path in ("/students/", "/studerende/") and bool(query))
-        or bool(re.search(
-            r"cookie|privatliv|privacy|handelsvilkaar|konkurrencebetingelser",
-            path,
-        ))
+        or bool(POLICY_PATH.search(path))
     )
 
 
@@ -312,7 +323,7 @@ def discovery_links(root, url, failures):
             except ValueError:
                 path, _, query = href.partition("?")
             if in_discovery_scope(path, query):
-                failures.append(f"Invalid discovery link at {url}")
+                report_gap(failures, path, f"Invalid discovery link at {url}")
             continue
         if target:
             candidate = urllib.parse.urlsplit(target)
@@ -334,6 +345,8 @@ def read_pages(client):
     pages = {}
     failures = []
     continuations = TopologicalSorter()
+    required_targets = set()
+    complete_pages = set()
     while pending:
         url = pending.pop(0)
         if url in pages:
@@ -347,7 +360,7 @@ def read_pages(client):
         except (Blocked, PublisherDeferred):
             raise
         except (RuntimeError, ValueError, LookupError) as error:
-            failures.append(f"{url}: {error}")
+            report_gap(failures, urllib.parse.urlsplit(url).path, f"{url}: {error}")
             continue
         pages[url] = root
         try:
@@ -355,8 +368,10 @@ def read_pages(client):
             if not main.text():
                 raise ValueError("Empty programme page")
         except ValueError as error:
-            failures.append(f"{url}: {error}")
+            report_gap(failures, urllib.parse.urlsplit(url).path, f"{url}: {error}")
             main = root
+        else:
+            complete_pages.add(url)
         for link in nodes(main, "a") + nodes(root, "link"):
             if "next" not in (link.attrs.get("rel") or "").lower().split():
                 continue
@@ -374,11 +389,14 @@ def read_pages(client):
                 failures.append(f"Invalid continuation at {url}")
                 continue
             continuations.add(url, target)
+            required_targets.add(target)
             if target not in pages and target not in pending:
                 pending.append(target)
         for target in discovery_links(root, url, failures):
             if target not in pages and target not in pending:
                 pending.append(target)
+    for target in sorted(required_targets - complete_pages):
+        failures.append(f"Missing continuation at {target}")
     if failures:
         raise RuntimeError("Incomplete scan: " + "; ".join(dict.fromkeys(failures)))
     try:
@@ -472,7 +490,7 @@ def parse_inventory(pages):
     groups = {}
     for url, root in pages.items():
         path = urllib.parse.urlsplit(url).path
-        if not path.startswith(MEMBERSHIP_PATHS):
+        if not path.startswith(MEMBERSHIP_PATHS) or POLICY_PATH.search(path):
             continue
         blocks = programme_blocks(root)
         title = next(text for tag, text in blocks if tag == "h1")
