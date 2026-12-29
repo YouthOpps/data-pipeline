@@ -65,10 +65,10 @@ def format_records(intakes, previous, checked):
                 "is a separate step."
             ),
         }
-        if status == "expired":
-            record.update(old, deadline=closing, status=status)
         content = {key: value for key, value in old.items()
                    if key not in TIMESTAMPS}
+        if status == "expired":
+            record.update(content, deadline=closing, status=status)
         record.update(
             created_at=old.get("created_at", stamp),
             first_seen_at=old.get("first_seen_at", stamp),
