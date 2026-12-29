@@ -27,7 +27,11 @@ A year in a title does not establish an application window.
 
 The [Ernst Mach FH FAQ](https://oead.at/en/study-research-teaching/overview-grants-and-scholarships/ernst-mach-grant/faq-ernst-mach-grant-fachhochschule)
 provides the exchange call's eligibility and closing instant. The adapter
-converts the stated CET time to UTC and excludes the call at expiry.
+converts the stated CET or CEST time to UTC. The closing instant governs
+expiry. Vienna time applies to date-only deadlines.
+Previously published calls stay marked as expired for six calendar months
+after their deadline. A renewed call replaces the expired entry. Calls
+first encountered after their deadline are excluded.
 Standing programme information leaves application status unknown.
 
 ## Refresh
