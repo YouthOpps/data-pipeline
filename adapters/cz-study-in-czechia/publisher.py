@@ -6,6 +6,7 @@ import gzip
 import re
 import ssl
 import time
+import zlib
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request
@@ -147,13 +148,17 @@ class Portal(Client):
                         body = response.read()
                         if headers.get("Content-Encoding") == "gzip":
                             body = gzip.decompress(body)
-                    except (OSError, HTTPException, EOFError) as error:
-                        if not attempt and not isinstance(error, ssl.SSLError):
+                    except (OSError, HTTPException, EOFError, zlib.error) as error:
+                        if status == 429:
+                            # The quota response still governs an unreadable body.
+                            body = b""
+                        elif not attempt and not isinstance(error, ssl.SSLError):
                             print(f"Incomplete response at {path}, paced retry")
                             continue
-                        raise DetailUnavailable(
-                            f"{path}: incomplete response"
-                        ) from error
+                        else:
+                            raise DetailUnavailable(
+                                f"{path}: incomplete response"
+                            ) from error
                 markup = re.sub(
                     rb"<(script|style|template)\b[^>]*>.*?</\1\s*>",
                     b" ", body, flags=re.I | re.S,
