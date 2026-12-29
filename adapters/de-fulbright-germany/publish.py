@@ -13,15 +13,36 @@ def format_records(calls, previous, now, identity_dates=None):
     checked = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     records = []
     for call in calls:
-        status = "expired" if expired(call["deadline"], now) else call["status"]
         identity = sha256(f"{SOURCE}|{URL}".encode()).hexdigest()[:24]
-        old = next((r for r in previous if r["id"] == identity),
-                   identity_dates or {})
+        old = next((r for r in previous if r["id"] == identity), {})
+        dates = identity_dates or {}
+        deadline = call["deadline"]
+        status = "expired" if expired(deadline, now) else call["status"]
+        if status == "expired":
+            # The programme URL is shared by successive application rounds.
+            start = call.get("application_start")
+            previous_start = dates.get("application_start")
+            if not old:
+                continue
+            if start and previous_start and start != previous_start:
+                continue
+            if not deadline:
+                if not start or start != previous_start:
+                    continue
+                if not old.get("deadline"):
+                    continue
+                record = dict(old, status="expired", last_seen_at=checked,
+                              last_checked_at=checked)
+                if old["status"] != "expired":
+                    record["updated_at"] = checked
+                records.append(record)
+                continue
+        old = old or dates
         record = dict(
             id=identity, title=call["title"], url=URL, source=SOURCE,
             source_url=URL, published_at=None, summary=call["summary"],
             summary_language="de", tags=["programme-overview"],
-            location=None, deadline=call["deadline"], language="de/en",
+            location=None, deadline=deadline, language="de/en",
             category="scholarships", categories=["scholarships"],
             kind="programme-overview", host_countries=["US"],
             eligible_countries=["DE"], publisher_country="DE",
@@ -57,10 +78,15 @@ def publish(directory):
             old = data_source.read(SOURCE, baseline, "data.json", [])
             dates = previous.get("programme_dates", {})
             records = format_records(result["calls"], old, now, dates)
+            start = dates.get("application_start")
+            if records:
+                start = result["calls"][0].get("application_start")
             for record in records or old:
                 if record["url"] == URL:
                     dates = {key: record[key] for key in
                              ("first_seen_at", "created_at")}
+                    if start:
+                        dates["application_start"] = start
             files["data.json"] = records
             message = "Read one programme"
         except Exception as error:
