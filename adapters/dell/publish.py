@@ -4,13 +4,20 @@ from collections import Counter
 from datetime import datetime, timezone
 import re
 
-from adapters.dell.get_data import SITE, track
+from adapters.dell.get_data import CLOSURE, SITE, classify
 from common import data_source, timing
 
 SOURCE = 'dell'
 ATTRIBUTION = 'Dell Technologies official early-career job listings'
 TIMESTAMPS = {'created_at', 'updated_at', 'first_seen_at', 'last_seen_at',
               'last_checked_at'}
+NOTICE = rf'(?:\({CLOSURE.pattern}\)|\[{CLOSURE.pattern}\]|{CLOSURE.pattern})'
+TITLE_CLOSURE = re.compile(
+    rf'^\s*{NOTICE}(?:\s*[-–—:]\s*)?|(?:\s*[-–—:]\s*)?{NOTICE}\s*$', re.I)
+
+
+def normalized_title(title):
+    return ' '.join(title.split()).casefold()
 
 
 def posting_date(value, closing=False):
@@ -41,15 +48,30 @@ def format_records(jobs, previous, now):
             continue
         identifier = 'dell-' + key
         old = prior.get(identifier, {})
-        category = track(job)
-        deadline = (posting_date(job['PostingEndDate'], closing=True)
-                    if old or category else None)
-        if deadline and datetime.fromisoformat(deadline) <= now:
+        category, closed = classify(job)
+        if closed:
+            title = TITLE_CLOSURE.sub('', job['Title'])
+            if (category != old.get('category')
+                    or normalized_title(title) != normalized_title(old['title'])):
+                counts['closed'] += 1
+                continue
+            deadline = (posting_date(job.get('PostingEndDate'), closing=True)
+                        or old.get('deadline'))
+            if not deadline:
+                counts['closed'] += 1
+                continue
+        else:
+            deadline = (posting_date(job['PostingEndDate'], closing=True)
+                        if old or category else None)
+        if deadline and (closed or datetime.fromisoformat(deadline) <= now):
             counts['expired'] += 1
-            if old and deadline != old.get('deadline'):
+            if old and (closed or deadline != old.get('deadline')):
+                changed = (old.get('status') != 'expired'
+                           or deadline != old.get('deadline'))
                 records.append(dict(
                     old, status='expired', deadline=deadline,
-                    updated_at=checked, last_checked_at=checked))
+                    updated_at=checked if changed else old['updated_at'],
+                    last_checked_at=checked))
             continue
         if not category:
             counts['other title or pool'] += 1
