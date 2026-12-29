@@ -13,9 +13,13 @@ def format_records(records, old, attempt, checked):
     seen = set()
     for record in records:
         key = record["id"]
-        if record["status"] == "expired" and (
-                key not in prior or not record["deadline"]):
-            continue
+        before = prior.get(key, {})
+        if record["status"] == "expired":
+            if not before:
+                continue
+            record["deadline"] = record["deadline"] or before.get("deadline")
+            if not record["deadline"]:
+                continue
         if not key or key in seen:
             raise ValueError("Missing or duplicate DZS identity")
         seen.add(key)
@@ -33,7 +37,6 @@ def format_records(records, old, attempt, checked):
             value = datetime.fromisoformat(deadline)
             if value.tzinfo is None and deadline != value.date().isoformat():
                 raise ValueError("Ambiguous opportunity deadline")
-        before = prior.get(key, {})
         same = {k: v for k, v in before.items() if k not in temporal} == {
             k: v for k, v in record.items() if k not in temporal
         }

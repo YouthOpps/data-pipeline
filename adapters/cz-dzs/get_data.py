@@ -31,6 +31,10 @@ ATTRIBUTION = (
 )
 
 
+class StopCollection(RuntimeError):
+    """Further requests are unsafe or outside the remaining budget."""
+
+
 class Budget(RateLimit):
     """Keep family floors even when the publisher supplies a quota."""
 
@@ -48,10 +52,13 @@ class Budget(RateLimit):
             delay = resume - time.time()
             if delay > 0:
                 if time.monotonic() + delay + 90 > self.collect_until:
-                    raise RuntimeError(f"Inventory deferred until {resume}")
+                    raise StopCollection(f"Inventory deferred until {resume}")
                 time.sleep(delay)
         self.explicit_delay = False
-        super().wait(inventory)
+        try:
+            super().wait(inventory)
+        except RuntimeError as error:
+            raise StopCollection(str(error)) from error
 
     def complete(self, inventory, transport_error=False):
         super().complete(inventory, transport_error)
@@ -94,29 +101,37 @@ class Publisher(Client):
         for attempt in range(2):
             self.limiter.wait(inventory)
             print(f"GET {path} (attempt {attempt + 1})", flush=True)
+            status = None
             try:
                 try:
                     response = self.opener.open(request, timeout=90)
                 except HTTPError as error:
                     response = error
-                except (OSError, HTTPException) as error:
-                    reason = getattr(error, "reason", error)
-                    if attempt or isinstance(reason, ssl.SSLError):
-                        raise RuntimeError(
-                            f"{path}: {type(reason).__name__}"
-                        ) from error
-                    continue
                 with response:
                     status, headers = response.status, response.headers
                     self.limiter.observe(status, headers)
                     if status in (401, 403, 451):
                         raise Blocked(f"HTTP {status} at {path}")
+                    if headers.get("cf-mitigated") == "challenge":
+                        raise Blocked(f"Publisher challenge at {path}")
                     body = response.read()
                     if headers.get("Content-Encoding") == "gzip":
                         body = gzip.decompress(body)
+            except (OSError, HTTPException, EOFError) as error:
+                reason = getattr(error, "reason", error)
+                message = f"{path}: {type(reason).__name__}"
+                if isinstance(reason, ssl.SSLError):
+                    raise StopCollection(message) from error
+                if attempt and status == 429:
+                    raise StopCollection(
+                        f"HTTP 429 at {path} — publisher cooldown"
+                    ) from error
+                if attempt:
+                    raise AdapterError(message, "fetch") from error
+                continue
             finally:
                 self.limiter.complete(inventory)
-            if headers.get("cf-mitigated") == "challenge" or re.search(
+            if re.search(
                 rb"<(?:title|h1)\b[^>]*>\s*(?:access denied|request blocked|"
                 rb"verify (?:that )?you are human|checking your browser|"
                 rb"just a moment|attention required|human verification)|"
@@ -126,6 +141,8 @@ class Publisher(Client):
             if not attempt and (status == 429 or 500 <= status < 600):
                 print(f"HTTP {status} {path}, waiting before retry")
                 continue
+            if status == 429:
+                raise StopCollection(f"HTTP 429 at {path} — publisher cooldown")
             return status, headers, body
 
 
@@ -327,20 +344,37 @@ def read_pages(client, pages):
                 provider.check_robots(provider.check_access())
                 client.limiter.robots_delay = max(delay, provider.rules.delay)
             current = provider
-        root = document_root(current.get(url, inventory)[0])
-        if inventory:
-            one(nodes(root, "main"), "inventory body")
-        return root
+        try:
+            root = document_root(current.get(url, inventory)[0])
+            if inventory or current is client:
+                description = "inventory body" if inventory else "event main"
+                one(nodes(root, "main"), description)
+            return root
+        except (Blocked, StopCollection):
+            raise
+        except (RuntimeError, ValueError, LookupError) as error:
+            path = urllib.parse.urlsplit(url).path
+            reason = str(error) if isinstance(error, RuntimeError) else (
+                type(error).__name__
+            )
+            gaps.append(f"{path}: {reason}")
+            print(f"Unresolved page: {gaps[-1]}")
+            return None
 
     provider = None
+    gaps = []
     pages.update(hubs={}, events={}, delegated={}, owners={})
     pending = list(seeds)
     pagination = set()
+    visited = set()
     while pending:
         url = pending.pop(0)
-        if url in pages["hubs"]:
+        if url in visited:
             continue
+        visited.add(url)
         root = read_html(url, True)
+        if root is None:
+            continue
         pages["hubs"][url] = root
         for anchor in nodes(root, "a"):
             href = anchor.attrs.get("href")
@@ -354,7 +388,9 @@ def read_pages(client, pages):
                     and parsed.path == urllib.parse.urlsplit(url).path):
                 next_url = public_url(target)
                 if next_url in pagination or next_url in pages["hubs"]:
-                    raise AdapterError("Repeated inventory cursor: " + url)
+                    gaps.append("Repeated inventory cursor: "
+                                + urllib.parse.urlsplit(url).path)
+                    continue
                 pagination.add(next_url)
                 if next_url not in pending:
                     pending.append(next_url)
@@ -376,7 +412,8 @@ def read_pages(client, pages):
             for item in nodes(root, "li", "accordion"):
                 if not any(training_link(link) or "/udalost/" in link
                            for _, link in links(item, url)):
-                    raise AdapterError("Unresolved NET offer: " + url)
+                    gaps.append("Unresolved NET offer: "
+                                + urllib.parse.urlsplit(url).path)
         for _, target in links(root, url):
             parsed = urllib.parse.urlsplit(target)
             if (
@@ -389,6 +426,8 @@ def read_pages(client, pages):
                 delegated_urls[public_url(target)] = url
     for url, owner in sorted(own_urls.items()):
         root = read_html(url)
+        if root is None:
+            continue
         pages["events"][url] = root
         pages["owners"][url] = owner
         for _, target in links(one(nodes(root, "main"), "event main"), url):
@@ -396,13 +435,18 @@ def read_pages(client, pages):
                 clean = public_url(target)
                 delegated_urls[clean] = url
     for url, owner in sorted(delegated_urls.items()):
-        pages["delegated"][url] = read_html(url)
+        root = read_html(url)
+        if root is None:
+            continue
+        pages["delegated"][url] = root
         pages["owners"][url] = owner
     print(
         f"Discovery: {len(pages['hubs'])} programme/call pages; "
         f"{len(pages['events'])} DZS event details; "
         f"{len(pages['delegated'])} delegated details",
     )
+    if gaps:
+        raise AdapterError(f"{len(gaps)} inventory gaps. {gaps[0]}")
     return pages
 
 
