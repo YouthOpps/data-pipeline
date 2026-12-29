@@ -1,6 +1,6 @@
 """Format a complete WBI refresh and publish its source pair."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from urllib.parse import urlsplit
 
 from common import data_source
@@ -17,6 +17,8 @@ TIMESTAMPS = {
 
 def format_records(records, previous, attempt, checked):
     prior = {row["id"]: row for row in previous}
+    now = datetime.fromisoformat(checked)
+    today = now.astimezone(data_source.LATEST_DAY).date()
     result = {}
     for row in records:
         path = urlsplit(row["url"]).path
@@ -30,10 +32,14 @@ def format_records(records, previous, attempt, checked):
             except ValueError as error:
                 raise ValueError(f"{path}: invalid deadline") from error
             if end.tzinfo is None:
-                end = end.replace(tzinfo=timezone.utc) + timedelta(hours=36)
-            if datetime.fromisoformat(checked) >= end:
+                elapsed = today > end.date()
+            else:
+                elapsed = now >= end
+            if elapsed:
                 print("Expired", row["id"], deadline)
-                continue
+                if row["id"] not in prior:
+                    continue
+                row = dict(row, status="expired")
         key = row["id"]
         if key in result:
             raise ValueError(f"{path}: duplicate WBI opportunity identity")
@@ -94,11 +100,13 @@ def publish(attempt, timing, records=None, failure=None):
         metadata.update(
             status="success", state="success", last_success_at=attempt,
             last_checked_at=checked, record_count=len(result), error=None,
-            message=f"Collected {len(result)} WBI opportunities",
+            message="WBI inventory complete",
         )
     files["metadata.json"] = metadata
-    print("Published", metadata["record_count"], data_source.commit(
-        SOURCE_ID, baseline, files
-    ))
+    revision = data_source.commit(
+        SOURCE_ID, baseline, files,
+        date_zone=None if failure else data_source.LATEST_DAY,
+    )
+    print("Published", files["metadata.json"]["record_count"], revision)
     if format_failed:
         raise SystemExit(1)

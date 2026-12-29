@@ -699,6 +699,10 @@ class AdapterError(RuntimeError):
     """The publisher inventory cannot be safely reconciled."""
 
 
+class PageError(RuntimeError):
+    """A required page failed independently of publisher access or pacing."""
+
+
 def utc_now():
     return (
         datetime.now(timezone.utc)
@@ -749,21 +753,30 @@ def get_data(client, pages=None):
     if pages is None:
         pages = {}
     pending = list(_WBI_DYNAMIC_ROOTS)
+    attempted = set()
     visited, seen_pages, candidates = set(), set(), set()
+    failures = []
     while pending:
         url = pending.pop(0)
-        if url in visited:
+        if url in attempted:
             continue
-        root = client.page(url, True)
-        details, following = wbi_inventory_page(root, url)
+        attempted.add(url)
+        try:
+            root = client.page(url, True)
+            details, following = wbi_inventory_page(root, url)
+        except (PageError, AdapterError) as error:
+            path = urllib.parse.urlsplit(url).path
+            failures.append(f"Inventory {path}: {error}")
+            continue
         print(url, len(details), following)
         page_key = (urllib.parse.urlsplit(url).path, tuple(details))
         if page_key in seen_pages:
-            raise AdapterError("Repeated WBI inventory page")
+            failures.append(f"Repeated WBI inventory page: {page_key[0]}")
+            continue
         seen_pages.add(page_key)
         visited.add(url)
         candidates.update(details)
-        pending.extend(target for target in following if target not in visited)
+        pending.extend(target for target in following if target not in attempted)
     for root_url in _WBI_DYNAMIC_ROOTS:
         path = urllib.parse.urlsplit(root_url).path
         indices = {
@@ -771,12 +784,11 @@ def get_data(client, pages=None):
                 .get("page", ["0"])[0])
             for url in visited if urllib.parse.urlsplit(url).path == path
         }
-        if indices != set(range(max(indices) + 1)):
-            raise AdapterError("Incomplete WBI page sequence")
+        if not indices or indices != set(range(max(indices) + 1)):
+            failures.append(f"Incomplete WBI page sequence: {path}")
     # Tournesol remains an actual public programme outside the bourses filter.
     candidates.add(_WBI_TOURNESOL_URL)
     dispositions = []
-    failures = []
     checked_at = utc_now()
     for url in sorted(candidates):
         expired = wbi_expiry_disposition(url, checked_at)
@@ -785,14 +797,10 @@ def get_data(client, pages=None):
         else:
             try:
                 pages[url] = client.page(url)
-            except RuntimeError as error:
-                if not str(error).startswith(
-                    ("HTTP 5", "HTTP 404", "HTTP 410")
-                ):
-                    raise
-                failures.append(str(error))
+            except PageError as error:
+                failures.append(f"Detail: {error}")
     if failures:
-        raise AdapterError("Incomplete WBI details: " + ", ".join(failures))
+        raise AdapterError("Incomplete WBI scan: " + ", ".join(failures))
 
     records = wbi_complete_records(pages)
     print(json.dumps({
