@@ -9,7 +9,7 @@ import re
 import ssl
 import time
 from urllib.error import HTTPError
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import Request
 from xml.etree import ElementTree
 
@@ -63,7 +63,7 @@ class Pacing(RateLimit):
 
 
 class Cisco(Client):
-    """Read error bodies before retrying and never replay a failed read."""
+    """Inspect responses for challenges before any paced retry."""
 
     def __init__(self):
         super().__init__(WEBSITE_URL)
@@ -115,7 +115,9 @@ class Cisco(Client):
                         rb"request blocked|checking your browser|captcha",
                         body, re.I):
                     raise Blocked(f"Publisher challenge at {path}")
-                if attempt or not (status == 429 or 500 <= status < 600):
+                missing = status == 404 and path != "/robots.txt"
+                if attempt or not (
+                        missing or status == 429 or 500 <= status < 600):
                     return status, headers, body
                 print("HTTP", status, path, "retry after",
                       self.limiter.retry_at, flush=True)
@@ -131,7 +133,8 @@ class Cisco(Client):
 def canonical_job(url):
     parsed = urlsplit(url)
     match = re.fullmatch(
-        r"/global/en/job/CISCISGLOBAL([1-9][0-9]*)EXTERNALENGLOBAL/([^/]+)",
+        r"/global/en/job/CISCISGLOBAL([1-9][0-9]*)EXTERNALENGLOBAL"
+        r"(?:/[^/]+)?/?",
         parsed.path,
     )
     if (parsed.scheme != "https" or parsed.netloc != HOST or not match or
@@ -157,41 +160,43 @@ def locations(client, url, kind):
         if item.tag != child or len(nodes) != 1 or not nodes[0].text:
             raise ValueError("Invalid Cisco sitemap entry")
         entries.append(nodes[0].text.strip())
-    if (root.tag != namespace + kind or not entries or
-            len(entries) != len(set(entries))):
+    if root.tag != namespace + kind or not entries:
         raise ValueError("Invalid Cisco sitemap")
     print(url, len(entries), flush=True)
-    return entries
+    return list(dict.fromkeys(entries))
 
 
 def catalog(client):
     partitions = locations(client, SOURCE_URL, "sitemapindex")
-    urls = set()
     jobs = {}
+    errors = 0
     for partition in partitions:
         if not re.fullmatch(
                 r"https://careers\.cisco\.com/global/en/sitemap\d+\.xml",
                 partition):
-            raise ValueError("Unexpected Cisco sitemap partition")
-        for url in locations(client, partition, "urlset"):
-            parsed = urlsplit(url)
-            if (parsed.scheme != "https" or parsed.netloc != HOST or
-                    parsed.query or parsed.fragment or
-                    not (parsed.path == "/global/en" or
-                         parsed.path.startswith("/global/en/"))):
-                raise ValueError("Unexpected Cisco sitemap destination")
-            if url in urls:
+            print("Unexpected Cisco sitemap partition", flush=True)
+            errors += 1
+            continue
+        try:
+            urls = locations(client, partition, "urlset")
+        except Blocked:
+            raise
+        except (RuntimeError, ValueError, ElementTree.ParseError) as error:
+            print("Partition", urlsplit(partition).path, type(error).__name__)
+            errors += 1
+            continue
+        for url in urls:
+            if "/global/en/job/" not in url:
                 continue
-            urls.add(url)
-            if parsed.path.startswith("/global/en/job/"):
+            try:
                 key = canonical_job(url)
-                if key in jobs:
-                    raise ValueError("Conflicting Cisco job URLs")
-                jobs[key] = url
-    if not jobs:
-        raise ValueError("No identifiable Cisco jobs")
-    print("Unique URLs", len(urls), "jobs", len(jobs), flush=True)
-    return partitions, urls, jobs
+            except ValueError:
+                print("Unrecognized Cisco job URL", flush=True)
+                errors += 1
+                continue
+            jobs.setdefault(key, set()).add(url)
+    print("Cisco jobs", len(jobs), "sitemap errors", errors, flush=True)
+    return jobs, bool(jobs) and not errors
 
 
 class Pagination(HTMLParser):
@@ -211,18 +216,26 @@ class Pagination(HTMLParser):
             self.next = attrs["href"]
 
 
-def entry_pass(client, jobs):
-    """Read one complete sequence of advertised search pages."""
+def entry_pass(client):
+    """Follow advertised pages and measure coverage against current facets."""
     url = ENTRY_URL
     visited = set()
     selected = set()
+    seen = set()
     rows = 0
-    expected = None
+    counts = None
+    changed = False
     while url:
         if url in visited or url.split("?")[0] != ENTRY_URL:
             raise ValueError("Unexpected Cisco search pagination")
         visited.add(url)
-        text, _ = client.get(url, inventory=True)
+        try:
+            text, _ = client.get(url, inventory=True)
+        except Blocked:
+            raise
+        except (RuntimeError, ValueError) as error:
+            print("Cisco search page", len(visited), type(error).__name__)
+            return selected, seen, counts, False
         match = re.search(r"phApp\.ddo\s*=\s*", text)
         if not match:
             raise ValueError("Missing Cisco search data")
@@ -234,68 +247,91 @@ def entry_pass(client, jobs):
         countries = next(
             facet["value"] for facet in result["data"]["aggregations"]
             if facet["field"] == "country")
-        counts = (result["totalHits"],
-                  countries.get("United States of America", 0))
-        if expected and counts != expected:
-            raise ValueError("Cisco search counts changed")
-        expected = counts
+        current = (result["totalHits"],
+                   countries.get("United States of America", 0))
+        changed |= counts is not None and counts != current
+        counts = current
         rows += len(items)
         for item in items:
             key = str(item["reqId"])
-            if key not in jobs or str(item["jobId"]) != key:
-                raise ValueError("Cisco search identity differs from sitemap")
+            if (not re.fullmatch(r"[1-9][0-9]*", key) or
+                    str(item["jobId"]) != key):
+                raise ValueError("Invalid Cisco search identity")
+            seen.add(key)
             if ("United States" in item["country"] or any(
                     "United States" in place
                     for place in item["multi_location"])):
                 selected.add(key)
-        url = Pagination(text).next
-    print("Entry-level rows", rows, "US IDs", len(selected),
-          "expected", expected)
-    if rows != expected[0]:
-        raise ValueError("Incomplete Cisco entry-level search")
-    return selected, expected
+        next_page = Pagination(text).next
+        url = urljoin(url, next_page) if next_page else None
+    print("Entry-level pages", len(visited), "rows", rows, "distinct", len(seen),
+          "US IDs", len(selected), "expected", counts, "changed", changed)
+    return selected, seen, counts, not changed and rows == counts[0]
 
 
-def entry_jobs(client, jobs):
-    """Reconcile shifting search results against the US facet and sitemap."""
-    selected, expected = entry_pass(client, jobs)
-    if len(selected) < expected[1]:
-        second, counts = entry_pass(client, jobs)
-        if counts != expected:
-            raise ValueError("Cisco search counts changed between passes")
-        selected.update(second)
-    if len(selected) != expected[1]:
-        raise ValueError("Unreconciled Cisco entry-level search results")
-    print("Reconciled US requisitions", len(selected))
-    return selected
+def candidates(jobs, entry, known):
+    return {
+        key for key, urls in jobs.items()
+        if key in known or key in entry or any(
+            url.rstrip("/").endswith(f"/CISCISGLOBAL{key}EXTERNALENGLOBAL")
+            or youth_title(unquote(url.rstrip("/").rsplit("/", 1)[1]))
+            for url in urls)
+    }
+
+
+def fetch_candidates(client, jobs, required, details, attempted):
+    """Try advertised aliases independently, retaining successful details."""
+    for key in sorted(required - details.keys()):
+        for url in sorted(jobs[key] - attempted):
+            attempted.add(url)
+            try:
+                details[key] = (url, client.get(url)[0])
+                break
+            except Blocked:
+                raise
+            except (RuntimeError, ValueError, OSError, HTTPException) as error:
+                print("Cisco detail", key, type(error).__name__, flush=True)
 
 
 def get_data(client, previous=()):
-    """Reconcile the opening and closing inventory around all details."""
-    opening = catalog(client)
+    """Reconcile rotating search pages and the latest complete sitemap."""
+    jobs, catalog_complete = catalog(client)
     known = {row["id"].removeprefix("cisco-") for row in previous}
-    entry = entry_jobs(client, opening[2])
-    candidates = {
-        key: url for key, url in opening[2].items()
-        if key in known or key in entry or
-        youth_title(unquote(url.rsplit("/", 1)[1]))
-    }
-    print("Candidates", len(candidates), flush=True)
     details = {}
-    errors = []
-    for key, url in candidates.items():
-        try:
-            details[key] = (url, client.get(url)[0], key in entry)
-        except Blocked:
-            raise
-        except (RuntimeError, OSError, HTTPException, ValueError) as error:
-            print(url, type(error).__name__, flush=True)
-            errors.append(key)
-    closing = catalog(client)
-    if opening[0] != closing[0] or opening[2] != closing[2]:
-        raise ValueError("Cisco job inventory changed during collection")
-    print("Other URLs added", len(closing[1] - opening[1]),
-          "removed", len(opening[1] - closing[1]))
-    if errors:
-        raise ValueError(f"Unresolved Cisco details: {errors}")
-    return details
+    attempted = set()
+    for attempt in range(1, 5):
+        selected, seen, counts, complete = entry_pass(client)
+        required = candidates(jobs, selected, known)
+        fetch_candidates(client, jobs, required, details, attempted)
+        missing = seen - jobs.keys()
+        print("Search pass", attempt, "US IDs", len(selected),
+              "missing from sitemap", sorted(missing), "details", len(details))
+        covered = complete and len(selected) == counts[1] and not missing
+        if catalog_complete and not missing and not covered:
+            continue
+        closing, valid = catalog(client)
+        if not valid:
+            catalog_complete = False
+            continue
+        if catalog_complete and closing == jobs and covered:
+            break
+        print("Cisco sitemap added", len(closing.keys() - jobs.keys()),
+              "removed", len(jobs.keys() - closing.keys()))
+        if closing == jobs and catalog_complete:
+            continue
+        jobs = closing
+        catalog_complete = True
+        details = {key: value for key, value in details.items()
+                   if value[0] in jobs.get(key, ())}
+        fetch_candidates(client, jobs, candidates(jobs, set(), known),
+                         details, attempted)
+    else:
+        raise ValueError("Unreconciled Cisco search or sitemap coverage")
+
+    unresolved = required - details.keys()
+    if unresolved:
+        print("Unresolved Cisco detail IDs", sorted(unresolved))
+        raise ValueError(f"Unresolved Cisco details: {len(unresolved)}")
+    print("Reconciled US requisitions", len(selected), "details", len(details))
+    return {key: (url, body, key in selected)
+            for key, (url, body) in details.items() if key in required}
