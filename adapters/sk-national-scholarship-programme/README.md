@@ -39,7 +39,8 @@ the binding Slovak conditions. Copyright/footer alone is not treated as an
 additional permission gate.
 
 All official SAIA-family origins, robots, redirects and retries share one
-process-locked publisher allowance: at least 12.1 seconds between physical starts and
+process-locked publisher allowance: at least 12.2 seconds after each response
+closes before the next request, including redirects and retries, and
 no more than five starts in any rolling 60 seconds. The state directory is publisher-wide (`saia-publisher-pacing-<uid>`); both
 legacy `saia.sk` and `scholarships.sk` hash-key inodes are locked in sorted
 order and receive the MAX-merged state across `scholarships.sk`, `stipendia.sk`, `saia.sk` and its
