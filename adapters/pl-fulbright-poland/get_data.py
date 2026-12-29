@@ -9,6 +9,7 @@ import time
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request
+import zlib
 
 from common import timing
 from common.http_access import Client, USER_AGENT
@@ -18,6 +19,10 @@ from common.robots import Blocked
 WEBSITE_URL = "https://fulbright.edu.pl/"
 OUTGOING_URL = WEBSITE_URL + "stypendia-do-usa/"
 INCOMING_URL = WEBSITE_URL + "amerykanie-w-polsce/"
+
+
+class PublisherDeferred(RuntimeError):
+    """The publisher budget prevents further requests in this run."""
 
 
 class PublisherLimit(RateLimit):
@@ -36,7 +41,10 @@ class PublisherLimit(RateLimit):
             self.retry_at = max(
                 self.retry_at, self.inventory_at + self.inventory_gap
             )
-        super().wait(inventory)
+        try:
+            super().wait(inventory)
+        except RuntimeError as error:
+            raise PublisherDeferred(str(error)) from error
 
     def complete(self, inventory, transport_error=False):
         super().complete(inventory, transport_error)
@@ -102,14 +110,11 @@ class Commission(Client):
                 if not attempt and (status == 429 or 500 <= status < 600):
                     print(f"HTTP {status} {path}, retry after publisher wait")
                     continue
+                if status == 429:
+                    raise PublisherDeferred(f"HTTP 429 at {path} — cooldown")
                 return status, headers, body
             finally:
                 self.limiter.complete(inventory)
-
-
-def directories(client):
-    client.check_robots(client.check_access())
-    return dict(read_pages(client, (OUTGOING_URL, INCOMING_URL), True))
 
 
 class Node:
@@ -184,7 +189,8 @@ def nodes(node, tag=None, class_name=None):
         for n in node.walk()
         if (tag is None or n.tag == tag)
         and (
-            class_name is None or class_name in n.attrs.get("class", "").split()
+            class_name is None
+            or class_name in (n.attrs.get("class") or "").split()
         )
     ]
 
@@ -214,103 +220,171 @@ def sections(node):
     return result
 
 
-
-def page(client, url, inventory=False):
-    document, _ = client.get(url, inventory=inventory)
-    root = PublisherHTML(document).root
-    if "CC BY-NC 4.0" not in root.text():
-        raise ValueError(f"Check publisher licence at {url}")
-    body = content(root)
-    seen = {url}
-    current = root
-    while True:
-        links = {
-            urljoin(url, link.attrs["href"])
-            for link in current.walk()
-            if link.tag in ("link", "a")
-            and ("next" in link.attrs.get("rel", "").split()
-                 or "next" in link.attrs.get("class", "").split())
-        }
-        if not links:
-            return root
-        url = one(links, "next page")
-        if url in seen:
-            raise ValueError("Repeated publisher page")
-        seen.add(url)
-        document, _ = client.get(url, inventory=True)
-        current = PublisherHTML(document).root
-        if "CC BY-NC 4.0" not in current.text():
-            raise ValueError(f"Check publisher licence at {url}")
-        body.children.extend(content(current).children)
+def link_url(link, base):
+    href = (link.attrs.get("href") or "").strip()
+    if not href or re.search(r"[\s\x00-\x1f\x7f]", href):
+        return None
+    try:
+        return urljoin(base, href)
+    except ValueError:
+        return None
 
 
-def programmes(root):
+def next_pages(root, url, errors):
+    links = set()
+    for link in root.walk():
+        if link.tag not in ("link", "a"):
+            continue
+        if not any("next" in (link.attrs.get(key) or "").split()
+                   for key in ("rel", "class")):
+            continue
+        target = link_url(link, url)
+        if target:
+            links.add(target)
+        else:
+            errors.append("Invalid next page")
+    if len(links) > 1:
+        errors.append("Conflicting next pages")
+    return links
+
+
+def menu_destination(url):
+    return urlsplit(url)._replace(query="", fragment="").geturl().rstrip("/")
+
+
+def programme_target(url, errors):
+    if url:
+        parts = urlsplit(url)
+        path = parts.path.strip("/")
+        if url.startswith(WEBSITE_URL) and path:
+            if path == "graduate-student-award":
+                path = "graduate-student"
+            target = WEBSITE_URL + path + "/"
+            if parts.query or parts.fragment:
+                target = url
+            return path, target
+    errors.append("Invalid programme destination")
+    return None
+
+
+def programmes(root, errors):
     """Use the programme submenu, excluding news and alumni cards."""
-    paths = set()
+    targets = set()
     has_outgoing = False
     for menu in nodes(root, "li", "menu-item-has-children"):
         links = nodes(menu, "a")
         if not links:
             continue
-        parent = urljoin(WEBSITE_URL, links[0].attrs["href"]).rstrip("/")
+        parent = link_url(links[0], WEBSITE_URL)
+        if not parent:
+            continue
+        parent = menu_destination(parent)
         if parent not in (OUTGOING_URL.rstrip("/"),
                           WEBSITE_URL + "dla-instytucji"):
             continue
         if parent == OUTGOING_URL.rstrip("/"):
             has_outgoing = True
         for link in links[1:]:
-            url = urljoin(WEBSITE_URL, link.attrs["href"]).rstrip("/")
-            if url in (parent, INCOMING_URL.rstrip("/"),
-                       WEBSITE_URL + "dla-instytucji",
-                       "https://educationusa.pl"):
+            url = link_url(link, WEBSITE_URL)
+            if not url:
+                errors.append("Invalid programme link")
                 continue
-            if url == "https://topminds.pl":
-                paths.add("topminds")
+            destination = menu_destination(url)
+            if destination in (parent, INCOMING_URL.rstrip("/"),
+                               WEBSITE_URL + "dla-instytucji",
+                               "https://educationusa.pl"):
                 continue
-            if not url.startswith(WEBSITE_URL):
-                raise ValueError("Unexpected external programme")
-            path = url.removeprefix(WEBSITE_URL)
-            paths.add("graduate-student" if path == "graduate-student-award"
-                      else path)
-    if not paths or not has_outgoing:
-        raise ValueError("Missing programme navigation")
+            if destination == "https://topminds.pl":
+                targets.add(("topminds", WEBSITE_URL + "topminds/"))
+                continue
+            target = programme_target(url, errors)
+            if target:
+                targets.add(target)
+    if not targets or not has_outgoing:
+        errors.append("Missing programme navigation")
     for section in nodes(content(root), class_name="cnvs-block-section"):
         headings = nodes(section, "h3")
         if not any("Award" in h.text() for h in headings):
             continue
-        cards = nodes(section, "a", "wp-block-button__link")
-        if len(cards) != len(headings):
-            raise ValueError("Incomplete programme cards")
-        for link in cards:
-            url = urljoin(WEBSITE_URL, link.attrs["href"])
-            if not url.startswith(WEBSITE_URL):
-                raise ValueError("Unexpected programme card destination")
-            paths.add(url.removeprefix(WEBSITE_URL).strip("/"))
-    return paths
+        cards = []
+        for node in section.walk():
+            if node.tag == "h3":
+                cards.append((node.text(), set()))
+            elif node.tag == "a" and "wp-block-button__link" in (
+                node.attrs.get("class") or ""
+            ).split():
+                target = programme_target(link_url(node, WEBSITE_URL), errors)
+                if target:
+                    targets.add(target)
+                    if cards:
+                        cards[-1][1].add(target[0])
+                    else:
+                        errors.append("Unmatched programme card")
+        matched = {}
+        for title, destinations in cards:
+            if not title or len(destinations) != 1:
+                errors.append("Unresolved programme card")
+                continue
+            path = next(iter(destinations))
+            if matched.setdefault(path, title) != title:
+                errors.append("Conflicting programme headings")
+    return targets
 
 
 def get_data(client, inventory=None):
     """Yield each complete programme and the incoming directory."""
+    errors = []
     if inventory is None:
-        inventory = directories(client)
-    paths = set()
-    for root in inventory.values():
-        paths.update(programmes(root))
-    yield INCOMING_URL, inventory[INCOMING_URL]
-    urls = (WEBSITE_URL + path + "/" for path in sorted(paths))
-    yield from read_pages(client, urls, False)
+        client.check_robots(client.check_access())
+        inventory = read_pages(
+            client, (OUTGOING_URL, INCOMING_URL), True, errors
+        )
+    else:
+        inventory = inventory.items()
+    targets = set()
+    for url, root in inventory:
+        targets.update(programmes(root, errors))
+        if url == INCOMING_URL:
+            yield url, root
+    identities = {url: WEBSITE_URL + path + "/" for path, url in sorted(targets)}
+    for url, root in read_pages(client, identities, False, errors):
+        yield identities[url], root
+    if errors:
+        raise RuntimeError("Incomplete scan: " + ", ".join(dict.fromkeys(errors)))
 
 
-def read_pages(client, urls, inventory):
-    """Continue after isolated failures, but reject an incomplete refresh."""
-    failed = []
+def read_pages(client, urls, inventory, errors):
+    """Keep successful pages available while recording isolated failures."""
     for url in urls:
-        try:
-            yield url, page(client, url, inventory)
-        except Blocked:
-            raise
-        except (ValueError, RuntimeError, OSError, HTTPException) as error:
-            print(f"{url}: {type(error).__name__}")
-            failed.append(url)
-    if failed:
-        raise RuntimeError("Incomplete scan: " + ", ".join(failed))
+        root = None
+        pending = [url]
+        seen = {url}
+        while pending:
+            target = pending.pop()
+            try:
+                document, _ = client.get(
+                    target, inventory=inventory or target != url
+                )
+                current = PublisherHTML(document).root
+                if "CC BY-NC 4.0" not in current.text():
+                    raise ValueError("Check publisher licence")
+                for link in next_pages(current, target, errors):
+                    if link in seen:
+                        errors.append("Repeated publisher page")
+                        continue
+                    seen.add(link)
+                    pending.append(link)
+                body = content(current)
+                if target == url:
+                    root = current
+                elif root is not None:
+                    content(root).children.extend(body.children)
+            except (Blocked, PublisherDeferred):
+                raise
+            except (ValueError, RuntimeError, OSError, HTTPException,
+                    LookupError, EOFError, zlib.error) as error:
+                path = urlsplit(url).path
+                print(f"{path}: {type(error).__name__}")
+                errors.append(path)
+        if root is not None:
+            yield url, root
