@@ -294,6 +294,7 @@ def _deadline(body, checked):
         dated = [(date_match, route) for date_match, route in dated
                  if (date_match, route) not in affected or date_match.end() > match.end()]
     closed_routes = set()
+    call_closed = False
     distinct_dates = {_close(match, article_year, exam_dates) for match, _ in dated}
     multiple = separate or len(distinct_dates) > 1
     for match, clause, scope in closures:
@@ -303,7 +304,8 @@ def _deadline(body, checked):
         if reopened:
             continue
         if not scope and (not multiple or CALL_WIDE.search(clause)):
-            return None, True
+            call_closed = True
+            break
         if len(scope) == 1:
             closed_routes.update(scope)
         elif joint := JOINT_CLOSURE.search(clause):
@@ -311,18 +313,23 @@ def _deadline(body, checked):
             reopened_routes = {route for opening, _, open_scope in openings
                                if opening.start() > match.start() for route in open_scope}
             closed_routes.update(affected - reopened_routes)
-    if routes and routes <= closed_routes and all(scope for _, scope in dated):
-        return None, True
-    deadlines = {_close(match, article_year, exam_dates) for match, scope in dated
-                 if not scope or not scope <= closed_routes}
+    call_closed = call_closed or (
+        bool(routes) and routes <= closed_routes and all(scope for _, scope in dated)
+    )
+    deadlines = distinct_dates if call_closed else {
+        _close(match, article_year, exam_dates) for match, scope in dated
+        if not scope or not scope <= closed_routes
+    }
     unresolved = routes - closed_routes - {route for _, scope in dated for route in scope}
     if unresolved and separate:
-        return None, False
+        return None, call_closed
     if not deadlines or None in deadlines or UNKNOWN_CLOSING.search(body):
-        return None, False
+        return None, call_closed
     today = checked.astimezone(ZAGREB).date()
-    expired = all(closing <= checked if isinstance(closing, datetime) else closing < today
-                  for closing in deadlines)
+    expired = call_closed or all(
+        closing <= checked if isinstance(closing, datetime) else closing < today
+        for closing in deadlines
+    )
     if len(deadlines) > 1 or separate:
         return None, expired
     closing = deadlines.pop()
@@ -392,10 +399,13 @@ def _records(rows, previous, checked):
         if record_id in seen:
             continue
         seen.add(record_id)
+        old = existing.get(record_id, {})
         deadline, expired = None, False
         if row["kind"] == "opportunity":
             deadline, expired = _deadline(row["body"], now)
-        if expired:
+        if expired and not deadline:
+            deadline = old.get("deadline")
+        if expired and (not deadline or not matches):
             excluded += 1
             continue
         if not row["title"].strip() or URL_TEXT.fullmatch(row["title"]) or not row["categories"]:
@@ -408,13 +418,12 @@ def _records(rows, previous, checked):
             "deadline": deadline, "language": "en", "category": row["categories"][0],
             "categories": row["categories"], "kind": row["kind"], "host_countries": row["hosts"],
             "eligible_countries": [], "publisher_country": "HR",
-            "status": "open" if deadline else "unknown",
+            "status": "expired" if expired else "open" if deadline else "unknown",
             "classification": {
                 "method": method, "status": "classified",
                 "evidence": [ATTRIBUTION, row["url"]],
             },
         }
-        old = existing.get(record_id, {})
         same = record == {key: value for key, value in old.items() if key not in TIMES}
         record.update(created_at=old.get("created_at") or checked,
                       first_seen_at=old.get("first_seen_at") or checked,
@@ -465,5 +474,8 @@ def publish(outcome):
         meta["rate_limit_strikes"] = outcome["rate_limit_strikes"]
     if outcome.get("publisher_refusal"):
         meta["publisher_refusal"] = outcome["publisher_refusal"]
-    outcome["data_revision"] = data_source.commit(SOURCE, baseline, files)
-    outcome["stats"]["published" if success else "retained"] = count
+    if success:
+        outcome["data_revision"] = data_source.commit(SOURCE, baseline, files, date_zone=ZAGREB)
+    else:
+        outcome["data_revision"] = data_source.commit(SOURCE, baseline, files)
+    outcome["stats"]["published" if success else "retained"] = files["metadata.json"]["record_count"]

@@ -947,6 +947,25 @@ def _merge_article(prior, row):
     return row
 
 
+def _read_page(client, url, gaps, *, inventory):
+    """Defer local failures while preserving publisher-wide stops."""
+    try:
+        html, _ = client.get(url, inventory=inventory)
+        return html
+    except Blocked:
+        raise
+    except RuntimeError as error:
+        message = str(error)
+        if not re.match(r"^(?:HTTP (?:404|410|5\d\d) at /|/.* failed with )", message):
+            raise
+        if not inventory and client.response_url == url and message.startswith("HTTP 410 "):
+            print(f"Removed news article: {message}", flush=True)
+            return None
+        gaps.append(message)
+        print(f"Unresolved collection gap: {message}", flush=True)
+        return None
+
+
 def get_data(client, stats, observations):
     """Follow archive pagination and classify each complete native article."""
     visited_policies = {urljoin(WEBSITE, path) for path in POLICIES}
@@ -955,9 +974,12 @@ def get_data(client, stats, observations):
 
     rows = []
     linked = {}
+    gaps = []
     for path in ENTRIES[:-1]:
         url = urljoin(WEBSITE, path)
-        html, _ = client.get(url, inventory=True)
+        html = _read_page(client, url, gaps, inventory=True)
+        if html is None:
+            continue
         response_url = client.response_url
         root = _document(html, urlsplit(response_url).path, observations=observations)
         main, actual = _programme_article(root, path, response_url)
@@ -984,7 +1006,9 @@ def get_data(client, stats, observations):
         if page in visited:
             raise ValueError(f"News archive repeated page {page + 1}")
         visited.add(page)
-        html, _ = client.get(url, inventory=True)
+        html = _read_page(client, url, gaps, inventory=True)
+        if html is None:
+            break
         if _page_index(client.response_url) != page:
             raise ValueError(f"News archive redirected away from page {page + 1}")
         root = _document(html, f"news archive page {page + 1}", observations=observations)
@@ -997,7 +1021,7 @@ def get_data(client, stats, observations):
         stats["archive_pages"] += 1
         stats["archive_cards"] += len(cards)
     if not advertised <= visited:
-        raise ValueError("News archive ended before all advertised pages were visited")
+        gaps.append("News archive ended before all advertised pages were visited")
 
     remaining = linked | archive
     articles = set(remaining)
@@ -1006,7 +1030,9 @@ def get_data(client, stats, observations):
     while remaining:
         target = next(iter(remaining))
         card = remaining.pop(target)
-        html, _ = client.get(target)
+        html = _read_page(client, target, gaps, inventory=False)
+        if html is None:
+            continue
         response_url = client.response_url
         root = _document(html, urlsplit(response_url).path, observations=observations)
         _policies(client, root, visited_policies, observations)
@@ -1021,5 +1047,7 @@ def get_data(client, stats, observations):
             article_rows[row["url"]] = _merge_article(article_rows.get(row["url"]), row)
 
     stats["editorial"] = len(resolved - article_rows.keys())
+    if gaps:
+        raise ValueError(f"Incomplete collection ({len(gaps)} gaps). {gaps[0]}")
     rows.extend(article_rows.values())
     return rows
