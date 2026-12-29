@@ -51,7 +51,10 @@ still collected and classified on their own evidence.
 Pacing applies to the robots request, policy pages, inventories, details,
 redirects, and retries. A direct 410 removes that news article from
 the current inventory. After a local request failure, collection continues
-with known permitted URLs. An indexed or linked article returning 404,
+with known permitted URLs. The collector keeps validated numbered and next
+links by page number. If a page fails, it still reads the other advertised
+pages and their articles. It never constructs a URL for a missing page.
+An indexed or linked article returning 404,
 missing inventory pages, unresolved redirects to
 missing pages and exhausted retries prevent publication of partial data.
 Publisher refusals, challenges and time limits still stop collection.
