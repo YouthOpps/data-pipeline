@@ -9,7 +9,7 @@ import time
 from common import data_source
 from common.http_access import Blocked, Client
 from common.rate_limit import RateLimit
-from get_data import HUBS, SOURCE, IncompleteMarket, get_data
+from get_data import HUBS, SOURCE, IncompleteMarket, get_data, read_response
 from publish import publish, utc_now
 
 
@@ -37,10 +37,16 @@ def collect():
             client = Client(hubs[0])
             client.limiter = timer
             print(f"Checking {client.host}", flush=True)
-            response = client.check_access()
-            stage = "robots"
             previous_delay = timer.robots_delay
-            client.check_robots(response)
+            try:
+                response = read_response(client)
+                stage = "robots"
+                client.check_robots(response)
+            except (ValueError, LookupError) as error:
+                reason = f"{client.host} {stage}: {error}"
+                gaps.append(reason)
+                print(f"Skipping {reason}", flush=True)
+                continue
             timer.robots_delay = max(previous_delay, timer.robots_delay)
             for hub in hubs:
                 client.rules.check(hub)
@@ -56,6 +62,7 @@ def collect():
             gone.extend(missing_urls)
             scanned += pages
         if gaps:
+            stage = "get_data"
             raise IncompleteMarket("; ".join(gaps))
         print(f"Scanned {scanned} pages, identified {len(rows)} programmes", flush=True)
         result.update(rows=rows, gone=gone, state="success")
