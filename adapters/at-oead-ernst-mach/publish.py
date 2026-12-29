@@ -1,9 +1,10 @@
 """Format Worldwide notices and publish a single atomic source pair."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from hashlib import sha256
 import re
 
+from common import data_source
 from .get_data import INVENTORY, WEBSITE
 
 SOURCE = "at-oead-ernst-mach"
@@ -61,11 +62,9 @@ def expired(value, now):
     if not value:
         return False
     if "T" in value:
-        return now > datetime.fromisoformat(value)
-    # Match the website's conservative end of day for an unspecified zone.
-    last_zone = timezone(timedelta(hours=-12))
+        return now >= datetime.fromisoformat(value)
     day = datetime.fromisoformat(value).date()
-    return now.astimezone(last_zone).date() > day
+    return now.astimezone(data_source.LATEST_DAY).date() > day
 
 
 def format_records(notices, previous, now):
@@ -76,17 +75,26 @@ def format_records(notices, previous, now):
     for url, page in sorted(notices.items()):
         key = sha256(f"{SOURCE}|{url}".encode()).hexdigest()[:24]
         text = " ".join([page.heading, *page.paragraphs])
-        if re.search(
+        prior = old.get(key, {})
+        closed = re.search(
             r"\b(?:applications?|call|application period) (?:are |is |has )?"
             r"(?:now )?(?:closed|ended|cancelled)\b", text, re.I,
-        ):
+        )
+        if closed and not prior:
             print(key, "closed")
             continue
         closing = deadline(page)
-        if expired(closing, now):
+        elapsed = expired(closing, now)
+        if elapsed:
             print(key, "expired", closing)
+            if not prior:
+                continue
+            status = "expired"
+        elif closed:
+            print(key, "closed")
             continue
-        prior = old.get(key, {})
+        else:
+            status = "open" if closing else "unknown"
         record = {
             "id": key, "title": page.heading, "url": url, "source": SOURCE,
             "source_url": INVENTORY, "published_at": None, "summary": "",
@@ -96,7 +104,7 @@ def format_records(notices, previous, now):
             "categories": ["scholarships"], "kind": "programme-overview",
             "host_countries": [], "eligible_countries": [],
             "publisher_country": "AT",
-            "status": "open" if closing else "unknown",
+            "status": status,
             "classification": {
                 "method": "editorial-review", "status": "classified",
                 "evidence": [url],
@@ -116,8 +124,6 @@ def format_records(notices, previous, now):
 
 
 def publish(baseline, previous, metadata, result):
-    from common import data_source
-
     success = result["state"] == "success"
     if not success and not baseline["files"]:
         return
@@ -141,5 +147,10 @@ def publish(baseline, previous, metadata, result):
     files = {"metadata.json": details}
     if success:
         files["data.json"] = result["records"]
-    revision = data_source.commit(SOURCE, baseline, files)
-    print("Published", revision, count, "records")
+        revision = data_source.commit(
+            SOURCE, baseline, files, date_zone=data_source.LATEST_DAY
+        )
+    else:
+        revision = data_source.commit(SOURCE, baseline, files)
+    stored = files["metadata.json"]["record_count"]
+    print("Published", revision, stored, "records")

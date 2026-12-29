@@ -22,6 +22,10 @@ Only content changes advance the update time. An unspecified deadline stays
 unknown. Explicit offsets determine closing instants. A date alone remains
 valid through the end of that day in UTC−12, matching the website.
 
+After a complete scan, the shared writer retains previously published IDs
+as expired for six calendar months after their deadline. Renewals take
+precedence. The published count includes retained records.
+
 The ordinary Action runs at 18:51 UTC daily, on scoped main pushes and on
 manual dispatch. It checks robots before content and uses one publisher
 budget with at least 12.2 seconds after requests and 30 seconds between

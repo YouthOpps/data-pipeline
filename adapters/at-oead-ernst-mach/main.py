@@ -37,7 +37,7 @@ def collect(directory):
         records = format_records(notices, previous, datetime.now(timezone.utc))
         result.update(
             state="success", records=records,
-            message=f"Checked {len(notices)} notices, retained {len(records)}",
+            message=f"Checked {len(notices)} notices",
         )
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
