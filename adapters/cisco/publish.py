@@ -163,6 +163,15 @@ def excluded(card, deadline, reason):
     return None, reason
 
 
+def closed(card, deadline, reason):
+    """Keep a confirmed early closure through the original retention window."""
+    deadline = deadline or card["prior"].get("deadline")
+    record, reason = excluded(card, deadline, reason)
+    if record and deadline:
+        record["status"] = "expired"
+    return record, reason
+
+
 def parse_detail(text, card, now):
     root = Document(text).root
     job = None
@@ -190,7 +199,7 @@ def parse_detail(text, card, now):
         raise ValueError(f"Missing application identity for {card['id']}")
     if job is None:
         if current.get("postingStatus") == "CLOSED":
-            return None, "closed"
+            return closed(card, None, "closed")
         raise ValueError(f"Missing JobPosting for {card['id']}")
     identifier = job.get("identifier")
     if (not isinstance(identifier, dict) or
@@ -216,7 +225,7 @@ def parse_detail(text, card, now):
                         status="expired"), "expired"
         return None, "expired"
     if current.get("postingStatus") == "CLOSED":
-        return excluded(card, deadline, "not-open-current-application")
+        return closed(card, deadline, "not-open-current-application")
     if current.get("postingStatus") != "OPEN":
         raise ValueError("Unassessed Cisco posting status")
     if not card["entry"] and not is_youth_vacancy(
@@ -295,8 +304,10 @@ def parse_detail(text, card, now):
         "employer": "Cisco",
         "publisher_country": "US",
         "attribution": ATTRIBUTION,
-        "source_documents": [SOURCE_URL, card["url"]],
+        "source_documents": [card["url"]],
     }
+    if card["sitemap"]:
+        record["source_documents"].insert(0, SOURCE_URL)
     if card["entry"]:
         record["source_documents"].append(ENTRY_URL)
         if not is_youth_vacancy(title, job.get("occupationalCategory")):
@@ -337,9 +348,10 @@ def format_records(details, previous):
     counts = Counter()
     records = []
     errors = []
-    for key, (url, text, entry) in sorted(details.items()):
+    for key, (url, text, entry, sitemap) in sorted(details.items()):
         prior = old.get("cisco-" + key, {})
-        card = {"id": key, "url": url, "entry": entry, "prior": prior}
+        card = {"id": key, "url": url, "entry": entry, "prior": prior,
+                "sitemap": sitemap}
         try:
             record, reason = parse_detail(text, card, now)
         except (ValueError, KeyError, TypeError, AttributeError) as error:
