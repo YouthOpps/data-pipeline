@@ -177,14 +177,16 @@ def format_records(posts, previous, checked):
             continue
         dates = post_application_deadlines(title, body)
         elapsed = bool(dates and dates[-1] < today)
-        deadline = dates[-1] if dates and (elapsed or len(dates) == 1) else None
-        if closed and not elapsed:
-            continue
         url = post["link"]
         key = hashlib.sha256(f"{SOURCE_ID}|{url}".encode()).hexdigest()[:24]
-        if elapsed and key not in old:
+        prior = old.get(key, {})
+        if (closed or elapsed) and not prior:
             expired += 1
             continue
+        if closed or elapsed:
+            deadline = dates[-1] if dates else prior.get("deadline")
+        else:
+            deadline = dates[0] if dates and len(dates) == 1 else None
         parts = urlsplit(url)
         if parts.scheme != "https" or parts.netloc not in (
             "febalumni.org", "www.febalumni.org"
@@ -220,14 +222,13 @@ def format_records(posts, previous, checked):
             "host_countries": ["BG"],
             "eligible_countries": [],
             "publisher_country": PUBLISHER_COUNTRY,
-            "status": "expired" if elapsed else "unknown",
+            "status": "expired" if closed or elapsed else "unknown",
             "classification": {
                 "method": "feba-publisher-api",
                 "status": "classified",
                 "evidence": [url],
             },
         }
-        prior = old.get(key, {})
         unchanged = all(prior.get(k) == v for k, v in record.items())
         record.update(
             created_at=prior.get("created_at", now),

@@ -16,6 +16,15 @@ from common.robots import Blocked
 
 WEBSITE = "https://febalumni.org/"
 API = WEBSITE + "wp-json/wp/v2/posts"
+_CHALLENGE = re.compile(
+    rb"<(?:title|h1)\b[^>]*>\s*(?:access denied|request blocked|"
+    rb"verify (?:that )?you are human|checking your browser|"
+    rb"just a moment|captcha|login required)|"
+    rb"cf-challenge|/cdn-cgi/challenge-platform/|"
+    rb"<form\b[^>]*(?:login|captcha)|"
+    rb"verify (?:that )?you are human|human verification",
+    re.I,
+)
 
 
 class PublisherLimit(RateLimit):
@@ -86,34 +95,41 @@ class Publisher(Client):
                 if attempt or isinstance(reason, ssl.SSLError):
                     raise
                 continue
+            status, headers = response.status, response.headers
+            challenge = f"Publisher challenge at {request.selector}"
+            refusal = None
+            if status in (401, 403, 451):
+                refusal = f"HTTP {status} at {request.selector}"
+            elif headers.get("cf-mitigated", "").lower() == "challenge":
+                refusal = challenge
             try:
                 with response:
-                    status, headers = response.status, response.headers
                     self.limiter.observe(status, headers)
-                    if status in (401, 403, 451):
-                        raise Blocked(f"HTTP {status} at {request.selector}")
+                    if refusal:
+                        raise Blocked(refusal)
                     body = response.read()
                     if body.startswith(b"\x1f\x8b"):
                         body = gzip.decompress(body)
+                    if status != 200 or body.lstrip().startswith(b"<"):
+                        if _CHALLENGE.search(body):
+                            refusal = challenge
+                            raise Blocked(refusal)
             except (OSError, HTTPException, EOFError) as error:
+                if refusal:
+                    raise Blocked(refusal) from error
+                if status == 429:
+                    self.limiter.learn_gap()
+                    raise RuntimeError(
+                        f"HTTP 429 response failed at {request.selector}"
+                    ) from error
                 self.limiter.backoff()
-                raise RuntimeError(
+                raise PageError(
                     f"Response read or close failed at {request.selector}"
                 ) from error
             finally:
                 self.limiter.complete(inventory)
-            challenge = headers.get("cf-mitigated", "").lower() == "challenge"
-            inspect_body = status != 200 or body.lstrip().startswith(b"<")
-            if challenge or (inspect_body and re.search(
-                rb"<(?:title|h1)\b[^>]*>\s*(?:access denied|request blocked|"
-                rb"verify (?:that )?you are human|checking your browser|"
-                rb"just a moment|captcha|login required)|"
-                rb"cf-challenge|/cdn-cgi/challenge-platform/|"
-                rb"<form\b[^>]*(?:login|captcha)|"
-                rb"verify (?:that )?you are human|human verification",
-                body, re.I
-            )):
-                raise Blocked(f"Publisher challenge at {request.selector}")
+            if inventory and status in (404, 410):
+                raise PageError(f"HTTP {status}")
             if status != 429 and not 500 <= status < 600:
                 return status, headers, body
             print(f"HTTP {status} at {request.selector}", flush=True)
@@ -122,39 +138,68 @@ class Publisher(Client):
             else:
                 self.limiter.backoff()
             if attempt:
+                if status != 429:
+                    raise PageError(f"HTTP {status}")
                 return status, headers, body
+
+
+class PageError(RuntimeError):
+    """A local inventory failure that permits scanning other known pages."""
+
+
+def read_page(client, page, expected):
+    url = (
+        f"{API}?per_page=100&page={page}"
+        "&_fields=id,date_gmt,link,title,content"
+    )
+    try:
+        body, headers = client.get(url, inventory=True)
+    except (OSError, HTTPException, UnicodeError, LookupError) as error:
+        raise PageError(type(error).__name__) from error
+    try:
+        items = json.loads(body)
+    except (ValueError, TypeError) as error:
+        raise PageError("Unreadable API response") from error
+    if isinstance(items, list):
+        for post in items:
+            if isinstance(post, dict) and isinstance(post.get("content"), dict):
+                if post["content"].get("protected"):
+                    raise Blocked(f"Protected post on page {page}")
+    try:
+        total = int(headers["X-WP-Total"])
+        pages = int(headers["X-WP-TotalPages"])
+    except (ValueError, TypeError, KeyError) as error:
+        raise PageError("Invalid WordPress pagination headers") from error
+    if (total < 0 or (expected is not None and total != expected)
+            or pages != (total + 99) // 100
+            or not isinstance(items, list)
+            or len(items) != min(100, total - 100 * (page - 1))):
+        raise PageError("Incomplete WordPress inventory")
+    return items, total, pages
 
 
 def get_data(client):
     """Require a consistent WordPress total and unique posts on every page."""
     posts = {}
+    failures = []
     page = 1
-    while True:
-        url = (
-            f"{API}?per_page=100&page={page}"
-            "&_fields=id,date_gmt,link,title,content"
-        )
-        body, headers = client.get(url, inventory=True)
+    expected = None
+    pages = 1
+    while page <= pages:
         try:
-            items = json.loads(body)
-            total = int(headers["X-WP-Total"])
-            pages = int(headers["X-WP-TotalPages"])
-        except (ValueError, TypeError) as error:
-            raise RuntimeError(f"Unreadable API page {page}") from error
-        if page == 1:
-            expected = total
-        if (total != expected or pages != (total + 99) // 100
-                or not isinstance(items, list)
-                or len(items) != min(100, total - len(posts))):
-            raise RuntimeError(f"Incomplete WordPress inventory on page {page}")
-        for post in items:
-            key = post["id"]
-            if type(key) is not int or key in posts:
-                raise RuntimeError(f"Invalid or duplicate post on page {page}")
-            if post["content"].get("protected"):
-                raise Blocked(f"Protected post on page {page}")
-            posts[key] = post
-        print(f"Page {page}/{pages}: {len(items)} posts, {total} total")
-        if len(posts) == total:
-            return list(posts.values())
+            items, expected, pages = read_page(client, page, expected)
+            for post in items:
+                key = post.get("id") if isinstance(post, dict) else None
+                if (type(key) is not int or key in posts
+                        or not isinstance(post.get("content"), dict)):
+                    raise PageError("Invalid or duplicate post")
+                posts[key] = post
+            print(f"Page {page}/{pages}: {len(items)} posts, {expected} total")
+        except PageError as error:
+            failure = f"API page {page}: {error}"
+            print(failure, flush=True)
+            failures.append(failure)
         page += 1
+    if failures:
+        raise RuntimeError("; ".join(failures))
+    return list(posts.values())
