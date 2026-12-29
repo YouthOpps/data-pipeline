@@ -10,7 +10,11 @@ Its embedded JSON describes personalization. The collector reads every card,
 including older projects, then checks each public project page for an application
 link, closure notice or deadline. It does not visit the application portal.
 The grid must close within the completed page. Any advertised total must match
-the cards. A pagination control or incomplete page stops replacement.
+the cards, including repeats. Identical project URLs and normalized titles
+share one detail request. Conflicting titles, malformed cards and incomplete
+responses leave coverage unresolved. The collector checks the remaining known
+projects before failing the refresh. Publisher refusals, challenges and
+cooldown stops take precedence.
 
 On 28 December 2026 the single grid contained 125 unique projects dated
 October 2020 through December 2026, with no advertised total or next page.
