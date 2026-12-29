@@ -286,8 +286,6 @@ CLOSED = re.compile(r'\b(?:encerrad|cancelad|suspens|fechad)[oa]s?\b')
 
 def application(text):
     """Read only the application period, including an explicit local cutoff."""
-    if CLOSED.search(text):
-        return None
     match = WINDOW.fullmatch(text)
     if not match:
         raise AdmissionError('Unreadable application period')
@@ -319,7 +317,8 @@ def extract_facts(document):
     parser = AdmissionCalendar()
     parser.feed(document)
     parser.close()
-    year = phase = heading = None
+    year = phase = None
+    closed = False
     degree = postgraduate = False
     windows = {}
     years = set()
@@ -333,21 +332,25 @@ def extract_facts(document):
                 continue
             if not degree:
                 raise AdmissionError('Unidentified application scope')
-            if not heading:
+            if not phase:
                 raise AdmissionError('Application without a round heading')
-            phase = round_id(heading)
             key = year, phase
-            if key in windows and windows[key] is None:
-                continue
-            window = application(match[1])
-            if key in windows and windows[key] != window:
+            period = match[1]
+            ended = closed or bool(CLOSED.search(period))
+            if ended:
+                period = CLOSED.sub('', period).strip(' -–():.,')
+            window = None if ended and not period else application(period)
+            entry = ended, window
+            if key in windows and windows[key] != entry:
                 raise AdmissionError('Conflicting application dates')
-            windows[key] = window
+            windows[key] = entry
             continue
 
         text = canonical_text(value)
         if degree and phase and (year, phase) not in windows:
-            raise AdmissionError('Round without an application period')
+            if not closed:
+                raise AdmissionError('Round without an application period')
+            windows[year, phase] = True, None
         edition = YEAR.search(text)
         if edition and ('candidatura' in text or 'ano letivo' in text
                         or YEAR.fullmatch(text)):
@@ -355,26 +358,28 @@ def extract_facts(document):
             if not str(year + 1).endswith(edition[2]):
                 raise AdmissionError('Inconsistent academic year')
             degree = postgraduate = False
-            phase = heading = None
+            phase = None
         if re.search(r'mestrado|doutorado|pós-graduação', text):
             degree = False
             postgraduate = True
-            phase = heading = None
+            phase = None
         elif 'graduação' in text and year:
             degree = True
             postgraduate = False
             years.add(year)
-            phase = heading = None
-        elif degree:
-            heading = CLOSED.sub('', text).strip(' -–()')
             phase = None
+        elif degree:
+            heading = CLOSED.sub('', text).strip(' -–():.,')
+            phase = None
+            closed = bool(CLOSED.search(text))
             if NUMBER.fullmatch(heading) or NAMED_ROUND.search(heading):
                 phase = round_id(heading)
-            if heading and CLOSED.search(text):
-                phase = round_id(heading)
-                windows[year, phase] = None
+                if (year, phase) in windows:
+                    raise AdmissionError('Ambiguous application round')
     if degree and phase and (year, phase) not in windows:
-        raise AdmissionError('Incomplete final round')
+        if not closed:
+            raise AdmissionError('Incomplete final round')
+        windows[year, phase] = True, None
     if not years or years != {key[0] for key in windows}:
         raise AdmissionError('Missing undergraduate calendar')
     return windows
