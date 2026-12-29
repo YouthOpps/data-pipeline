@@ -84,7 +84,9 @@ class DeskClient(Client):
                         data = gzip.decompress(data)
             except (OSError, HTTPException) as error:
                 reason = error.reason if isinstance(error, URLError) else error
-                if received or attempt or isinstance(reason, ssl.SSLError):
+                if isinstance(reason, ssl.SSLError):
+                    raise RuntimeError(f"TLS failure at {path}") from error
+                if received or attempt:
                     raise RuntimeError(
                         f"{path} failed with {type(reason).__name__}"
                     ) from error

@@ -156,7 +156,7 @@ def _read_sitemap(client, url):
     raise _SitemapGap(reason)
 
 
-def _sitemap_urls(client, sitemaps):
+def _sitemap_urls(client, sitemaps, failures):
     """Follow advertised post maps only. Never infer numbered siblings."""
     roots = [_url(link) for link in sitemaps if link]
     pending = [link for link in roots if _post_map(link)] or roots
@@ -197,8 +197,8 @@ def _sitemap_urls(client, sitemaps):
         print(f"Read {len(seen)} sitemaps, found {len(articles)} article URLs",
               flush=True)
     if gaps:
-        raise ValueError(f"{len(gaps)} unresolved sitemaps. {gaps[0]}")
-    if not articles:
+        failures.append(f"{len(gaps)} unresolved sitemaps. {gaps[0]}")
+    elif not articles:
         raise ValueError("No advertised REST archive or post sitemap")
     return articles.values()
 
@@ -253,7 +253,11 @@ def _read_page(client, endpoint, label, fields, page):
     return None, None
 
 
-class _UnavailableArchive(ValueError):
+class _InventoryGap(ValueError):
+    """The collection could not establish complete coverage."""
+
+
+class _UnavailableArchive(_InventoryGap):
     """The first collection page could not establish an archive."""
 
 
@@ -299,14 +303,14 @@ def _scan(client, endpoint, label, fields, seen):
         if page_limit is None:
             page_limit = pages + 2
         if pages > page_limit:
-            raise ValueError(f"{label} grew beyond the pagination retry budget")
+            raise _InventoryGap(f"{label} grew beyond the pagination retry budget")
         if items and items[-1]["id"] <= last_id:
-            raise ValueError(f"Repeated {label} page {page} without progress")
+            raise _InventoryGap(f"Repeated {label} page {page} without progress")
         for item in items:
             key = item["id"]
             if key <= last_id:
                 if key not in seen:
-                    raise ValueError(f"Out-of-order {label} ID on page {page}")
+                    raise _InventoryGap(f"Out-of-order {label} ID on page {page}")
                 changed = True
                 continue
             last_id = key
@@ -348,20 +352,21 @@ def _pages(client, endpoint, label, fields, live):
     current = {}
     unstable = yield from _scan(client, endpoint, label, "id", current)
     if unstable:
-        raise ValueError(f"Unresolved {label} gaps or changes during ID scan")
+        raise _InventoryGap(f"Unresolved {label} gaps or changes during ID scan")
     missing = current.keys() - seen.keys()
     print(f"{label}: {len(missing)} missing IDs, "
           f"{len(seen.keys() - current.keys())} removed IDs", flush=True)
     for page in sorted({current[key] for key in missing}):
         items, total = _read_page(client, endpoint, label, fields, page)
         if total != len(current) or not _matches_page(items, current, page):
-            raise ValueError(f"{label} inventory changed during repair of page {page}")
+            print(f"Unresolved {label} repair page {page}", flush=True)
+            continue
         for item in items:
             if item["id"] in missing:
                 missing.remove(item["id"])
                 yield item
     if missing:
-        raise ValueError(f"Unresolved {label} IDs: {len(missing)}")
+        raise _InventoryGap(f"Unresolved {label} IDs: {len(missing)}")
     live.update(current)
 
 
@@ -479,11 +484,12 @@ CLOSED = re.compile(
     r"|\bno longer (?:accepting applications|open for applications)\b", re.I)
 ONGOING = re.compile(
     r"\b(?:rolling deadline|deadline:?\s+(?:rolling|ongoing"
-    r"|open until filled|none)"
+    r"|open until filled)"
     r"|(?:applications?|submissions?) (?:are )?(?:accepted|reviewed|considered)"
     r" (?:on a rolling basis|year[- ]round|throughout the year)"
-    r"|(?:applications? )?open until filled"
-    r"|no fixed application deadline)\b", re.I)
+    r"|(?:applications? )?open until filled)\b", re.I)
+NO_FIXED_DEADLINE = re.compile(
+    r"\b(?:deadline:?\s+none|no fixed application deadline)\b", re.I)
 
 
 def _day(raw):
@@ -591,6 +597,53 @@ SEASON = re.compile(
 )
 
 
+_PLACEMENT_TYPE = r"(?:internship|fellowship|placement)"
+_PLACEMENT_SUFFIX = r"(?: (?:program(?:me)?|period))?"
+_PLACEMENT = _PLACEMENT_TYPE + _PLACEMENT_SUFFIX
+_TERM = re.compile(
+    rf"\b(?:(spring|summer|autumn|fall|winter) (?:{_PLACEMENT} )?(20\d\d)"
+    r"|(20\d\d) (spring|summer|autumn|fall|winter))\b", re.I)
+_LATER_INTAKE = re.compile(
+    r"\b(?:next|new|future|later|upcoming|additional|another|multiple|yearly"
+    r"|annual|recurring|subsequent|other) (?:application |intake )?"
+    rf"(?:rounds?|cycles?|cohorts?|intakes?|sessions?|terms?|seasons?|{_PLACEMENT_TYPE}s?)\b"
+    r"|\b(?:year[- ]round|throughout the year|every (?:year|season|semester)"
+    r"|reopen(?:ed|ing|s)?|renewed|rolling intake|ongoing intake"
+    r"|applications? (?:remain|are still) open|until further notice"
+    r"|applications? (?:open|reopen|are accepted|are invited) annually)\b", re.I)
+
+
+def _past_placement(title, blocks, now):
+    """Require the article to tie the advertised placement to one past term."""
+    terms = list(_TERM.finditer(title))
+    kinds = set(re.findall(rf"\b{_PLACEMENT_TYPE}\b", title.lower()))
+    if len(terms) != 1 or len(kinds) != 1:
+        return False
+    placement = kinds.pop() + _PLACEMENT_SUFFIX
+    term = terms[0]
+    season = (term[1] or term[4]).lower()
+    year = int(term[2] or term[3])
+    # Winter may cross a calendar boundary. Leave the current year open.
+    if season == "winter" or year >= now.year:
+        return False
+    text = " ".join(blocks)
+    if _LATER_INTAKE.search(text) or any(
+            int(value) > year for value in re.findall(r"\b20\d\d\b", text)):
+        return False
+    period = rf"(?:{season} {year}|{year} {season})"
+    if any((match[1] or match[4]).lower() != season
+           or int(match[2] or match[3]) != year for match in _TERM.finditer(text)):
+        return False
+    # A season mentioned in a biography or an earlier edition is insufficient.
+    schedule = re.compile(
+        rf"^(?:the )?(?:applications? (?:are (?:open|invited) )?for (?:the )?"
+        rf"(?:{period} {placement}|{season} {placement} {year})"
+        rf"|{placement}(?: dates?)?"
+        rf"(?:\s*:\s*| (?:is |runs |takes place |will (?:run|take place|be held) )?"
+        rf"(?:in |during |for )){period})[.:]?", re.I)
+    return any(schedule.fullmatch(line) for line in blocks)
+
+
 def _past_event(title, blocks, now):
     """Require one consistent, elapsed schedule for the advertised event."""
     schedules = set()
@@ -661,9 +714,10 @@ def _past_event(title, blocks, now):
 
 
 _COLLECTION = re.compile(
-    r"(?:^|:\s*)(?:top\s+)?(?:[2-9]|[1-9]\d{1,2})\s+(?:[\w-]+\s+){0,3}"
+    r"(?:^|:\s*)(?:top\s+)?(?P<count>[2-9]|[1-9]\d{1,2})\s+"
+    r"(?:[\w’'&-]+,?\s+){0,6}"
     r"(?:opportunities|scholarships|internships?|jobs?|grants|fellowships"
-    r"|awards|events|conferences|summits)\b|\b(?:round-?up|list of)\b",
+    r"|awards|events|conferences|summits|openings)\b|\b(?:round-?up|list of)\b",
     re.I,
 )
 _ITEM = re.compile(
@@ -671,6 +725,56 @@ _ITEM = re.compile(
     r"|fellowships?|awards?|opportunities|conferences?|summits?|events?)\b",
     re.I,
 )
+
+
+def _numbered_collection(title, blocks, count, shared_target):
+    """Corroborate a collection title with its advertised numbered entries."""
+    # A single employer may list several roles under one recruitment call.
+    if re.search(r"\b(?:at|with)\s+(?!.*\b(?:organi[sz]ations|companies"
+                 r"|institutions|universities|employers)\b)", title, re.I):
+        return False, "single employer"
+    entries = {}
+    current = None
+    for line in blocks:
+        # WordPress sometimes flattens several numbered paragraphs together.
+        parts = re.split(r"(?:^|\s)(\d{1,3})[.)]\s+", line)
+        if current is not None:
+            entries[current].append(parts[0])
+        for index in range(1, len(parts), 2):
+            number = int(parts[index])
+            current = number if 1 <= number <= count else None
+            if current is not None:
+                entries[current] = [parts[index + 1]]
+    # Each entry must carry its own application instruction or identify
+    # its own provider. A matching count of documents or steps is insufficient.
+    applications = set()
+    providers = set()
+    for lines in entries.values():
+        label = lines[0].strip()
+        if not label:
+            continue
+        instruction = r"\b(?:click here to apply|apply here|apply now|how to apply)\b"
+        heading = re.split(instruction, label, maxsplit=1, flags=re.I)[0].strip()
+        if (_ITEM.search(heading) and re.search(instruction, " ".join(lines), re.I)
+                and not re.search(r"\b(?:eligibility|guidelines?|instructions?"
+                                  r"|requirements?|documents?|forms?|steps?)\b",
+                                  heading, re.I)
+                and not re.match(r"^(?:read|check|review|submit|apply|complete"
+                                 r"|follow|upload|download|visit|see)\b", heading, re.I)):
+            applications.add(heading.casefold())
+        provider = re.search(
+            r"\b(?:(?:offered|awarded|provided|hosted|administered) by "
+            r"|(?:Employer|Provider|Host institution):\s*)"
+            r"([A-Z][\w&.-]*(?:\s+[A-Z][\w&.-]*)+)", label)
+        if provider and _ITEM.search(label):
+            providers.add(provider[1].strip().casefold())
+    if len(providers) >= 2 or (len(applications) >= 2 and not shared_target):
+        return True, None
+    if shared_target:
+        return False, "repeated application target"
+    if len(entries) < 2:
+        return False, "fewer than two numbered entries"
+    return False, "numbered entries without independent evidence"
 
 
 def _roundup(title, article, link):
@@ -682,14 +786,15 @@ def _roundup(title, article, link):
         r"|jobs|internships|events|grants|fellowships)\b",
         line, re.I) for line in article.blocks)
     if shared:
-        return None
+        return None, "shared terms"
     if _event_roundup(title, article.blocks):
-        return "independently dated events"
-    if not _COLLECTION.search(title):
-        return None
+        return "independently dated events", None
+    collection = _COLLECTION.search(title)
+    if not collection:
+        return None, None
     source = urlsplit(link)
     names = set()
-    applications = set()
+    applications = []
     for href, label, section, item in article.links:
         try:
             target = urlsplit(urljoin(link, href))
@@ -706,20 +811,21 @@ def _roundup(title, article, link):
                 value for key, value in parse_qsl(target.query)
                 if key.casefold() in {"jobid", "job_id", "job-id"}
             ))
-            applications.add((destination, job_ids, section))
+            applications.append((destination, job_ids, section))
         elif (target.netloc == source.netloc
               and re.match(r"^/\d{4}/\d\d/\d\d/[^/]+", target.path)
               and (_ITEM.search(label) or (item and len(label.split()) >= 3))
               and not re.search(r"\b(?:eligibility|guidelines?|instructions?"
                                 r"|requirements?|faq|how to apply)\b", label, re.I)):
             names.add((destination, label.casefold(), section))
-    if (len({entry[:2] for entry in applications}) >= 2
-            and len({entry[2] for entry in applications}) >= 2):
-        return "separate applications"
+    targets = {entry[:2] for entry in applications}
+    sections = {entry[2] for entry in applications}
+    if len(targets) >= 2 and len(sections) >= 2:
+        return "separate applications", None
     if (len({entry[0] for entry in names}) >= 2
             and len({entry[1] for entry in names}) >= 2
             and len({entry[2] for entry in names}) >= 2):
-        return "linked items"
+        return "linked items", None
     # One application link may belong to just one listing. Only explicit
     # shared terms above override independent item deadlines.
     items = {}
@@ -739,8 +845,15 @@ def _roundup(title, article, link):
         if len(dates) == 1:
             deadlines.add(dates[0])
     if len(deadlines) >= 2:
-        return "items with separate deadlines"
-    return None
+        return "items with separate deadlines", None
+    if not collection["count"]:
+        return None, "uncounted collection wording"
+    shared_target = len(targets) == 1 and len(applications) >= 2
+    matched, evidence = _numbered_collection(
+        title, article.blocks, int(collection["count"]), shared_target)
+    if matched:
+        return "numbered listings", None
+    return None, evidence
 
 
 def _event_roundup(title, blocks):
@@ -844,7 +957,7 @@ def expired(deadline, now):
         .date().isoformat())
 
 
-def _posts(client, routes, sitemaps, live):
+def _posts(client, routes, sitemaps, live, failures):
     if "posts" in routes:
         fields = "id,link,date_gmt,title,content,categories"
         pages = _pages(client, routes["posts"], "posts", fields, live)
@@ -860,7 +973,7 @@ def _posts(client, routes, sitemaps, live):
                 yield first
                 yield from pages
             return
-    links = _sitemap_urls(client, sitemaps)
+    links = _sitemap_urls(client, sitemaps, failures)
     gap = max(client.limiter.physical_gap, client.limiter.robots_delay)
     if time.monotonic() + len(links) * gap >= client.limiter.collect_until:
         raise RuntimeError("Sitemap article reads exceed the Actions job limit")
@@ -875,12 +988,20 @@ def get_data(client, robots_text, records):
     sitemaps = re.findall(r"(?im)^\s*sitemap\s*:\s*([^\s#]+)", robots_text)
     routes = _discover(client, headers, feed, sitemaps)
     names = {}
+    failures = []
     if "categories" in routes:
         terms = set()
-        for term in _pages(client, routes["categories"],
-                           "categories", "id,name", terms):
-            names[term["id"]] = _text(term["name"])
-        names = {key: names[key] for key in terms}
+        try:
+            for term in _pages(client, routes["categories"],
+                               "categories", "id,name", terms):
+                name = term.get("name")
+                names[term["id"]] = _text(name) if isinstance(name, str) else ""
+            names = {key: names[key] for key in terms}
+            if not all(names.values()):
+                raise _InventoryGap("Missing category labels")
+        except _InventoryGap as error:
+            print(str(error), flush=True)
+            failures.append(str(error))
 
     previous = {record["url"].rstrip("/") for record in records}
     rows = {}
@@ -888,9 +1009,11 @@ def get_data(client, robots_text, records):
     live = set()
     gaps = {}
     closed = unsupported = 0
+    placements = 0
     roundups = Counter()
+    retained_evidence = {}
     protected = no_application = insufficient = 0
-    for post in _posts(client, routes, sitemaps, live):
+    for post in _posts(client, routes, sitemaps, live, failures):
         if not post.get("link"):
             gaps[post["id"]] = f"Missing link for post {post['id']}"
             print(gaps[post["id"]], flush=True)
@@ -902,7 +1025,11 @@ def get_data(client, robots_text, records):
         if "id" not in post:
             live.add(identity)
         item = feed.get(key, {})
-        tags = [names[i] for i in post.get("categories", []) if i in names]
+        category_ids = post.get("categories", [])
+        if ("categories" in routes and not failures
+                and any(i not in names for i in category_ids)):
+            gaps[identity] = f"Unresolved category for post {post['id']}"
+        tags = [names[i] for i in category_ids if i in names]
         tags = list(dict.fromkeys(tags + item.get("tags", [])))
         title = (_text(post.get("title", {}).get("rendered"))
                  or item.get("title"))
@@ -942,7 +1069,7 @@ def get_data(client, robots_text, records):
         if not application and key not in previous:
             no_application += 1
             continue
-        reason = _roundup(title, parsed, link)
+        reason, evidence = _roundup(title, parsed, link)
         if reason:
             roundups[reason] += 1
             continue
@@ -956,7 +1083,12 @@ def get_data(client, robots_text, records):
         if (explicitly_closed or elapsed) and key not in previous:
             closed += 1
             continue
-        ongoing = bool(ONGOING.search(text))
+        recurring = bool(ONGOING.search(text))
+        ongoing = recurring or bool(NO_FIXED_DEADLINE.search(text))
+        if (not explicitly_closed and not choices and not recurring
+                and _past_placement(title, blocks, now)):
+            placements += 1
+            continue
         if (not explicitly_closed and not choices
                 and _past_event(title, blocks, now)):
             closed += 1
@@ -975,6 +1107,8 @@ def get_data(client, robots_text, records):
             insufficient += 1
             continue
         eligible, hosts, location = _countries(blocks)
+        if evidence and _COLLECTION.search(title):
+            retained_evidence[identity] = evidence
         rows[identity] = {
             "title": title, "url": item.get("url", link), "tags": tags,
             "published_at": _published(post, item), "deadlines": choices,
@@ -984,8 +1118,10 @@ def get_data(client, robots_text, records):
         }
     unresolved = gaps.keys() & live
     if unresolved:
-        raise ValueError(f"{len(unresolved)} unresolved articles. "
-                         f"{gaps[next(iter(unresolved))]}")
+        failures.append(f"{len(unresolved)} unresolved articles. "
+                        f"{gaps[next(iter(unresolved))]}")
+    if failures:
+        raise _InventoryGap(" ".join(failures))
     links = {visited[key] for key in live}
     if len(links) != len(live):
         raise ValueError("Repeated article URL in archive")
@@ -996,12 +1132,15 @@ def get_data(client, robots_text, records):
     if missing:
         raise ValueError(f"{len(missing)} RSS links absent from the archive")
     rows = [row for key, row in rows.items() if key in live]
-    candidates = sum(bool(_COLLECTION.search(row["title"])) for row in rows)
+    candidates = Counter(retained_evidence[key] for key in live
+                         if key in retained_evidence)
     print(f"Roundup evidence {dict(roundups)}. "
-          f"Retained {candidates} calls with collection-like titles", flush=True)
+          f"Retained {sum(candidates.values())} calls with collection-like titles "
+          f"{dict(candidates)}", flush=True)
     print(f"Scanned {len(visited)} post URLs, {len(links)} in final inventory, "
           f"excluded {closed} "
-          f"closed or expired calls, {sum(roundups.values())} roundups, "
+          f"closed or expired calls, {placements} concluded placements, "
+          f"{sum(roundups.values())} roundups, "
           f"{protected} protected posts, "
           f"{no_application} posts without application language, "
           f"{insufficient} editorial or uncategorized posts with "
