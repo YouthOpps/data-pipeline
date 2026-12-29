@@ -122,8 +122,8 @@ class PageFailure(RuntimeError):
 
 
 def pagination(headers):
-    count = int(headers["X-WP-Total"])
-    pages = int(headers["X-WP-TotalPages"])
+    count = int(headers.get("X-WP-Total", ""))
+    pages = int(headers.get("X-WP-TotalPages", ""))
     if count <= 0 or pages != (count + 99) // 100:
         raise ValueError("Invalid WordPress pagination")
     return count, pages
