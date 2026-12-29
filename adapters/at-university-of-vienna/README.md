@@ -33,11 +33,13 @@ times. The records keep a null deadline and unknown status. A positive
 availability indicator and free places give open status.
 
 For a previously published allocation, an unavailable application with a
-past period supplies the closing date. An explicit closure also confirms
-the date when the period ends today. The portal gives no timezone, so
-the closing day ends in UTC−12. The shared writer retains expired records
-for six calendar months after that date. A closure without a dated period
-supplies no deadline.
+past period supplies the closing date. Explicit closure confirms a single
+application period even before it ends. If the period disappears, the
+collector uses the deadline already published for that ID. The portal
+gives no timezone, so the closing day ends in UTC−12. The shared writer
+retains expired records for six calendar months after that date.
+Undated withdrawals and
+previously unseen expiries are excluded.
 
 The ID uses the source, programme, academic year, partner and field.
 Ottawa agreements also use the study-cycle and duration signature from

@@ -108,28 +108,32 @@ def metadata(previous, timing, count, state="success", error=None):
     }
 
 
-def closure(flags, today):
+def closure(flags, today, previous_deadline=None):
     """Return closure and any confirmed closing date from the portal."""
     closed = any(
         re.search(r"\bapplications? closed\b", text, re.I) for text in flags
     )
+    periods = set()
     for text in flags:
-        if not re.search(r"application is not possible", text, re.I):
-            continue
-        period = re.search(
+        periods.update(re.findall(
+            r"\bapplication\s+(?:period(?:\s+was)?|is not possible)\b"
+            r"\s*[:(]?\s*"
             r"(\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2})\s*-\s*"
-            r"(\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2})", text
-        )
-        if not period:
-            continue
-        start, end = (
-            datetime.strptime(value, "%d.%m.%Y %H:%M:%S")
-            for value in period.groups()
-        )
-        closing = end.date()
-        if start <= end and (closing < today or (closed and closing == today)):
-            return True, closing.isoformat()
-    return closed, None
+            r"(\d{2}\.\d{2}\.\d{4} \d{2}:\d{2}:\d{2})", text, re.I
+        ))
+    if not periods:
+        return closed, previous_deadline if closed else None
+    if len(periods) != 1:
+        raise ValueError("Ambiguous application periods")
+    start, end = (
+        datetime.strptime(value, "%d.%m.%Y %H:%M:%S")
+        for value in periods.pop()
+    )
+    if start > end:
+        raise ValueError("Reversed application period")
+    if closed or end.date() < today:
+        return True, end.date().isoformat()
+    return False, None
 
 
 def format_records(allocations, old, now):
@@ -145,12 +149,16 @@ def format_records(allocations, old, now):
                 raise ValueError("Ambiguous exchange allocation")
             continue
         seen[key] = allocation
-        closed, deadline = closure(allocation[1], today)
+        prior = previous.get(key)
+        closed, deadline = closure(
+            allocation[1], today, prior.get("deadline") if prior else None
+        )
         if closed:
-            if key not in previous or not deadline:
+            if not prior or not deadline:
                 continue
+            record = dict(prior, last_seen_at=now, last_checked_at=now)
             record.update(deadline=deadline, status="expired")
-        refresh(record, previous.get(key))
+        refresh(record, prior)
         records.append(record)
     print("Read", len(allocations), "excluded", len(allocations) - len(records))
     return sorted(records, key=lambda record: record["id"])
