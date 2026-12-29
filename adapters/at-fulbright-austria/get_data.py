@@ -2,9 +2,12 @@
 
 from datetime import datetime, timedelta, timezone
 import hashlib
+from http.client import HTTPException
 from html.parser import HTMLParser
 import re
 import urllib.parse
+
+from common.robots import Blocked
 
 SOURCE_ID = "at-fulbright-austria"
 SOURCE_URL = (
@@ -115,7 +118,7 @@ def page(client, url, *, inventory=False):
         r"just a moment|access denied|attention required|checking your browser",
         title,
     ):
-        raise AdapterError("Publisher access challenge", "access")
+        raise Blocked("Publisher access challenge")
     return root
 
 
@@ -484,6 +487,36 @@ DIRECTORY = re.compile(
 )
 
 
+def scan_page(client, url, gaps, *, inventory=False):
+    """Defer local failures until all known permitted pages have been checked."""
+    path = urllib.parse.urlsplit(url).path
+    try:
+        root = page(client, url, inventory=inventory)
+        if inventory:
+            return root, main_content(root)
+        return programme_record(url, root)
+    except Blocked:
+        raise
+    except TransportError as error:
+        reason = str(error)
+    except RuntimeError as error:
+        status = re.match(r"HTTP (\d{3}) at ", str(error))
+        if status and status[1] == "429":
+            raise
+        if not inventory and status and status[1] in ("404", "410"):
+            print(f"Gone detail HTTP {status[1]} at {path}")
+            return None
+        if not status and str(error) != "Publisher redirect limit exceeded":
+            raise
+        reason = f"HTTP {status[1]}" if status else str(error)
+    except (AdapterError, HTTPException, OSError, ValueError,
+            LookupError) as error:
+        reason = type(error).__name__
+    gaps.append(f"{path}: {reason}")
+    print("Unresolved", gaps[-1])
+    return None
+
+
 def get_data(client):
     sitemap_url = WEBSITE_URL + "sitemap"
     sitemap = page(client, sitemap_url, inventory=True)
@@ -504,19 +537,23 @@ def get_data(client):
             "No programme directories in publisher sitemap", "parse"
         )
     pending = sorted(hubs)
+    gaps = []
     visited = set()
     while pending:
         url = pending.pop(0)
         visited.add(url)
-        root = page(client, url, inventory=True)
-        content = main_content(root)
+        directory_path = urllib.parse.urlsplit(url).path
+        directory = scan_page(client, url, gaps, inventory=True)
+        if directory is None:
+            continue
+        root, content = directory
         for link in nodes(root, "a"):
             target = own_url(link.attrs.get("href", ""), url)
             if not target:
                 continue
             path = urllib.parse.urlsplit(target).path
             if DIRECTORY.fullmatch(path) and target not in hubs:
-                raise AdapterError("Directory missing from sitemap: " + target)
+                gaps.append("Directory missing from sitemap: " + path)
             if re.fullmatch(r"/programs/[^/]+-award", path):
                 awards.add(target)
         found = set()
@@ -525,23 +562,24 @@ def get_data(client):
             if "next" in link.attrs.get("rel", "").split():
                 following = urllib.parse.urljoin(url, href)
                 if following in visited or following in pending:
-                    raise AdapterError("Repeated inventory page: " + url)
-                pending.append(following)
+                    gaps.append("Repeated inventory page: " + directory_path)
+                else:
+                    pending.append(following)
             target = own_url(href, url)
             if target and "/grant-details/" in target:
                 found.add(target)
         if not found:
-            raise AdapterError("No programme links in " + url)
+            gaps.append("No programme links in " + directory_path)
         print("Directory", url, len(found))
         awards.update(found)
     print("Inventory", len(hubs), len(awards))
-    if not awards:
+    if not awards and not gaps:
         raise AdapterError(
             "No awards discovered in programme directories", "parse"
         )
     records = {}
     for url in sorted(awards):
-        for record in programme_record(url, page(client, url)):
+        for record in scan_page(client, url, gaps) or ():
             # Both directions link to the same EU Schuman programme.
             if record["id"] in records and not url.endswith(
                 "/fulbright-schuman-program"
@@ -550,6 +588,8 @@ def get_data(client):
                     "Duplicate discovered award identity: " + url, "validate"
                 )
             records[record["id"]] = record
+    if gaps:
+        raise IncompleteScan(f"Incomplete scan ({len(gaps)} gaps): {gaps[0]}")
     result = sorted(records.values(), key=lambda record: record["id"])
 
     return result
@@ -559,6 +599,14 @@ class AdapterError(Exception):
     def __init__(self, message, stage="parse", status=None):
         super().__init__(message)
         self.stage, self.status = stage, status
+
+
+class TransportError(RuntimeError):
+    """A local request failed, possibly at a redirect target."""
+
+
+class IncompleteScan(AdapterError):
+    """Report the first unresolved page after scanning other known URLs."""
 
 
 def utc_now():

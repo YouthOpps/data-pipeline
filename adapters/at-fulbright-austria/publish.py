@@ -15,11 +15,14 @@ def format_records(records, previous, checked):
     old = {row["id"]: row for row in previous}
     result = []
     for row in records:
-        if row["status"] in ("closed", "expired"):
+        prior = old.get(row["id"], {})
+        if row["status"] in ("closed", "expired") and not prior:
             print("Excluded", row["status"], row["title"])
             continue
         item = dict(row)
-        prior = old.get(item["id"], {})
+        if item["status"] == "closed":
+            item["status"] = "expired"
+            item["deadline"] = item["deadline"] or prior.get("deadline")
         item["created_at"] = prior.get("created_at", checked)
         item["first_seen_at"] = prior.get("first_seen_at", checked)
         item["last_seen_at"] = item["last_checked_at"] = checked
@@ -58,8 +61,10 @@ def publish(folder):
         )
         files["data.json"] = rows
     files["metadata.json"] = metadata
-    revision = data_source.commit(SOURCE_ID, baseline, files)
-    print(metadata["message"], revision)
+    revision = data_source.commit(
+        SOURCE_ID, baseline, files, date_zone=data_source.LATEST_DAY
+    )
+    print(files["metadata.json"]["message"], revision)
 
 
 if __name__ == "__main__":
