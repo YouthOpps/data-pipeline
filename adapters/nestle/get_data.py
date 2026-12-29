@@ -93,6 +93,10 @@ class Publisher(Client):
                     try:
                         body = response.read()
                     except (OSError, HTTPException) as error:
+                        if not attempt and status == 200:
+                            print(f"{path} response {type(error).__name__}, "
+                                  "paced retry")
+                            continue
                         raise RuntimeError(
                             f"{path} response {type(error).__name__}"
                         ) from error
@@ -306,7 +310,15 @@ def parse_catalog(text, url):
     }
 
 
-def collect_catalog(client):
+def record_failure(client, failures, label, error):
+    limiter = client.limiter
+    if isinstance(error, Blocked) or limiter.retry_at > time.time() + max(
+            limiter.physical_gap, limiter.quota_interval or 0):
+        raise error
+    failures.append(f"{label} {error}")
+
+
+def collect_catalog(client, failures):
     text, _ = client.get(SOURCE_URL, inventory=True)
     first = parse_catalog(text, SOURCE_URL)
     if first["first"] != 1 or first["page"] != 1:
@@ -314,52 +326,53 @@ def collect_catalog(client):
     records = dict(first["records"])
     links = dict(first["links"])
     expected_first = first["last"] + 1
+    last_page = 1
     for page in range(2, first["pages"] + 1):
-        if page not in links:
-            raise AdapterError("Missing Nestle pagination link")
-        current = parse_catalog(client.get(links[page], inventory=True)[0],
-                                links[page])
-        if (current["page"] != page or current["pages"] != first["pages"] or
-                current["total"] != first["total"] or
-                current["first"] != expected_first or
-                set(records).intersection(current["records"])):
-            raise AdapterError(
-                "Nestle inventory changed or duplicated across pages")
+        try:
+            if page not in links:
+                raise AdapterError("Missing Nestle pagination link")
+            text, _ = client.get(links[page], inventory=True)
+            current = parse_catalog(text, links[page])
+            if (current["page"] != page or
+                    current["pages"] != first["pages"] or
+                    current["total"] != first["total"] or
+                    (page == last_page + 1 and
+                     current["first"] != expected_first) or
+                    set(records).intersection(current["records"])):
+                raise AdapterError(
+                    "Nestle inventory changed or duplicated across pages")
+        except (ValueError, RuntimeError, OSError, HTTPException) as error:
+            record_failure(client, failures, f"Page {page}", error)
+            continue
+        last_page = page
         expected_first = current["last"] + 1
         records.update(current["records"])
         for number, target in current["links"].items():
             if number not in links:
                 links[number] = target
     if len(records) != first["total"] or expected_first != first["total"] + 1:
-        raise AdapterError("Nestle catalogue coverage is incomplete")
+        failures.append("Nestle catalogue coverage is incomplete")
     print(f"Inventory {first['pages']} pages, {len(records)} postings")
     return records
 
 
 def get_data(client):
-    cards = collect_catalog(client)
-    records = []
     failures = []
+    cards = collect_catalog(client, failures)
+    records = []
     for card in cards.values():
         try:
             text, _ = client.get(card["url"])
             record = parse_detail(text, card)
-            if record:
-                records.append(record)
-            else:
+            if record["status"] == "closed":
                 print(f"Closed {card['id']}")
-        except Blocked:
-            raise
+            records.append(record)
         except (ValueError, RuntimeError, OSError, HTTPException) as error:
-            if client.limiter.retry_at > time.time() + max(
-                client.limiter.physical_gap, client.limiter.quota_interval or 0
-            ):
-                raise
-            failures.append(f"{card['id']} {error}")
+            record_failure(client, failures, card["id"], error)
+    if not failures and collect_catalog(client, failures) != cards:
+        failures.append("Nestle inventory changed during collection")
     if failures:
         raise AdapterError("; ".join(failures))
-    if collect_catalog(client) != cards:
-        raise AdapterError("Nestle inventory changed during collection")
     return records
 
 
@@ -482,11 +495,10 @@ def parse_detail(text, card):
         category = "internships"
     else:
         category = "other"
-    if re.search(
+    closed = re.search(
         r"\b(?:this (?:job|position) is no longer available|"
         r"applications (?:are|have) closed)\b", shell.text(), re.I
-    ):
-        return None
+    )
     summary = (
         f"Official Nestle university-career opportunity in {location}. "
         "Review the publisher's vacancy for requirements and "
@@ -517,7 +529,7 @@ def parse_detail(text, card):
         "url": canonical_job(canonical[0].attrs["href"])[1],
         "category": category,
         "summary": summary,
-        "status": "open" if accepting else "unknown",
+        "status": "closed" if closed else "open" if accepting else "unknown",
         "deadline": deadline,
         "published_at": posted,
         "host_countries": [country] if country else [],

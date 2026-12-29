@@ -11,11 +11,19 @@ vacancy facts. See [the original assessment](https://github.com/YouthOpps/data-p
 Follow every advertised page, including older postings. Reconcile ranges,
 unique numeric IDs, canonical links and titles. Recheck the full inventory
 after reading details. An incomplete scan leaves the previous data intact.
+After a local failure, continue scanning known permitted pages and details
+while timing allows. A missing inventory page or unresolved detail prevents
+publication, including HTTP 404 or 410 for a listed job.
 An explicit empty category must agree across both passes. Exclude confirmed
-closures and expired deadlines. Use the explicit closing instant or the
-last possible local day (UTC−12) when the deadline has no known timezone.
-Missing deadlines stay unknown. An Apply now button signals an
-open vacancy.
+closures from current vacancies. Use the explicit closing instant or the
+last possible local day (UTC−12) for dates without a known timezone.
+Missing deadlines stay unknown. An Apply now button signals an open vacancy.
+After a complete scan, the shared writer retains previously published IDs
+with elapsed deadlines as expired for six calendar months after expiry,
+even if they disappeared from the category. A renewed listing takes priority.
+An explicit early closure marks a known vacancy as expired using its current
+deadline or the prior verified deadline if the current one is missing.
+The published count includes retained history.
 
 Preserve the native title and structured posting address separately.
 Where a labelled workplace differs, report both in the summary. The address supplies the host country, without implying
