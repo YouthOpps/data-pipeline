@@ -267,6 +267,16 @@ def folded(text):
     )
 
 
+def resolve_link(base, href):
+    """Keep malformed link syntax local to the page that supplied it."""
+    if re.search(r"[\x00-\x20\x7f]", href):
+        raise AdapterError("Unescaped whitespace or control in publisher URL")
+    try:
+        return urllib.parse.urljoin(base, href)
+    except ValueError:
+        raise AdapterError("Malformed publisher link") from None
+
+
 def public_url(value):
     try:
         parsed = urllib.parse.urlsplit(value)
@@ -279,6 +289,7 @@ def public_url(value):
             or parsed.password
             or parsed.port
             or parsed.query
+            or re.search(r"[\x00-\x20\x7f]", parsed.path)
             or ".." in urllib.parse.unquote(parsed.path).split("/")
         ):
             raise ValueError()
@@ -814,27 +825,29 @@ def scan_calls(client, seed, category):
             links = [
                 n for n in nodes(item, "a") if n.text() and n.text() != "više"
             ]
-            try:
-                link = one(links, "call title link")
-                if not link.attrs.get("href"):
-                    raise AdapterError("Missing card URL")
-                target = public_url(
-                    urllib.parse.urljoin(url, link.attrs["href"])
-                )
-            except AdapterError as error:
-                print("Incomplete card", url, error)
+            targets = set()
+            for link in links:
+                try:
+                    if not link.attrs.get("href"):
+                        raise AdapterError("Missing card URL")
+                    target = public_url(resolve_link(url, link.attrs["href"]))
+                    targets.add((target, link.text()))
+                except AdapterError as error:
+                    print("Incomplete card", url, error)
+                    gaps.append(url)
+            if len(targets) != 1:
+                print("Missing or conflicting card links", url)
                 gaps.append(url)
-                continue
-            listed_urls.add(target)
-            title = link.text()
-            if re.search(
-                r"^(?:rezultati|konacni rezultati|obavijest o rezultatima|"
-                r"najava natjecaja|online info sesije|informacije vezane uz "
-                r"natjecaj)",
-                folded(title),
-            ):
-                continue
-            cards[target] = (title, category)
+            for target, title in sorted(targets):
+                listed_urls.add(target)
+                if re.search(
+                    r"^(?:rezultati|konacni rezultati|obavijest o rezultatima|"
+                    r"najava natjecaja|online info sesije|"
+                    r"informacije vezane uz natjecaj)",
+                    folded(title),
+                ):
+                    continue
+                cards[target] = (title, category)
         for box in nodes(root, class_name="tx-ttnews-browsebox"):
             total = re.search(r"od ukupno\s+(\d+)", box.text())
             if total:
@@ -846,7 +859,7 @@ def scan_calls(client, seed, category):
             for link in nodes(box, "a"):
                 try:
                     target = public_url(
-                        urllib.parse.urljoin(url, link.attrs.get("href", ""))
+                        resolve_link(url, link.attrs.get("href") or "")
                     )
                 except AdapterError as error:
                     print("Incomplete pagination link", url, error)
@@ -1492,16 +1505,16 @@ def parse_call(root, url, category):
     return records or [record]
 
 
-def call_documents(root, url, records):
+def call_documents(root, url, records, errors):
     """Check linked calls and amendments for unresolved terms."""
     if not records:
         return
     for link in nodes(root, "a"):
-        target = urllib.parse.urljoin(url, link.attrs.get("href", ""))
-        path = urllib.parse.urlsplit(target).path
-        if not path.lower().endswith(".pdf"):
+        href = link.attrs.get("href") or ""
+        filename = re.split(r"[?#]", href, maxsplit=1)[0].rsplit("/", 1)[-1]
+        if not filename.lower().endswith(".pdf"):
             continue
-        label = folded(link.text() + " " + path.rsplit("/", 1)[-1])
+        label = folded(link.text() + " " + filename)
         amendment = re.search(r"produlj|produz|izmjen|isprav|dopun", label)
         if not amendment and (
             not re.search(
@@ -1522,6 +1535,12 @@ def call_documents(root, url, records):
             label,
         ):
             continue
+        try:
+            target = resolve_link(url, href)
+        except AdapterError:
+            print("Malformed document link", url)
+            errors.append(url)
+            continue
         if target.startswith("http://www.unizg.hr/"):
             target = "https://" + target[7:]
         if not target.startswith(WEBSITE_URL):
@@ -1529,8 +1548,8 @@ def call_documents(root, url, records):
         yield target, label, bool(amendment)
 
 
-def queue_documents(queue, root, url, records):
-    documents = list(call_documents(root, url, records))
+def queue_documents(queue, root, url, records, errors):
+    documents = list(call_documents(root, url, records, errors))
     has_amendment = any(amendment for _, _, amendment in documents)
     today = datetime.now(ZAGREB).date().isoformat()
     for target, label, amendment in documents:
@@ -1556,7 +1575,7 @@ def queue_documents(queue, root, url, records):
         queue.append((target, label, amendment, ids))
 
 
-def queue_programmes(queue, root, url, records):
+def queue_programmes(queue, root, url, records, errors):
     by_title = {r["title"]: r for r in records}
     for table in nodes(root, "table"):
         programme = None
@@ -1567,10 +1586,10 @@ def queue_programmes(queue, root, url, records):
             ).startswith("nazivprograma"):
                 programme = by_title.get(cells[1].text())
             if programme:
-                queue_documents(queue, row, url, [programme])
+                queue_documents(queue, row, url, [programme], errors)
 
 
-def queue_sections(queue, root, url, records):
+def queue_sections(queue, root, url, records, errors):
     for block in content_blocks(root):
         anchor = block.attrs.get("id")
         if not anchor:
@@ -1580,7 +1599,7 @@ def queue_sections(queue, root, url, records):
             headings = [n.text() for n in block.walk()
                         if n.tag in ("h1", "h2", "h3")]
             scoped = [r for r in records if r["title"] in headings]
-        queue_documents(queue, block, url, scoped)
+        queue_documents(queue, block, url, scoped, errors)
 
 
 def document_track(record, label, text):
@@ -1758,7 +1777,7 @@ def get_data(client):
         root = read_html(client, SOURCE_URL)
         current = current_scholarship(root)
         records = parse_scholarships(current)
-        queue_documents(documents, current, SOURCE_URL, records)
+        queue_documents(documents, current, SOURCE_URL, records, errors)
     except (Unavailable, AdapterError, UnicodeError) as error:
         print("Incomplete scholarship hub", error)
         errors.append(SOURCE_URL)
@@ -1767,26 +1786,27 @@ def get_data(client):
     except (Unavailable, AdapterError, UnicodeError) as error:
         print("Incomplete faculty directory", error)
         root = Node()
-    faculties = sorted(
-        {
-            public_url(urllib.parse.urljoin(CATALOGUE_URL, link.attrs["href"]))
-            for block in content_blocks(root)
-            for link in nodes(block, "a")
-            if urllib.parse.urljoin(
-                CATALOGUE_URL, link.attrs.get("href", "")
-            ).startswith(CATALOGUE_URL)
-            and urllib.parse.urljoin(CATALOGUE_URL, link.attrs.get("href", ""))
-            != CATALOGUE_URL
-        }
-    )
+    faculties = set()
+    for block in content_blocks(root):
+        for link in nodes(block, "a"):
+            try:
+                href = link.attrs.get("href") or ""
+                target = resolve_link(CATALOGUE_URL, href)
+                if target.startswith(CATALOGUE_URL):
+                    faculty = public_url(target)
+                    if faculty != CATALOGUE_URL:
+                        faculties.add(faculty)
+            except AdapterError as error:
+                print("Incomplete faculty link", CATALOGUE_URL, error)
+                errors.append(CATALOGUE_URL)
     if not faculties:
         print("Empty faculty catalogue")
         errors.append(CATALOGUE_URL)
-    for url in faculties:
+    for url in sorted(faculties):
         try:
             root = read_html(client, url)
             programmes = parse_courses(root, url)
-            queue_programmes(documents, root, url, programmes)
+            queue_programmes(documents, root, url, programmes, errors)
             records.extend(programmes)
         except (Unavailable, AdapterError, UnicodeError) as error:
             print("Incomplete faculty", url, error)
@@ -1797,7 +1817,7 @@ def get_data(client):
         try:
             root = read_html(client, url)
             offers = parser(root)
-            queue_sections(documents, root, url, offers)
+            queue_sections(documents, root, url, offers, errors)
             records.extend(offers)
         except (Unavailable, AdapterError, UnicodeError) as error:
             print("Incomplete inventory", url, error)
@@ -1864,7 +1884,7 @@ def collect_notices(client, calls, records, documents, errors):
             if ended:
                 for offer in offers:
                     offer["status"] = "expired"
-            queue_documents(documents, content, url, offers)
+            queue_documents(documents, content, url, offers, errors)
             records.extend(offers)
         except (Unavailable, AdapterError, UnicodeError) as error:
             print("Incomplete notice", url, error)
