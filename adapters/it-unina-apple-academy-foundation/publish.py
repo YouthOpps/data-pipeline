@@ -1,6 +1,6 @@
 """Format the Academy inventory and publish the atomic source pair."""
 
-from datetime import timedelta, timezone
+from datetime import timezone
 
 from common import data_source
 from get_data import ENTRY, WEBSITE
@@ -39,15 +39,20 @@ def record_for(call, checked):
 
 
 def format_records(calls, previous, checked):
-    today = checked.astimezone(timezone(timedelta(hours=-12))).date()
+    today = checked.astimezone(data_source.LATEST_DAY).date()
     prior = {row['id']: row for row in previous}
     records = []
     for call in calls:
-        if call['closed'] or call['deadline'] < today:
-            print(f"Excluded {call['year']} {call['cohort']} due {call['deadline']}")
-            continue
         row = record_for(call, checked)
         old = prior.get(row['id'])
+        elapsed = call['deadline'] < today
+        if not old and (call['closed'] or elapsed):
+            print(f"Excluded {call['year']} {call['cohort']} due {call['deadline']}")
+            continue
+        if elapsed:
+            row['status'] = 'expired'
+        elif call['closed']:
+            row['status'] = 'closed'
         if old:
             for field in ('created_at', 'first_seen_at'):
                 row[field] = old[field]
@@ -60,7 +65,7 @@ def format_records(calls, previous, checked):
 
 def publish(baseline, previous, records, stamp, timing, state, message, stage=None):
     if records is None and not baseline['files']:
-        return
+        return message
     metadata = dict(previous)
     metadata.update(timing)
     metadata.update(status='success' if state == 'success' else 'fail', state=state,
@@ -76,4 +81,6 @@ def publish(baseline, previous, records, stamp, timing, state, message, stage=No
         metadata.pop('error', None)
         metadata.pop('failure_stage', None)
         files['data.json'] = records
-    print('Published revision', data_source.commit(SOURCE_ID, baseline, files))
+    revision = data_source.commit(SOURCE_ID, baseline, files, date_zone=data_source.LATEST_DAY)
+    print('Published revision', revision)
+    return files['metadata.json']['message']

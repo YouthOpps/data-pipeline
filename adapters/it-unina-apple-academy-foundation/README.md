@@ -11,6 +11,9 @@ An incomplete inventory or missing Foundation section fails the refresh.
 IDs use the intake start year and cohort. The first sighting survives edits.
 The published clock lacks a timezone, so the date remains eligible through
 the end of the day in UTC−12. Availability stays unknown unless confirmed.
+On a complete refresh, the writer retains previously published cohorts as
+expired for six calendar months after their deadline. A renewed deadline
+restores eligibility unless the call is closed. Unseen past calls stay out.
 The university is the source. Shared places apply to the entire call.
 
 The Action runs daily at 16:46 UTC, on scoped main pushes and on dispatch.
@@ -25,5 +28,6 @@ strike count and quota interval and expiry in a main-workflow timing artifact
 before requesting the write token. The next run combines it with metadata
 even after publication fails. Missing history permits a fresh start. Failed runs
 retain the previous records and success timestamp. A complete scan can publish
-zero eligible records. The production Action passes the outcome through a
+zero current records. The published count includes retained expiries.
+The production Action passes the outcome through a
 temporary runner file and obtains its publication token only after collection.
