@@ -53,8 +53,13 @@ in source metadata. A refusal or genuine verification challenge blocks the
 run. A detail page still returning a server error after one retry moves
 to the end of the queue for one final attempt at least two minutes later.
 After a local page failure, collection continues with other known permitted
-listings and details. A 404 or 410 removes an unlinked detail only if no
-scanned page links to it. Missing listings, unavailable linked details and
+listings and details. A malformed card or pager link leaves a coverage gap
+while valid links on the same page still enter the queue. Repeated links
+to the same programme share one detail request. A news or conference page
+with only previously seen programme links signals a coverage gap.
+A 404 or 410 removes an
+unlinked detail only if no scanned page links to it. Missing listings,
+unavailable linked details and
 other unresolved gaps leave the prior dataset intact.
 
 ## Records
@@ -78,7 +83,9 @@ its offset. A date without a documented timezone remains eligible through
 the end of that day at UTC−12. A missing or yearless deadline stays unknown.
 Closed calls and past editions leave the current inventory. On a complete
 refresh, the shared writer retains previously published calls as expired
-for six calendar months after their application deadline. A renewed call
+for six calendar months after their application deadline. For a confirmed
+early closure, use the current deadline or the previously verified deadline
+if the current notice omits it. A renewed call
 takes precedence. The published count includes retained expiries.
 Local course schedules use Europe/Sofia. A month-only course
 remains eligible through its stated month without inventing a day or

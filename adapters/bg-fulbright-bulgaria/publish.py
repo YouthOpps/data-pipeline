@@ -61,12 +61,13 @@ def format_records(rows, previous, checked):
         if identity in seen:
             raise ValueError("Duplicate Fulbright Bulgaria track")
         seen.add(identity)
-        if "excluded" in row and row["excluded"] != "deadline":
-            continue
-        if expired(row["deadline"], now):
-            if identity in old:
+        if "excluded" in row or expired(row["deadline"], now):
+            if identity in old and "deadline" in row:
+                deadline = row["deadline"] or old[identity].get("deadline")
+                if not deadline:
+                    continue
                 records[identity] = dict(
-                    old[identity], deadline=row["deadline"], status="expired",
+                    old[identity], deadline=deadline, status="expired",
                     last_checked_at=checked,
                 )
             continue
