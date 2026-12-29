@@ -102,14 +102,16 @@ def failure_details(error):
     return {'type': kind, 'message': message}
 
 
-def report_failure(stage, error, transport=None):
+def report_failure(stage, error, transport=None, *, request=None):
     """One bounded JSON stderr line; stdout remains the native result only."""
     report = {
         'event': 'refresh_failed',
         'stage': stage,
         **failure_details(error)
     }
-    if transport is not None:
+    if request is not None:
+        report['request'] = request
+    elif transport is not None:
         report['request'] = getattr(transport, 'diagnostic', None)
     print(json.dumps(report, ensure_ascii=True), file=sys.stderr, flush=True)
 
@@ -602,6 +604,16 @@ class Transport:
         return int(lengths[0])
 
     def request(self, url):
+        """Retry one settled timeout or server failure through full pacing."""
+        status, text = self._request(url)
+        if status == 408 or 500 <= status < 600:
+            status, text = self._request(url)
+            if status == 408 or 500 <= status < 600:
+                require(url not in (ORIGIN + '/robots.txt', SITEMAP),
+                        'Required robots or inventory request failed twice')
+        return status, text
+
+    def _request(self, url):
         self.check()
         state = self.journal.load()
         admit(state, url)
@@ -738,6 +750,10 @@ class Transport:
                         assessed = True
                         raise ScopeError(
                             'Retained 429 embargo; collection stopped')
+                    if status == 408 or 500 <= status < 600:
+                        self.remaining()
+                        assessed = True
+                        return status, text
                     if robots:
                         policy = urllib.robotparser.RobotFileParser()
                         if status == 200:
@@ -862,8 +878,9 @@ def verified_rep(text, headers):
 class Page(HTMLParser):
     """Extract actual JobPosting and visible primary text without scripts."""
 
-    def __init__(self):
+    def __init__(self, read_jobs=True):
         super().__init__(convert_charrefs=True)
+        self.read_jobs = read_jobs
         self.stack = []
         self.visible = []
         self.visible_body = []
@@ -874,7 +891,8 @@ class Page(HTMLParser):
     def handle_starttag(self, tag, attributes):
         attrs = dict(attributes)
         if tag == 'script':
-            self.script = attrs.get('type') == 'application/ld+json'
+            self.script = (self.read_jobs and
+                           attrs.get('type') == 'application/ld+json')
             self.script_text = []
         hidden = (tag in {
             'script', 'style', 'template', 'nav', 'footer', 'aside', 'noscript'
@@ -915,7 +933,7 @@ class Page(HTMLParser):
 
 
 def visible_refusal(text, human_only=False, challenge=False):
-    page = Page()
+    page = Page(read_jobs=False)
     page.feed(text)
     visible = ' '.join(' '.join(page.visible).split())
     body = ' '.join(' '.join(page.visible_body).split())
@@ -929,32 +947,40 @@ def visible_refusal(text, human_only=False, challenge=False):
                   re.I))
 
 
-def sitemap_urls(text, state):
+def sitemap_urls(text, transport):
     require('<!DOCTYPE' not in text.upper(), 'Unexpected sitemap document type')
     root = etree.fromstring(text)
     require(root.tag == '{http://www.sitemaps.org/schemas/sitemap/0.9}urlset',
             'Sitemap format changed; no silent truncation')
+    require(not (root.text or '').strip(), 'Unexpected sitemap text')
     urls = []
+    gaps = 0
+    state = transport.journal.load()
+    admit(state, SITEMAP)
     for position, item in enumerate(root, start=1):
-        require(item.tag.endswith('}url'), 'Unexpected sitemap entry')
         locations = item.findall(
             '{http://www.sitemaps.org/schemas/sitemap/0.9}loc')
-        require(
-            len(locations) == 1 and locations[0].text,
-            'Missing/ambiguous sitemap URL')
+        if (item.tag != '{http://www.sitemaps.org/schemas/sitemap/0.9}url' or
+                len(locations) != 1 or not locations[0].text or
+                len(locations[0]) or (item.tail or '').strip()):
+            request = dict(transport.diagnostic, sitemap_entry=position)
+            report_failure(transport.collection_stage,
+                           ScopeError('Invalid sitemap entry'), request=request)
+            gaps += 1
+            continue
         url = locations[0].text.strip()
         try:
             admit(state, url)
             require('/pladis_Careers/job/' in url, 'Non-job inventory entry')
             require(url not in urls, 'Duplicate canonical sitemap URL')
         except ScopeError as error:
-            fingerprint = hashlib.sha256(url.encode('utf-8')).hexdigest()
-            raise ScopeError(
-                f'{error}; sitemap entry {position}, SHA256 {fingerprint}'
-            ) from error
+            request = dict(transport.diagnostic, sitemap_entry=position,
+                           entry_url_sha256=digest(url.encode()))
+            report_failure(transport.collection_stage, error, request=request)
+            gaps += 1
+            continue
         urls.append(url)
-    require(urls, 'Empty publisher inventory')
-    return urls
+    return urls, gaps
 
 
 COUNTRIES = {
@@ -1040,7 +1066,7 @@ def youth_category(title, description):
     return None
 
 
-def parse_job(text, url, checked_at):
+def parse_job(text, url, checked_at, previous):
     page = Page()
     page.feed(text)
     require(len(page.jobs) == 1, 'Missing/ambiguous actual JobPosting')
@@ -1056,12 +1082,21 @@ def parse_job(text, url, checked_at):
         url.rsplit('_', 1)[-1] == identifier or re.fullmatch(
             re.escape(identifier) + r'-[0-9]+',
             url.rsplit('_', 1)[-1]), 'Native ID/URL mismatch')
+    if available == ['false']:
+        prior = previous.get(SOURCE + '-' + identifier)
+        if prior is None:
+            return identifier, None
+        deadline = prior['deadline'] or job.get('validThrough')
+        if deadline is None:
+            return identifier, None
+        closed = dict(prior, status='expired', deadline=deadline,
+                      last_checked_at=checked_at)
+        validate_records([closed])
+        return identifier, closed
     title = html.unescape(job.get('title', '')).strip()
     employer = html.unescape(job.get('hiringOrganization', {}).get('name',
                                                                    '')).strip()
     require(title, 'Missing title fact')
-    if available == ['false']:
-        return identifier, None
     category = youth_category(title, job.get('description', ''))
     if category is None:
         return identifier, None
@@ -1182,7 +1217,7 @@ def validate_records(records, allow_empty=False):
 
 def successful_refresh(fresh, previous, now):
     """Reconcile identities and dated history after a complete inventory."""
-    validate_records(fresh)
+    validate_records(fresh, allow_empty=True)
     validate_records(previous, allow_empty=True)
     old = {record['id']: record for record in previous}
     result = copy.deepcopy(fresh)
@@ -1194,40 +1229,61 @@ def successful_refresh(fresh, previous, now):
     return validate_records(result, allow_empty=True)
 
 
-def collect_body(transport):
+def collect_body(transport, previous=()):
     """Read every advertised job, then reconcile inventory before returning."""
     transport.collection_stage = 'robots'
     transport.request(ORIGIN + '/robots.txt')
     transport.collection_stage = 'opening_inventory'
     _, inventory = transport.request(SITEMAP)
-    urls = sitemap_urls(inventory, transport.journal.load())
+    urls, gaps = sitemap_urls(inventory, transport)
+    prior = {record['id']: record for record in previous}
     records = []
     observed = {}
-    missing = set()
+    missing = {}
     for url in urls:
         transport.collection_stage = 'detail_request'
         status, text = transport.request(url)
+        if status == 408 or 500 <= status < 600:
+            report_failure(
+                transport.collection_stage,
+                ScopeError('Detail HTTP failure after retry'), transport)
+            gaps += 1
+            continue
         if status in (404, 410):
             # Only the closing sitemap can confirm that this job was removed.
-            missing.add(url)
+            missing[url] = transport.diagnostic.copy()
             continue
         transport.collection_stage = 'detail_parse'
         checked_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        identifier, record = parse_job(text, url, checked_at)
-        # Multiple URLs with one native ID require publisher-level evidence;
-        # never quietly drop a conflicting location or select an arbitrary URL.
-        require(identifier.lower() not in observed,
-                'Duplicate native ID needs evidence-based reconciliation')
+        try:
+            identifier, record = parse_job(text, url, checked_at, prior)
+            require(identifier.lower() not in observed,
+                    'Duplicate native ID needs evidence-based reconciliation')
+        except (ValueError, TypeError, AttributeError, OverflowError) as error:
+            report_failure(transport.collection_stage, error, transport)
+            gaps += 1
+            continue
         observed[identifier.lower()] = url
         if record is not None:
             records.append(record)
     transport.collection_stage = 'closing_inventory'
     _, closing = transport.request(SITEMAP)
-    closing_urls = sitemap_urls(closing, transport.journal.load())
+    closing_urls, closing_gaps = sitemap_urls(closing, transport)
+    gaps += closing_gaps
+    for url in set(closing_urls).intersection(missing):
+        report_failure(
+            'detail_request', ScopeError('Missing detail still advertised'),
+            request=missing[url])
+        gaps += 1
+    if gaps:
+        # The individual failures already carry their original request evidence.
+        transport.collection_stage = 'inventory_reconciliation'
+        transport.diagnostic = None
+        raise ScopeError(f'Unresolved inventory gaps {gaps}')
     require(
-        set(closing_urls) == set(urls) - missing,
+        set(closing_urls) == set(urls) - missing.keys(),
         'Inventory changed during complete scan; preserve last-good data')
-    return validate_records(records)
+    return validate_records(records, allow_empty=True)
 
 
 LOCAL_SEED_MACHINE_SHA256 = '11463ef315e49ed08fa5dcf991991d21efa26dfe0b3fff9a3b5d75d93ec973ab'
@@ -2610,7 +2666,7 @@ def publish():
                 previous_meta.get('last_success_at'),
                 'Invalid last-good source metadata')
         stage = 'collection'
-        fresh = collect_body(transport)
+        fresh = collect_body(transport, previous)
         now = datetime.datetime.now(datetime.timezone.utc)
         stage = 'normalization'
         records = successful_refresh(fresh, previous, now)
