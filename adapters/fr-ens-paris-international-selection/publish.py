@@ -1,6 +1,7 @@
 """Format ENS rounds and publish only a complete source refresh."""
 
 from datetime import timezone
+from zoneinfo import ZoneInfo
 
 from common import data_source
 from get_data import SOURCE, URL
@@ -19,15 +20,17 @@ def format_records(windows, previous, checked_at):
     old = {item['id']: item for item in previous}
     stamp = utc_iso(checked_at)
     records = []
-    for (track, year), window in sorted(windows.items()):
+    for (track, year), (opening, closing, closed) in sorted(windows.items()):
         identifier = f'{SOURCE}-{track}-{year}'
-        if window is None:
-            print(identifier, 'closed')
-            continue
-        opening, closing = window
         print(identifier, opening.isoformat(), closing.isoformat())
-        if checked_at >= closing:
+        expired = checked_at >= closing
+        if (closed or expired) and identifier not in old:
             continue
+        status = 'unknown'
+        if closed or expired:
+            status = 'expired'
+        elif checked_at >= opening:
+            status = 'open'
         label = LABELS[track]
         record = {
             'id': identifier,
@@ -52,7 +55,7 @@ def format_records(windows, previous, checked_at):
             'host_countries': ['FR'],
             'eligible_countries': [],
             'publisher_country': 'FR',
-            'status': 'open' if checked_at >= opening else 'unknown',
+            'status': status,
             'classification': {
                 'method': 'publisher-french-admission-calendar',
                 'status': 'unknown',
@@ -68,8 +71,7 @@ def format_records(windows, previous, checked_at):
                    if key not in TIMESTAMPS):
                 record['updated_at'] = prior['updated_at']
         records.append(record)
-    print(f'Read {len(windows)}, excluded {len(windows) - len(records)}, '
-          f'current {len(records)}')
+    print(f'Read {len(windows)} calendars, excluded {len(windows) - len(records)}')
     return records
 
 
@@ -107,5 +109,7 @@ def publish(result):
     files = {'metadata.json': metadata}
     if success:
         files['data.json'] = result['records']
-    revision = data_source.commit(SOURCE, baseline, files)
-    print(f'Published {SOURCE} {revision}')
+    revision = data_source.commit(
+        SOURCE, baseline, files, date_zone=ZoneInfo('Europe/Paris'))
+    count = files['metadata.json']['record_count']
+    print(f'Published {SOURCE} {revision} with {count} records')
