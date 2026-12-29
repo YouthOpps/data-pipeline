@@ -95,7 +95,8 @@ def nodes(node, tag=None, class_name=None):
         for n in node.walk()
         if (tag is None or n.tag == tag)
         and (
-            class_name is None or class_name in n.attrs.get("class", "").split()
+            class_name is None
+            or class_name in (n.attrs.get("class") or "").split()
         )
     ]
 
@@ -149,20 +150,42 @@ _MONTHS = {
 _MONTH_PATTERN = "(?:" + "|".join(_MONTHS) + ")"
 
 
-def own_url(value, base=WEBSITE_URL):
+def own_url(value, base, gaps, *, following=False):
     """Normalize public publisher links without admitting external portals."""
-    url = urllib.parse.urljoin(base, value)
-    parsed = urllib.parse.urlsplit(url)
-    if (
-        parsed.scheme != "https"
-        or parsed.hostname != "www.fulbright.at"
-        or parsed.username
-        or parsed.password
-        or parsed.query
+    if not value and not following:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(urllib.parse.urljoin(base, value or ""))
+    except ValueError:
+        parsed = None
+    if parsed and not following and (
+        parsed.hostname != "www.fulbright.at"
+        or parsed.scheme not in ("http", "https")
     ):
         return None
+    if (
+        not value
+        or parsed is None
+        or parsed.scheme != "https"
+        or parsed.netloc.lower() != "www.fulbright.at"
+        or (parsed.query and not following)
+        or re.search(r"\s|%(?![\da-fA-F]{2})", parsed.path)
+    ):
+        path = parsed.path if parsed else value
+        if (
+            following
+            or re.search(
+                r"(?:^|/)(?:grant-details|awards)/|/programs/[^/]+-award",
+                path,
+            )
+            or DIRECTORY.search(path)
+        ):
+            directory = urllib.parse.urlsplit(base).path
+            gaps.append("Invalid inventory link in " + directory)
+        return None
+    path = parsed.path if following else parsed.path.rstrip("/")
     return urllib.parse.urlunsplit(
-        ("https", parsed.netloc, parsed.path.rstrip("/"), "", "")
+        ("https", "www.fulbright.at", path, parsed.query, "")
     )
 
 
@@ -333,6 +356,8 @@ def excerpt(value, limit, *, narrative=False):
 def programme_record(url, root):
     content = main_content(root)
     title = one(nodes(content, "h1"), "award title").text()
+    if not title:
+        raise AdapterError("Empty award title", "parse")
     blocks = sections(content)
     text = content.text().split("Recipients of", 1)[0]
     slug = url.rsplit("/", 1)[-1]
@@ -509,7 +534,7 @@ def scan_page(client, url, gaps, *, inventory=False):
         if not status and str(error) != "Publisher redirect limit exceeded":
             raise
         reason = f"HTTP {status[1]}" if status else str(error)
-    except (AdapterError, HTTPException, OSError, ValueError,
+    except (AdapterError, HTTPException, OSError, ValueError, RecursionError,
             LookupError) as error:
         reason = type(error).__name__
     gaps.append(f"{path}: {reason}")
@@ -517,12 +542,32 @@ def scan_page(client, url, gaps, *, inventory=False):
     return None
 
 
+def award_facts(record):
+    """Compare publisher facts independently of per-read timestamps."""
+    facts = record.copy()
+    for key in ("created_at", "updated_at", "first_seen_at", "last_seen_at",
+                "last_checked_at"):
+        del facts[key]
+    # The two Schuman directories expose the same programme under both paths.
+    if re.fullmatch(
+        r"https://www\.fulbright\.at/programs/in-(?:austria|the-usa)/"
+        r"scholars/grant-details/fulbright-schuman-program",
+        record["url"],
+    ):
+        del facts["url"]
+        facts["classification"] = dict(
+            record["classification"], evidence=[ATTRIBUTION]
+        )
+    return facts
+
+
 def get_data(client):
     sitemap_url = WEBSITE_URL + "sitemap"
     sitemap = page(client, sitemap_url, inventory=True)
     hubs, awards = set(), set()
+    gaps = []
     for link in nodes(main_content(sitemap), "a"):
-        url = own_url(link.attrs.get("href", ""))
+        url = own_url(link.attrs.get("href"), sitemap_url, gaps)
         if not url:
             continue
         path = urllib.parse.urlsplit(url).path
@@ -533,11 +578,8 @@ def get_data(client):
         ):
             awards.add(url)
     if not hubs:
-        raise AdapterError(
-            "No programme directories in publisher sitemap", "parse"
-        )
+        gaps.append("No programme directories in publisher sitemap")
     pending = sorted(hubs)
-    gaps = []
     visited = set()
     while pending:
         url = pending.pop(0)
@@ -547,26 +589,35 @@ def get_data(client):
         if directory is None:
             continue
         root, content = directory
+        content_links = set(nodes(content, "a"))
+        found = set()
+        next_pages = set()
         for link in nodes(root, "a"):
-            target = own_url(link.attrs.get("href", ""), url)
+            href = link.attrs.get("href")
+            if link in content_links and "next" in (
+                link.attrs.get("rel") or ""
+            ).split():
+                following = own_url(href, url, gaps, following=True)
+                if not following or following in next_pages:
+                    continue
+                next_pages.add(following)
+                if following in visited or following in pending:
+                    gaps.append("Repeated inventory page: " + directory_path)
+                else:
+                    pending.append(following)
+                continue
+            target = own_url(href, url, gaps)
             if not target:
                 continue
             path = urllib.parse.urlsplit(target).path
             if DIRECTORY.fullmatch(path) and target not in hubs:
                 gaps.append("Directory missing from sitemap: " + path)
+                hubs.add(target)
+                if target not in visited and target not in pending:
+                    pending.append(target)
             if re.fullmatch(r"/programs/[^/]+-award", path):
                 awards.add(target)
-        found = set()
-        for link in nodes(content, "a"):
-            href = link.attrs.get("href", "")
-            if "next" in link.attrs.get("rel", "").split():
-                following = urllib.parse.urljoin(url, href)
-                if following in visited or following in pending:
-                    gaps.append("Repeated inventory page: " + directory_path)
-                else:
-                    pending.append(following)
-            target = own_url(href, url)
-            if target and "/grant-details/" in target:
+            if link in content_links and "/grant-details/" in path:
                 found.add(target)
         if not found:
             gaps.append("No programme links in " + directory_path)
@@ -580,13 +631,12 @@ def get_data(client):
     records = {}
     for url in sorted(awards):
         for record in scan_page(client, url, gaps) or ():
-            # Both directions link to the same EU Schuman programme.
-            if record["id"] in records and not url.endswith(
-                "/fulbright-schuman-program"
-            ):
-                raise AdapterError(
-                    "Duplicate discovered award identity: " + url, "validate"
+            previous = records.get(record["id"])
+            if previous and award_facts(previous) != award_facts(record):
+                gaps.append(
+                    f"Conflicting award identity: {previous['url']} and {url}"
                 )
+                continue
             records[record["id"]] = record
     if gaps:
         raise IncompleteScan(f"Incomplete scan ({len(gaps)} gaps): {gaps[0]}")

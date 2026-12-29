@@ -24,6 +24,9 @@ timezone when the publisher gives no closing zone. Citizenship comes from
 requirements in eligibility answers. Institutional applicants have separate
 classification. Preserve slug identities, Expert and prize aliases, the shared
 Schuman identity and the independent Arts Specialist track.
+Repeated identities must agree on published facts apart from collection
+timestamps and the two Schuman directory URLs. Conflicts prevent replacement
+after the collector finishes checking the remaining permitted details.
 
 After a complete scan, the shared writer retains previously published calls
 as expired for six calendar months after their deadline, including calls
