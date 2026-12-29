@@ -5,7 +5,7 @@ from html.parser import HTMLParser
 from http.client import HTTPException
 import json
 import re
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urldefrag, urljoin, urlsplit
 from xml.etree import ElementTree
 
 SOURCE = "dk-study-in-denmark"
@@ -32,14 +32,19 @@ def _read(client, url, gaps, *, inventory=False, retry=None):
     try:
         body, _ = client.get(url, inventory=inventory)
         return body
+    except ValueError as error:
+        # A bad redirect or response encoding affects only this route.
+        gaps.append(f"Invalid response at {urlsplit(url).path}: {type(error).__name__}")
+        return None
     except RuntimeError as error:
         if re.fullmatch(r"HTTP (?:404|410|5\d\d) at /.*", str(error)):
             if retry is not None:
                 retry.append(url)
                 return None
-        elif not isinstance(error.__cause__, (OSError, HTTPException)):
+        elif (str(error) != "Publisher redirect limit exceeded"
+              and not isinstance(error.__cause__, (OSError, HTTPException))):
             raise
-        # The client already handles bounded transport retries.
+        # The client already handles bounded transport retries and redirects.
         gaps.append(str(error))
         return None
 
@@ -69,19 +74,36 @@ def _article_urls(client, gaps):
         for item in root:
             if item.tag.split("}")[-1] not in ("sitemap", "url"):
                 continue
-            location = item.findtext("{*}loc")
-            if not location or not location.strip():
+            location = item.findtext("{*}loc", "").strip()
+            if not location:
                 gaps.append(f"Missing sitemap location at {path}")
                 continue
-            address = urljoin(url, location.strip())
-            if kind == "sitemapindex":
-                queue.append(address)
+            try:
+                target = urlsplit(location)
+                if (not (target.path or target.netloc or target.query)
+                        or (target.scheme and not target.netloc)):
+                    raise ValueError("Invalid sitemap location")
+                address = urldefrag(urljoin(url, location)).url
+                parts = urlsplit(address)
+            except ValueError:
+                gaps.append(f"Invalid sitemap location at {path}")
                 continue
-            parts = urlsplit(address)
-            if (parts.scheme == "https" and parts.netloc == "studyindenmark.dk"
-                    and parts.path.startswith("/study-options/")
-                    and re.search(r"scholar|grant|stipend|fund|fellowship|phd", parts.path, re.I)
-                    and not re.search(r"\.[a-z0-9]{2,5}$", parts.path, re.I)):
+            local = parts.scheme == "https" and parts.netloc == "studyindenmark.dk"
+            if kind == "urlset" and not (
+                local and parts.path.startswith("/study-options/")
+                and re.search(r"scholar|grant|stipend|fund|fellowship|phd", parts.path, re.I)
+                and not re.search(r"\.[a-z0-9]{2,5}$", parts.path, re.I)
+            ):
+                continue
+            if re.search(r"[\s\x00-\x1f\x7f\\]|%(?![0-9a-fA-F]{2})", location):
+                gaps.append(f"Invalid sitemap location at {path}")
+                continue
+            if kind == "sitemapindex":
+                if local:
+                    queue.append(address)
+                else:
+                    gaps.append(f"Off-origin child sitemap at {path}")
+            else:
                 articles.add(address.rstrip("/"))
     print(f"Visited {len(visited)} sitemap routes, found {len(articles)} funding article routes")
     return [ENTRY, PHD, *sorted(articles - {ENTRY, PHD})]
@@ -247,7 +269,12 @@ def get_data(client):
         if body is None:
             deferred.add(url)
             continue
-        for candidate in _programmes(url, _sections(body)).values():
+        try:
+            programmes = _programmes(url, _sections(body))
+        except ValueError as error:
+            gaps.append(f"Invalid article at {urlsplit(url).path}: {error}")
+            continue
+        for candidate in programmes.values():
             _prefer(records, candidate)
         scanned += 1
     if gaps:
