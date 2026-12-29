@@ -29,16 +29,34 @@ and labels but cannot establish full archive coverage.
 
 When available, the categories collection supplies publisher labels. The
 preferred posts collection supplies rendered announcements and native page totals.
-Ascending native IDs reduce shifting when posts are added. Each request asks
-for 100 entries and only the fields used for extraction. Both
-`X-WP-TotalPages` and `X-WP-Total` must reconcile with the distinct entries
-read. The collector checks every RSS link against the archive. It reads a
-public article's `post-content` when its rendered API body or title is missing.
-Password-protected content stays private. No publication-age cutoff applies.
+The December 28 and 29 runs saw ten RSS links and 280 REST pages before
+the totals changed. The collector follows increasing IDs in batches of 100
+and checks each page against its own `X-WP-TotalPages` and `X-WP-Total`.
+It retries missing pages and revisits gaps after reading later pages.
+For each observed increase, the collector checks the preceding page's ordered
+IDs before accepting growth. Each scan can extend by up to two pages.
+A changed boundary, decrease, overlap or unresolved gap triggers one ID-only
+pass. The collector removes departed IDs and reads the pages
+containing missing IDs. Each repair must match the final total and every
+ordered ID on that page. A mismatch or unresolved inventory fails the
+refresh. At default pacing a 280-page ID pass adds at least 140 minutes.
+Changes that leave all observed counts and page boundaries intact may escape
+detection until the next refresh.
+
+The collector checks RSS links against the archive and rechecks the feed
+when a previously observed post disappears. It reads a public article's
+`post-content` when its rendered API body or title is missing. A missing
+article gets a paced retry. Other articles continue before unresolved
+required details fail the refresh. Password-protected content stays private.
 
 When no usable public posts collection is advertised, the collector can
 follow sitemap links published in robots.txt or in the HTML head. It follows
 listed WordPress post maps, or a single sitemap containing dated article URLs.
+Missing maps and malformed XML get one paced retry. A failed map leaves
+other advertised maps eligible for collection. Any unresolved map prevents
+publication of a partial archive. Refusals, challenges and exhausted waits
+stop collection immediately. A missing article still listed in the archive
+remains a gap unless reconciliation confirms its removal.
 It never generates numbered sitemap filenames. Each article would require
 one public page read. The collector stops if the minimum request intervals
 alone exceed the Actions job limit.
@@ -66,8 +84,17 @@ replace the catalog with a feed window or a partial archive.
 
 The source indexes individual announcements and excludes editorial articles
 and numbered roundups. Publisher categories and application content identify
-calls. Unfamiliar types may use `other`. An explicit closure or elapsed
-deadline removes a call. A labelled calendar deadline stays a date through
+calls. Unfamiliar types may use `other`. Explicit closure or an elapsed
+deadline ends active availability. The shared writer retains previously
+published calls as expired for six calendar months after their actual
+deadline. For a newly established or corrected elapsed deadline, the
+adapter supplies the prior ID and the corrected date with expired status.
+For an explicit early closure, the adapter uses the current single deadline
+or the prior verified deadline when the article no longer lists one.
+Disputed years cannot establish retention. A renewed call follows its current
+application terms.
+Multiple deadlines without a single applicable date require separate review.
+A labelled calendar deadline stays a date through
 the end of its day in UTC−12 when no publisher zone is known. Recognized
 UTC, GMT and US Eastern closing times produce UTC timestamps. An explicit
 extension supersedes an earlier date. If several deadlines apply, keep the
