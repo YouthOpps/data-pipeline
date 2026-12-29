@@ -12,6 +12,7 @@ from get_data import AdapterError, SOURCE, LEVEL_CATEGORIES
 
 SOURCE_ID = SOURCE
 SOURCE_URL = WEBSITE_URL = "https://www.volkswagen-karriere.de/"
+DATE_ZONE = ZoneInfo("Europe/Berlin")
 
 
 LANGUAGE = "de"
@@ -84,7 +85,7 @@ def make_record(profile, checked=None):
     if window:
         today = (
             datetime.fromisoformat(now.replace("Z", "+00:00"))
-            .astimezone(ZoneInfo("Europe/Berlin"))
+            .astimezone(DATE_ZONE)
             .date()
             .isoformat()
         )
@@ -219,31 +220,6 @@ def validate_owned_records(records):
             <= clocks["last_checked_at"]
         ):
             raise AdapterError("Invalid Volkswagen AG chronology", "validate")
-
-
-def remove_expired_records(records, now=None):
-    """Filter a validated refresh; never mutate the prior published snapshot."""
-    now = now or datetime.now(timezone.utc)
-    today = now.astimezone(ZoneInfo("Europe/Berlin")).date()
-    retained = []
-    for record in records:
-        value = record.get("deadline")
-        expired = False
-        if isinstance(value, str):
-            try:
-                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-                    expired = datetime.fromisoformat(value).date() < today
-                else:
-                    closing = datetime.fromisoformat(
-                        value.replace("Z", "+00:00")
-                    )
-                    expired = closing.tzinfo is not None and closing < now
-            except ValueError:
-                # Ambiguous deadlines never establish expiry.
-                pass
-        if not expired:
-            retained.append(record)
-    return retained
 
 
 def validate_records(records, *, allow_empty=True):
@@ -1232,14 +1208,9 @@ def publish(outcome):
             profiles = outcome["profiles"]
             records = [make_record(profile, checked) for profile in profiles]
             validate_records(records)
-            records = remove_expired_records(records)
             fresh_records(records, old, outcome["attempt"], checked)
             files["data.json"] = records
-            retained = {record["id"] for record in records}
-            print(f"Formatted {len(profiles)} current qualifying JobIDs; "
-                  f"excluded {len(profiles) - len(records)} expired; "
-                  f"retained {sum(record['id'] in retained for record in old)} "
-                  f"of {len(old)} previous IDs.", flush=True)
+            print(f"Formatted {len(profiles)} qualifying JobIDs.", flush=True)
         except Exception as error:
             outcome.update(state="failed", stage="format",
                            error=" ".join(str(error).split())[:250])
@@ -1274,9 +1245,12 @@ def publish(outcome):
     if outcome["retry_at"] > time.time():
         metadata["retry_at"] = outcome["retry_at"]
     files["metadata.json"] = metadata
-    revision = data_source.commit(SOURCE, baseline, files)
     if success:
-        print(f"Published {count} records at data-source revision {revision}", flush=True)
+        revision = data_source.commit(SOURCE, baseline, files, date_zone=DATE_ZONE)
+        outcome["record_count"] = files["metadata.json"]["record_count"]
+        print(f"Published {outcome['record_count']} records at data-source "
+              f"revision {revision}", flush=True)
     else:
+        revision = data_source.commit(SOURCE, baseline, files)
         print(f"Published {outcome['state']} metadata at {revision}, "
               f"retained {count} records", flush=True)
