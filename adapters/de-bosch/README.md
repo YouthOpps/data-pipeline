@@ -43,8 +43,12 @@ navigation, legal text or presentation do not by themselves reject a run.
    country site or vacancy portal is used to work around restrictions.
 3. [get_data](get_data.py) reads the directories, known public detail routes,
    relevant linked student or graduate pages and same-origin pagination.
-   A timeout response (408) or server error gets one paced retry. Local
-   page failures leave other permitted URLs scannable. A 404 or 410 can
+   A programme page returning 408 or a server error gets one paced retry. Local
+   page failures leave other permitted URLs scannable. If robots rules
+   cannot be read, collection skips that origin and records the gap.
+   A repeated next page stops that pagination path. Other links, hubs and
+   markets remain eligible for collection. Duplicate links to the same
+   pending page require only one request. A 404 or 410 can
    remove an optional link from the scan. Publication requires independent
    evidence for each previously current programme from that link. Missing
    required pages and unresolved failures prevent publication. Refusals, challenges and

@@ -251,7 +251,7 @@ def _reviewed_navigation(page, reviewed):
     return links
 
 
-def _links(page, market, reviewed_navigation):
+def _links(page, market, reviewed_navigation, seen, gaps):
     hubs = HUBS[market]
     origin = urlsplit(hubs[0]).netloc
     prefix = "/careers/start-your-career/" if market == "us" else urlsplit(hubs[0]).path
@@ -259,19 +259,27 @@ def _links(page, market, reviewed_navigation):
     for href, label, following in links:
         if not href or href.startswith("#"):
             if following:
-                raise ValueError("Missing linked Bosch page")
+                gaps.append("Missing linked Bosch page")
             continue
-        target = urlsplit(urljoin(page.url, href))._replace(fragment="")
+        try:
+            target = urlsplit(urljoin(page.url, href))._replace(fragment="")
+        except ValueError:
+            if following or _named(label, market):
+                gaps.append(f"Malformed Bosch link at {urlsplit(page.url).path}")
+            continue
         if target.scheme != "https" or target.netloc != origin:
             if following:
-                raise ValueError(f"Unexpected programme pagination origin at {origin}")
+                gaps.append(f"Unexpected programme pagination origin at {origin}")
             continue
         name = target.path.rstrip("/").rsplit("/", 1)[-1].replace("-", " ")
         page_query = {"page", "p", "paged"}.intersection(parse_qs(target.query))
         if following or page_query or re.search(r"/page/\d+/?$", target.path):
-            if following and (not target.path.startswith(prefix)
-                              or target.geturl() == page.url):
-                raise ValueError(f"Invalid Bosch next page at {origin}")
+            if following and not target.path.startswith(prefix):
+                gaps.append(f"Invalid Bosch next page at {origin}")
+                continue
+            if following and target.geturl() in seen:
+                gaps.append(f"Repeated Bosch next page at {urlsplit(page.url).path}")
+                continue
             if target.path.startswith(prefix) or target.path == urlsplit(page.url).path:
                 yield target.geturl(), True, True, None
             continue
@@ -565,16 +573,19 @@ class IncompleteMarket(ValueError):
     """A coverage gap prevents publication but permits other markets to run."""
 
 
-def _read_page(client, url, inventory):
+def read_response(client, url=None, inventory=False):
+    """Classify local HTTP failures for robots and programme requests alike."""
     for attempt in range(2):
         try:
-            body, _ = client.get(url, inventory=inventory)
-            return _Page(body, url)
+            if url is None:
+                return client.check_access()
+            return client.get(url, inventory=inventory)
         except Blocked:
             raise
         except RuntimeError as error:
             message = str(error)
-            if not attempt and re.match(r"HTTP (?:408|5\d\d) at ", message):
+            if (url is not None and not attempt
+                    and re.match(r"HTTP (?:408|5\d\d) at ", message)):
                 print(f"Retrying {message}", flush=True)
                 continue
             # The client already retries transport errors. Leave cooldowns,
@@ -613,7 +624,8 @@ def get_data(client, market):
             continue
         print(f"Reading {market} {urlsplit(url).path}", flush=True)
         try:
-            page = _read_page(client, url, inventory)
+            body, _ = read_response(client, url, inventory)
+            page = _Page(body, url)
         except Blocked as error:
             # Only a robots refusal on an optional linked redirect can be
             # skipped. An HTTP refusal or challenge must remain blocked.
@@ -636,16 +648,11 @@ def get_data(client, market):
             gaps.append(f"No readable programme data at {urlsplit(url).path}")
             continue
         reviewed_navigation = _reviewed_navigation(page, reviewed)
-        links = [
-            (target, listing, mandatory, title)
-            for target, listing, mandatory, title in _links(page, market, reviewed_navigation)
-            if target != url
-        ]
-        for href, _, following in page.links:
-            if following and urljoin(url, href).split("#")[0] in seen:
-                raise ValueError(f"Repeated Bosch next page at {urlsplit(url).path}")
         accessible = []
-        for target, listing, mandatory, title in links:
+        for target, listing, mandatory, title in _links(
+                page, market, reviewed_navigation, seen, gaps):
+            if target == url:
+                continue
             if mandatory:
                 required.add(target)
             try:
@@ -674,7 +681,11 @@ def get_data(client, market):
             continue
         page_records[url] = found
         for key, (name, context) in found.items():
-            row = _row(key, market, page, context, name)
+            try:
+                row = _row(key, market, page, context, name)
+            except ValueError:
+                gaps.append(f"Invalid programme deadline at {urlsplit(url).path}")
+                continue
             if name:
                 normalized = _title(name)
                 old = named_records.get(normalized)
@@ -707,7 +718,8 @@ def get_data(client, market):
                if (name and _title(name) not in named_records)
                or (not name and key not in records and key not in empty_keys)]
     if missing:
-        raise ValueError("Unreadable Bosch programme sections: " + ", ".join(sorted(missing)))
+        raise IncompleteMarket(
+            "Unreadable Bosch programme sections: " + ", ".join(sorted(missing)))
     for url, titles in expected_titles.items():
         if url in empty:
             continue
@@ -720,7 +732,8 @@ def get_data(client, market):
                 verified = any(name and _title(name) == _title(title)
                                for name, _ in found.values())
             if not verified:
-                raise ValueError(f"Unreadable linked Bosch programme at {urlsplit(url).path}: {title}")
+                raise IncompleteMarket(
+                    f"Unreadable linked Bosch programme at {urlsplit(url).path}: {title}")
     unresolved = directories.keys() - resolved
     while unresolved:
         verified = {url for url in unresolved if directories[url].intersection(resolved)}
@@ -736,7 +749,7 @@ def get_data(client, market):
                       f"reviewed navigation: {[urlsplit(item).path for item in nav[:8]]}",
                       flush=True)
             path = urlsplit(min(unresolved)).path
-            raise ValueError(f"No verified programme inventory at {path}")
+            raise IncompleteMarket(f"No verified programme inventory at {path}")
         resolved.update(verified)
         unresolved -= verified
     for row in named_records.values():
