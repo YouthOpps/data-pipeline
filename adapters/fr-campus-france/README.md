@@ -16,10 +16,16 @@ connect `endAt` to the application date displayed as “Apply before”.
 Both full reads must agree on unique grant IDs, titles, support types
 and dates. Each count must match its returned array. This covers older
 entries, edits and removals. An empty or incomplete inventory fails.
-A complete inventory with every deadline expired can publish zero.
+A complete inventory can publish zero when no current or retained
+programmes qualify.
 
-Dates remain calendar dates through the end of the Paris day. When the
-client binding or label is unclear, the catalogue remains usable with
+Deadlines run through the end of the Paris day. Each successful refresh
+retains previously published programmes as expired for six calendar
+months after their deadline, even if they disappear from the catalogue.
+A renewal takes precedence. The published count includes retained
+programmes.
+
+When the client binding or label is unclear, the catalogue remains usable with
 unknown deadlines. Missing dates and open status remain unknown. The source lists programmes with
 different applicant tracks. The adapter keeps distinct IDs even when
 titles or catalogue links coincide. It retains the original support
