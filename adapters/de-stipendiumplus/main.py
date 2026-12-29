@@ -9,7 +9,7 @@ import re
 from common import data_source, timing
 from common.robots import Blocked
 from get_data import get_data, start
-from publish import SOURCE, format_records
+from publish import DATE_ZONE, SOURCE, format_records
 
 BACKUP = "stipendiumplus-timing"
 
@@ -55,7 +55,7 @@ def main():
             status="success", state="success", error=None,
             last_success_at=attempt, record_count=len(records),
             last_checked_at=datetime.now(timezone.utc).isoformat(),
-            message=f"Collected {len(records)} current programmes",
+            message=f"Collected {len(records)} programme records",
         )
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
@@ -79,7 +79,13 @@ def main():
 def publish():
     path = Path(os.environ["RUNNER_TEMP"], "source.json")
     baseline, files = json.loads(path.read_text(encoding="utf-8"))
-    print(data_source.commit(SOURCE, baseline, files))
+    if "data.json" in files:
+        revision = data_source.commit(
+            SOURCE, baseline, files, date_zone=DATE_ZONE)
+        count = files["metadata.json"]["record_count"]
+        print(f"Published {count} records at {revision}")
+    else:
+        print(data_source.commit(SOURCE, baseline, files))
 
 
 if __name__ == "__main__":

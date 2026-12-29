@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from get_data import HOME
 
 SOURCE = "de-stipendiumplus"
+DATE_ZONE = ZoneInfo("Europe/Berlin")
 MONTHS = ("Januar Februar März April Mai Juni Juli August September "
           "Oktober November Dezember").split()
 EVENT = re.compile(
@@ -17,21 +18,22 @@ EVENT = re.compile(
 
 def format_records(pages, previous):
     now = datetime.now(timezone.utc)
-    today = now.astimezone(ZoneInfo("Europe/Berlin")).date()
+    today = now.astimezone(DATE_ZONE).date()
     stamp = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     old = {item["id"]: item for item in previous}
     records = []
 
     def add(track, url, title, summary, hosts=(), training=False, event=None,
-            evidence=(), language="en"):
+            evidence=(), language="en", completed=False):
         text = pages[url]
-        if re.search(
+        key = sha256(f"{SOURCE}|{track}".encode()).hexdigest()[:24]
+        prior = old.get(key, {})
+        closed = re.search(
             r"(?:Anmeldung|Bewerbung)\s+(?:ist\s+)?"
             r"(?:geschlossen|beendet|abgeschlossen)", text, re.I
-        ):
-            print(f"Closed: {track}")
-            return
+        )
         deadline = None
+        expired = False
         match = re.search(
             r"(?:Bewerbungsfrist|Anmeldeschluss)\s*:?\s*"
             r"(\d{1,2})\.(\d{1,2})\.(\d{4})", text, re.I
@@ -39,12 +41,17 @@ def format_records(pages, previous):
         if match:
             day, month, year = map(int, match.groups())
             closing = date(year, month, day)
-            if closing < today:
-                print(f"Expired: {track}")
-                return
             deadline = closing.isoformat()
-        key = sha256(f"{SOURCE}|{track}".encode()).hexdigest()[:24]
-        prior = old.get(key, {})
+            expired = closing < today
+        if closed:
+            deadline = deadline or prior.get("deadline")
+            expired = True
+        if expired and (not prior or not deadline):
+            print(f"Expired: {track}")
+            return
+        if completed and not expired:
+            print(f"Closed: {track}")
+            return
         category = "training" if training else "scholarships"
         record = dict(
             id=key, title=title, summary=summary, url=url, source=SOURCE,
@@ -53,7 +60,8 @@ def format_records(pages, previous):
             kind="opportunity" if event else "programme-overview",
             category=category, categories=[category], tags=[], location=None,
             host_countries=list(hosts), eligible_countries=[],
-            published_at=None, deadline=deadline, status="unknown",
+            published_at=None, deadline=deadline,
+            status="expired" if expired else "unknown",
             classification=dict(method="editorial-review", status="classified",
                                 evidence=[url, *evidence]),
         )
@@ -168,9 +176,6 @@ def format_records(pages, previous):
         years.discard(year)
         if end < start:
             raise ValueError("Invalid academy schedule")
-        if end < today:
-            print(f"Completed academy: {start} to {end}")
-            continue
         summary = (
             f"Training for funded scholars of the member foundations and "
             f"SBB from {start} to {end}."
@@ -184,7 +189,7 @@ def format_records(pages, previous):
         add("summer-academy-" + year, url, "Gemeinsame Sommerakademie " + year,
             summary, ["DE"] if "Bad Staffelstein" in text else [], True,
             (start.isoformat(), end.isoformat()), evidence=[parent],
-            language="de")
+            language="de", completed=end < today)
 
     if years:
         raise ValueError("Missing linked academy edition")
