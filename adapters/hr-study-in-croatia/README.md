@@ -34,8 +34,10 @@ publisher share a concurrency group.
    `metadata.json` in the data-source repository. Existing native identities
    retain the legacy ID derivation and first-seen timestamps. After a complete
    scan, the shared writer keeps previously published calls with elapsed
-   deadlines as expired for six calendar months after expiry. A renewed call
-   takes precedence. Record failures on an existing successful snapshot without
+   deadlines as expired for six calendar months after expiry. For early
+   closures, use the verified current deadline or the prior deadline when
+   the notice supplies none. A renewed call takes precedence. Record failures
+   on an existing successful snapshot without
    replacing its data or success time. The Actions summary reports the scan,
    exclusions, confirmed stored count, and resulting data-source revision.
 
@@ -47,7 +49,14 @@ listings and student testimonials are editorial. Linked native notices are
 still collected and classified on their own evidence.
 
 Pacing applies to the robots request, policy pages, inventories, details,
-redirects, and retries. The last legacy [run](https://github.com/YouthOpps/data-pipeline/actions/runs/51851566251)
+redirects, and retries. A direct 410 removes that news article from
+the current inventory. After a local request failure, collection continues
+with known permitted URLs. An indexed or linked article returning 404,
+missing inventory pages, unresolved redirects to
+missing pages and exhausted retries prevent publication of partial data.
+Publisher refusals, challenges and time limits still stop collection.
+
+The last legacy [run](https://github.com/YouthOpps/data-pipeline/actions/runs/51851566251)
 stopped at a same-origin disclaimer redirect. Its owned pacing archive contained
 zero throttling failures and no explicit block or active cooldown at migration.
 The current production workflow carries applicable retry timing in source metadata.
