@@ -1,6 +1,6 @@
 """Format DM records and publish a single atomic source pair."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -8,7 +8,7 @@ from pathlib import Path
 from common import data_source
 from .get_data import (
     ATTRIBUTION, LANGUAGE, PUBLISHER_COUNTRY, PUBLISHER_TYPE, SOURCE_ID,
-    SOURCE_URL, WEBSITE_URL,
+    SOURCE_URL, travel_summary_with_window, WEBSITE_URL,
 )
 
 
@@ -18,24 +18,56 @@ def timestamp():
     ).replace("+00:00", "Z")
 
 
+def last_closing(record):
+    return max(
+        (window["deadline"] for window in record.get("application_windows", [])),
+        default=record.get("deadline"),
+    )
+
+
 def format_records(records, previous, checked):
     old = {item["id"]: item for item in previous}
     instant = datetime.fromisoformat(checked)
     # DM supplies no closing clock or zone. Keep the date through UTC-12.
-    today = (instant - timedelta(hours=12)).date().isoformat()
+    today = instant.astimezone(data_source.LATEST_DAY).date().isoformat()
     local_day = instant.date().isoformat()
     result = []
+    seen = {item["id"] for item in records}
+    for key, prior in old.items():
+        if key in seen or prior.get("deadline"):
+            continue
+        closing = last_closing(prior)
+        if closing and closing < today:
+            result.append(dict(prior, status="expired", deadline=closing))
+
     for item in records:
         windows = item["application_windows"]
-        if windows and all(w["deadline"] < today for w in windows):
-            continue
         record = dict(item)
-        record["status"] = "open" if any(
-            w["opening"] and w["opening"] <= local_day
-            and today <= w["deadline"]
-            for w in windows
-        ) else "unknown"
         prior = old.get(record["id"], {})
+        closing = last_closing(record)
+        closed = item.get("status") == "expired"
+        if closed or (closing and closing < today):
+            if not prior:
+                continue
+            if closed:
+                record = dict(prior)
+                if windows:
+                    record["application_windows"] = windows
+                    if record["category"] == "scholarships":
+                        opening = (
+                            windows[0]["opening"] if len(windows) == 1 else None
+                        )
+                        record["summary"] = travel_summary_with_window(
+                            record["summary"], opening, closing
+                        )
+            record["status"] = "expired"
+            record["deadline"] = closing or last_closing(prior)
+        else:
+            record["status"] = "open" if any(
+                w["opening"] and w["opening"] <= local_day
+                and today <= w["deadline"]
+                for w in windows
+            ) else "unknown"
         created = prior.get("created_at", checked)
         record.update(
             created_at=created,
@@ -82,4 +114,8 @@ def publish():
     files = {"metadata.json": metadata}
     if state == "success":
         files["data.json"] = records
-    print("Published", data_source.commit(SOURCE_ID, baseline, files))
+    revision = data_source.commit(
+        SOURCE_ID, baseline, files, date_zone=data_source.LATEST_DAY
+    )
+    count = files["metadata.json"]["record_count"]
+    print(f"Published {revision} with {count} records")

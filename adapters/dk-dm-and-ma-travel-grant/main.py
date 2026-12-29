@@ -23,10 +23,10 @@ def collect(client, previous):
     records = get_data(client)
     client.stage = "formatting"
     checked = timestamp()
-    current = format_records(records, previous, checked)
-    print(f"Read {len(records)}, excluded {len(records) - len(current)}, "
-          f"current {len(current)}")
-    return current, checked
+    formatted = format_records(records, previous, checked)
+    print(f"Read {len(records)}, excluded {len(records) - len(formatted)}, "
+          f"formatted {len(formatted)}")
+    return formatted, checked
 
 
 def run():
@@ -43,7 +43,7 @@ def run():
     try:
         records, checked = collect(client, previous)
         state = "success"
-        message = f"Collected {len(records)} current DM programmes"
+        message = f"Formatted {len(records)} DM programmes for publication"
     except Exception as exc:
         checked = timestamp()
         state = "blocked" if isinstance(exc, Blocked) else "failed"
