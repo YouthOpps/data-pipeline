@@ -29,7 +29,7 @@ def collect(temporary):
         postings = get_data.get_data(client, old)
         records = publish.format_records(postings, old)
         result.update(state="success", records=records,
-                      message=f"Collected {len(records)} US Discovery calls")
+                      message="Completed US Discovery scan")
     except Blocked as error:
         result.update(state="blocked", message=str(error))
         raise

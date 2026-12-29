@@ -89,6 +89,15 @@ class Pacing(RateLimit):
         print("Completed", now, "next", self.retry_at, flush=True)
 
 
+def noindex(headers):
+    return re.search(r"\b(?:noindex|none)\b", headers.get("X-Robots-Tag", ""),
+                     re.I)
+
+
+class ExcludedJob(Exception):
+    """An unavailable job URL explicitly forbids indexing."""
+
+
 class Careers(Client):
     """Inspect error bodies before retrying only safe, completed responses."""
 
@@ -153,6 +162,9 @@ class Careers(Client):
                         body = gzip.decompress(body)
                     if challenge(body, status):
                         raise Blocked(f"Publisher challenge at {path}")
+                    if (not inventory and status in (404, 410)
+                            and JOB_PATH.fullmatch(path) and noindex(headers)):
+                        raise ExcludedJob
                 if attempt or not (status == 429 or 500 <= status < 600):
                     return status, headers, body
             finally:
@@ -179,14 +191,14 @@ def collect_catalog(client, index):
     pages = list(locations(index, "sitemapindex", "sitemap"))
     if not pages or len(set(pages)) != len(pages):
         raise ValueError("Missing or repeated ABB sitemap partition")
-    documents = {}
+    partitions = {}
     for url in pages:
         route = urlsplit(url)
         if (route.scheme != "https" or route.netloc != HOST or route.query
                 or route.fragment or not PARTITION_PATH.fullmatch(route.path)):
             raise ValueError("Unexpected ABB sitemap partition")
-        documents[url] = client.get(url, inventory=True)[0]
-    return documents
+        partitions[route.path] = (url,)
+    return fetch_documents(client, partitions, inventory=True)
 
 
 def canonical_job(url):
@@ -206,9 +218,9 @@ def discovery(value):
 def inventory(documents):
     jobs = {}
     urls = set()
-    for page, document in documents.items():
+    for page, (document, _) in documents.items():
         entries = list(locations(document, "urlset", "url"))
-        print(urlsplit(page).path, len(entries), "URLs")
+        print(page, len(entries), "URLs")
         if not entries:
             raise ValueError("Empty ABB sitemap partition")
         for url in entries:
@@ -227,35 +239,46 @@ def candidate_jobs(jobs, previous=()):
     candidates = {}
     known = {row["id"].removeprefix("abb-") for row in previous}
     for key, addresses in jobs.items():
+        preferred = None
         for address in sorted(addresses):
             slug = unquote(urlsplit(address).path).replace("_", " ")
             if key in known or discovery(slug) or re.search(
                     r"\b(?:rotation\w*|graduate|trainee|cohort|early-career|"
                     r"early-talent|track)\b", slug, re.I):
-                if key not in candidates or discovery(slug):
-                    candidates[key] = address
+                if preferred is None or discovery(slug):
+                    preferred = address
+        if preferred:
+            candidates[key] = (preferred, *sorted(addresses - {preferred}))
     return candidates
 
 
-def details(client, candidates):
+def fetch_documents(client, candidates, inventory=False):
     documents = {}
     errors = []
-    for key, url in candidates.items():
-        try:
-            document, headers = client.get(url)
-        except Blocked:
-            raise
-        except (OSError, HTTPException, RuntimeError) as error:
-            if client.limiter.retry_at + 90 > (
-                    time.time() + client.limiter.collect_until
-                    - time.monotonic()):
+    for key, urls in candidates.items():
+        for url in urls:
+            try:
+                response = client.get(url, inventory=inventory)
+                documents[key] = response if inventory else parse_detail(
+                    key, *response)
+                break
+            except ExcludedJob:
+                documents[key] = (None, "noindex")
+                break
+            except Blocked:
                 raise
+            except (OSError, HTTPException, RuntimeError, ValueError,
+                    KeyError, TypeError) as error:
+                if client.limiter.retry_at + 90 > (
+                        time.time() + client.limiter.collect_until
+                        - time.monotonic()):
+                    raise
+                print(key, type(error).__name__)
+        else:
             errors.append(key)
-            print(key, type(error).__name__)
-            continue
-        documents[key] = (document, headers)
     if errors:
-        raise RuntimeError("Incomplete ABB details: " + ", ".join(errors))
+        scope = "sitemap partitions" if inventory else "details"
+        raise RuntimeError(f"Incomplete ABB {scope}: " + ", ".join(errors))
     return documents
 
 
@@ -312,11 +335,9 @@ def parse_detail(key, document, headers):
     parsed = PostingMarkup()
     parsed.feed(document)
     parsed.close()
-    if parsed.noindex or re.search(
-            r"\b(?:noindex|none)\b", headers.get("X-Robots-Tag", ""), re.I):
+    if parsed.noindex or noindex(headers):
         return None, "noindex"
-    if parsed.closed:
-        return None, "closed"
+    closed = parsed.closed
     # ABB also exposes the current requisition state in its page data.
     marker = re.search(r"\bphApp\.ddo\s*=\s*", document)
     if marker:
@@ -325,9 +346,10 @@ def parse_detail(key, document, headers):
         if job["jobId"] != key:
             raise ValueError(f"Embedded job identity differs for {key}")
         status = job.get("Job Status", "").upper()
-        if status in {"CLOSED", "EXPIRED", "FILLED", "CANCELLED"}:
-            return None, "closed"
+        closed |= status in {"CLOSED", "EXPIRED", "FILLED", "CANCELLED"}
     if len(parsed.postings) != 1 or len(parsed.canonicals) != 1:
+        if closed:
+            return {"closed": True}, "closed"
         raise ValueError(f"Missing or ambiguous posting for {key}")
     posting = parsed.postings[0]
     employer = posting["hiringOrganization"]
@@ -345,15 +367,26 @@ def parse_detail(key, document, headers):
         r"<[^>]*>", " ", html.unescape(posting["description"]))).split())
     if not text:
         raise ValueError(f"Missing description for {key}")
+    deadline = re.search(
+        r"\b(?:apply by|application deadline|applications close|"
+        r"closing date)\s*:?\s*(\d{4}-\d{2}-\d{2}"
+        r"(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2}))?)\b",
+        text, re.I)
+    if closed or re.search(
+            r"applications (?:are closed|have closed)|"
+            r"(?:role|position) (?:has been filled|is no longer open)",
+            text, re.I):
+        return {
+            "closed": True,
+            "deadline": deadline[1] if deadline else None,
+        }, "closed"
+    if deadline:
+        posting["deadline"] = deadline[1]
     if not discovery(title) and not re.search(
             r"\b(?:ABB Discovery|discovery (?:early talent |graduate )?"
             r"(?:program|track|rotation))\b",
             text, re.I):
         return None, "outside programme"
-    if re.search(r"applications (?:are closed|have closed)|"
-                 r"(?:role|position) (?:has been filled|is no longer open)",
-                 text, re.I):
-        return None, "closed"
     if re.search(r"(?:role|position) (?:is )?not currently open|"
                  r"express your interest.{0,100}future opportunities|"
                  r"register your interest|talent pool", title + " " + text,
@@ -378,14 +411,7 @@ def parse_detail(key, document, headers):
         raise ValueError(f"Missing workplace for {key}")
     if not locations:
         return None, "outside US"
-    deadline = re.search(
-        r"\b(?:apply by|application deadline|applications close|"
-        r"closing date)\s*:?\s*(\d{4}-\d{2}-\d{2}"
-        r"(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2}))?)\b",
-        text, re.I)
-    if deadline:
-        posting["deadline"] = deadline[1]
-    return dict(posting, title=title, text=text, url=canonical,
+    return dict(posting, closed=False, title=title, text=text, url=canonical,
                 location="; ".join(sorted(locations))), "US opening"
 
 
@@ -394,9 +420,9 @@ def reconcile(candidates, documents, closing, previous=()):
         raise ValueError("Discovery inventory changed during collection")
     postings = {}
     for key in candidates:
-        posting, reason = parse_detail(key, *documents[key])
+        posting, reason = documents[key]
         print(key, reason)
-        if posting:
+        if reason in {"closed", "noindex", "US opening"}:
             postings[key] = posting
     return postings
 
@@ -405,7 +431,7 @@ def get_data(client, previous=()):
     client.check_robots(client.check_access())
     pages = collect_catalog(client, client.get(SOURCE_URL, True)[0])
     candidates = candidate_jobs(inventory(pages), previous)
-    documents = details(client, candidates)
+    documents = fetch_documents(client, candidates)
     closing = collect_catalog(client, client.get(SOURCE_URL, True)[0])
     if pages.keys() != closing.keys():
         raise ValueError("ABB sitemap partitions changed")
