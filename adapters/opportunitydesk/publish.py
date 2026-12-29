@@ -38,18 +38,22 @@ def _categories(tags, title):
 
 def _records(rows, previous, checked):
     existing = {item["id"]: item for item in previous}
-    urls = {item["url"].rstrip("/"): item["url"] for item in previous}
+    urls = {item["url"].rstrip("/"): item for item in previous}
     now = datetime.fromisoformat(checked)
     records = []
     for row in rows:
         title = row["title"]
-        url = urls.get(row["url"].rstrip("/"), row["url"])
+        prior = urls.get(row["url"].rstrip("/"), {})
+        url = prior.get("url", row["url"])
         choices = row["deadlines"]
-        if choices and all(expired(d, now) for d in choices):
-            continue
         deadline = choices[0] if len(choices) == 1 else None
+        elapsed = choices and all(expired(d, now) for d in choices)
+        if elapsed and (not prior or not deadline
+                        or prior.get("deadline") == deadline):
+            continue
         categories = _categories(row["tags"], title)
-        record_id = hashlib.sha256(f"{SOURCE}|{url}".encode()).hexdigest()[:24]
+        record_id = prior.get("id") or hashlib.sha256(
+            f"{SOURCE}|{url}".encode()).hexdigest()[:24]
         # Mirror the existing website review boundary and retain its evidence.
         review = deadline and int(deadline[:4]) > 2100
         if review:
@@ -79,7 +83,8 @@ def _records(rows, previous, checked):
             "host_countries": row["hosts"],
             "eligible_countries": row["eligible"], "publisher_country": None,
             "deadline": deadline,
-            "status": "open" if deadline and not review else "unknown",
+            "status": ("expired" if elapsed else
+                       "open" if deadline and not review else "unknown"),
             "classification": {
                 "method": "publisher-taxonomy-and-article-v2",
                 "status": "classified",
@@ -141,8 +146,10 @@ def publish(outcome):
         metadata["failure_stage"] = outcome["stage"]
     metadata.update(outcome["timing"])
     files["metadata.json"] = metadata
-    revision = data_source.commit(SOURCE, baseline, files)
+    revision = data_source.commit(
+        SOURCE, baseline, files, date_zone=data_source.LATEST_DAY)
     if success:
+        count = files["metadata.json"]["record_count"]
         print(f"Published {count} records at data-source revision {revision}")
     else:
         print(f"Published {outcome['state']} metadata at {revision}, "

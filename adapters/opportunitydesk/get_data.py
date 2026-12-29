@@ -164,40 +164,166 @@ def _sitemap_urls(client, sitemaps):
     return articles.values()
 
 
-def _pages(client, endpoint, label, fields):
-    seen = set()
+def _gap(error):
+    # DeskClient already retries transient server and transport failures.
+    # Refusals, challenges, cooldowns and time limits must propagate.
+    return re.match(r"HTTP (?:404|410|5\d\d) at |/[^ ]* failed with ",
+                    str(error))
+
+
+def _article_page(client, link):
+    for attempt in range(2):
+        try:
+            return client.get(link)[0]
+        except RuntimeError as error:
+            if attempt or not str(error).startswith(("HTTP 404 ", "HTTP 410 ")):
+                raise
+            print(f"{error}, pacing retry", flush=True)
+
+
+def _read_page(client, endpoint, label, fields, page):
+    params = urlencode({"per_page": 100, "page": page, "orderby": "id",
+                        "order": "asc", "_fields": fields})
+    url = endpoint + ("&" if "?" in endpoint else "?") + params
+    for attempt in range(2):
+        try:
+            body, headers = client.get(url, inventory=True)
+            items = json.loads(body)
+            total = int(headers["X-WP-Total"])
+            pages = int(headers["X-WP-TotalPages"])
+            if (not isinstance(items, list) or total < 0
+                    or pages != (total + 99) // 100
+                    or len(items) != max(0, min(100, total - (page - 1) * 100))):
+                raise ValueError("Inconsistent page size or totals")
+            ids = [item["id"] for item in items]
+            if (any(type(key) is not int or key <= 0 for key in ids)
+                    or any(a >= b for a, b in zip(ids, ids[1:]))):
+                raise ValueError("Expected strictly increasing IDs")
+            print(f"{label} page {page} of {pages}, {total} entries", flush=True)
+            return items, total
+        except RuntimeError as error:
+            if not _gap(error) and not str(error).startswith("HTTP 400 "):
+                raise
+            if not str(error).startswith(("HTTP 400 ", "HTTP 404 ", "HTTP 410 ")):
+                print(f"{label} page {page}: {error}", flush=True)
+                return None, None
+            reason = str(error)
+        except (ValueError, KeyError, TypeError) as error:
+            reason = str(error)
+        print(f"{label} page {page} attempt {attempt + 1}: {reason}", flush=True)
+    return None, None
+
+
+class _UnavailableArchive(ValueError):
+    """The first collection page could not establish an archive."""
+
+
+def _matches_page(items, seen, page):
+    expected = sorted(key for key, index in seen.items() if index == page)
+    return items is not None and [item["id"] for item in items] == expected
+
+
+def _scan(client, endpoint, label, fields, seen):
+    """Stream distinct IDs and report whether page offsets need reconciliation."""
     page = 1
-    previous_total = None
-    while True:
-        params = urlencode({"per_page": 100, "page": page, "orderby": "id",
-                            "order": "asc", "_fields": fields})
-        body, headers = client.get(
-            endpoint + ("&" if "?" in endpoint else "?") + params,
-            inventory=True)
-        items = json.loads(body)
-        total = int(headers["X-WP-Total"])
-        pages = int(headers["X-WP-TotalPages"])
-        if (not isinstance(items, list) or total < 0
-                or pages != (total + 99) // 100):
-            raise ValueError(f"Unusable {label} totals on page {page}")
-        if previous_total is not None and total != previous_total:
-            raise ValueError(f"{label} totals changed during pagination")
-        previous_total = total
-        if len(items) != min(100, total - (page - 1) * 100):
-            raise ValueError(f"Incomplete {label} page {page}")
-        print(f"{label} page {page} of {pages}, {total} entries", flush=True)
+    pages = 1
+    total = None
+    page_limit = None
+    changed = False
+    last_id = 0
+    gaps = {}
+    while page <= pages:
+        items, count = _read_page(client, endpoint, label, fields, page)
+        if items is None:
+            if page == 1:
+                # The next page may still supply the current terminal count.
+                pages = 2
+            gaps[page] = last_id
+            page += 1
+            continue
+        if total is not None and count != total and not changed:
+            # Growth can hide a deletion that shifted the next page forward.
+            if count < total or page - 1 in gaps:
+                changed = True
+            else:
+                prior, confirmed = _read_page(
+                    client, endpoint, label, "id", page - 1)
+                # Later appends can appear on the next page, except when
+                # this was already the terminal page.
+                changed = (confirmed is None or confirmed < count
+                           or (confirmed > count and page * 100 >= count)
+                           or not _matches_page(prior, seen, page - 1))
+                if not changed:
+                    count = confirmed
+        total = count
+        pages = (total + 99) // 100
+        if page_limit is None:
+            page_limit = pages + 2
+        if pages > page_limit:
+            raise ValueError(f"{label} grew beyond the pagination retry budget")
+        if items and items[-1]["id"] <= last_id:
+            raise ValueError(f"Repeated {label} page {page} without progress")
         for item in items:
             key = item["id"]
-            if key in seen:
-                raise ValueError(f"Repeated {label} ID on page {page}")
-            seen.add(key)
-            yield item
-        if page >= pages:
-            if len(seen) != total:
-                raise ValueError(
-                    f"Expected {total} distinct {label}, found {len(seen)}")
-            return
+            if key <= last_id:
+                if key not in seen:
+                    raise ValueError(f"Out-of-order {label} ID on page {page}")
+                changed = True
+                continue
+            last_id = key
+            seen[key] = page
+            if fields != "id":
+                yield item
         page += 1
+    if total is None:
+        raise _UnavailableArchive(f"No readable initial {label} page")
+    # A missing page can be retried after its neighbours establish bounds.
+    for gap, lower in gaps.items():
+        items, count = _read_page(client, endpoint, label, fields, gap)
+        if items is None or count != total:
+            changed = True
+            continue
+        upper = min((key for key, index in seen.items() if index > gap),
+                    default=None)
+        for item in items:
+            key = item["id"]
+            if key <= lower or (upper is not None and key >= upper):
+                changed = True
+                continue
+            seen[key] = gap
+            if fields != "id":
+                yield item
+    return changed or len(seen) != total
+
+
+def _pages(client, endpoint, label, fields, live):
+    seen = {}
+    changed = yield from _scan(client, endpoint, label, fields, seen)
+    if not changed:
+        live.update(seen)
+        return
+
+    # A deletion can shift an unseen ID behind the next offset. A matching
+    # count alone cannot distinguish that gap from an unrelated addition.
+    print(f"Reconciling {label} against a fresh ID inventory", flush=True)
+    current = {}
+    unstable = yield from _scan(client, endpoint, label, "id", current)
+    if unstable:
+        raise ValueError(f"Unresolved {label} gaps or changes during ID scan")
+    missing = current.keys() - seen.keys()
+    print(f"{label}: {len(missing)} missing IDs, "
+          f"{len(seen.keys() - current.keys())} removed IDs", flush=True)
+    for page in sorted({current[key] for key in missing}):
+        items, total = _read_page(client, endpoint, label, fields, page)
+        if total != len(current) or not _matches_page(items, current, page):
+            raise ValueError(f"{label} inventory changed during repair of page {page}")
+        for item in items:
+            if item["id"] in missing:
+                missing.remove(item["id"])
+                yield item
+    if missing:
+        raise ValueError(f"Unresolved {label} IDs: {len(missing)}")
+    live.update(current)
 
 
 class _Article(HTMLParser):
@@ -574,18 +700,17 @@ def expired(deadline, now):
         .date().isoformat())
 
 
-def _posts(client, routes, sitemaps):
+def _posts(client, routes, sitemaps, live):
     if "posts" in routes:
         fields = "id,link,date_gmt,title,content,categories"
-        pages = _pages(client, routes["posts"], "posts", fields)
+        pages = _pages(client, routes["posts"], "posts", fields, live)
         try:
             first = next(pages, None)
-        except (json.JSONDecodeError, KeyError, TypeError):
+        except _UnavailableArchive:
+            if not sitemaps:
+                raise
             print("No usable REST posts page, trying advertised sitemap",
                   flush=True)
-        except RuntimeError as error:
-            if not str(error).startswith(("HTTP 404 ", "HTTP 410 ")):
-                raise
         else:
             if first is not None:
                 yield first
@@ -607,21 +732,30 @@ def get_data(client, robots_text, records):
     routes = _discover(client, headers, feed, sitemaps)
     names = {}
     if "categories" in routes:
+        terms = set()
         for term in _pages(client, routes["categories"],
-                           "categories", "id,name"):
+                           "categories", "id,name", terms):
             names[term["id"]] = _text(term["name"])
+        names = {key: names[key] for key in terms}
 
     previous = {record["url"].rstrip("/") for record in records}
-    rows = []
-    visited = set()
+    rows = {}
+    visited = {}
+    live = set()
+    gaps = {}
     closed = unsupported = roundups = 0
     protected = no_application = insufficient = 0
-    for post in _posts(client, routes, sitemaps):
+    for post in _posts(client, routes, sitemaps, live):
+        if not post.get("link"):
+            gaps[post["id"]] = f"Missing link for post {post['id']}"
+            print(gaps[post["id"]], flush=True)
+            continue
         link = _url(post["link"])
         key = link.rstrip("/")
-        if key in visited:
-            raise ValueError("Repeated article URL in archive")
-        visited.add(key)
+        identity = post.get("id", key)
+        visited[identity] = key
+        if "id" not in post:
+            live.add(identity)
         item = feed.get(key, {})
         tags = [names[i] for i in post.get("categories", []) if i in names]
         tags = list(dict.fromkeys(tags + item.get("tags", [])))
@@ -634,7 +768,14 @@ def get_data(client, robots_text, records):
             continue
         blocks = _Article(content.get("rendered") or "").blocks
         if not blocks or not title:
-            article, _ = client.get(link)
+            try:
+                article = _article_page(client, link)
+            except RuntimeError as error:
+                if not _gap(error):
+                    raise
+                print(str(error), flush=True)
+                gaps[identity] = str(error)
+                continue
             detail = _Article(article, full_page=True)
             if not title:
                 heading = re.search(r"<h1\b[^>]*>(.*?)</h1\s*>",
@@ -643,8 +784,9 @@ def get_data(client, robots_text, records):
             tags = list(dict.fromkeys(tags + detail.tags))
             blocks = blocks or detail.blocks
         if not title or not blocks:
-            raise ValueError(
-                f"Missing article content at {urlsplit(link).path}")
+            gaps[identity] = f"Missing article content at {urlsplit(link).path}"
+            print(gaps[identity], flush=True)
+            continue
         text = " ".join(blocks)
         if not re.search(r"\b(?:eligibility|eligible|applications?"
                          r"|apply|applicants?|"
@@ -667,8 +809,10 @@ def get_data(client, robots_text, records):
             continue
         choices, extended = _deadlines(blocks)
         now = datetime.now(timezone.utc)
-        if (_closed(title, blocks, extended)
-                or (choices and all(expired(d, now) for d in choices))):
+        elapsed = choices and all(expired(d, now) for d in choices)
+        retain_expired = elapsed and key in previous and len(choices) == 1
+        if (not retain_expired
+                and (_closed(title, blocks, extended) or elapsed)):
             closed += 1
             continue
         ongoing = bool(ONGOING.search(text))
@@ -689,15 +833,28 @@ def get_data(client, robots_text, records):
             insufficient += 1
             continue
         eligible, hosts, location = _countries(blocks)
-        rows.append({"title": title, "url": item.get("url", link), "tags": tags,
-                     "published_at": _published(post, item),
-                     "deadlines": choices,
-                     "ongoing": ongoing, "eligible": eligible, "hosts": hosts,
-                     "location": location})
-    missing = feed.keys() - visited
+        rows[identity] = {
+            "title": title, "url": item.get("url", link), "tags": tags,
+            "published_at": _published(post, item), "deadlines": choices,
+            "ongoing": ongoing, "eligible": eligible, "hosts": hosts,
+            "location": location,
+        }
+    unresolved = gaps.keys() & live
+    if unresolved:
+        raise ValueError(f"{len(unresolved)} unresolved articles. "
+                         f"{gaps[next(iter(unresolved))]}")
+    links = {visited[key] for key in live}
+    if len(links) != len(live):
+        raise ValueError("Repeated article URL in archive")
+    missing = feed.keys() - links
+    if missing and missing <= set(visited.values()) - links:
+        body, _ = client.get(ENTRY, inventory=True)
+        missing &= _rss(body).keys()
     if missing:
         raise ValueError(f"{len(missing)} RSS links absent from the archive")
-    print(f"Scanned {len(visited)} post URLs, excluded {closed} "
+    rows = [row for key, row in rows.items() if key in live]
+    print(f"Scanned {len(visited)} post URLs, {len(links)} in final inventory, "
+          f"excluded {closed} "
           f"closed or expired calls, {roundups} roundups, "
           f"{protected} protected posts, "
           f"{no_application} posts without application language, "
