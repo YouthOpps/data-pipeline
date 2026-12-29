@@ -9,6 +9,8 @@ import re
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
+from common.robots import Blocked
+
 SOURCE = "amd"
 WEBSITE = "https://careers.amd.com"
 ENTRY = WEBSITE + "/students/"
@@ -175,43 +177,112 @@ def _classified(job, kind):
     )
 
 
+def _page(client, kind, page):
+    body, _ = client.get(inventory_url(kind, page), inventory=True)
+    document = json.loads(body)
+    if not isinstance(document, dict):
+        raise ValueError("Expected an AMD JSON object")
+    filters = document.get("filter")
+    limit = filters.get("displayLimit") if isinstance(filters, dict) else None
+    total, rows = document.get("totalCount"), document.get("jobs")
+    if (type(total) is not int or total < 0 or document.get("count") != total
+            or type(limit) is not int or limit <= 0 or not isinstance(rows, list)):
+        raise ValueError("Invalid AMD pagination")
+    if len(rows) != min(limit, max(0, total - (page - 1) * limit)):
+        raise ValueError("Incomplete AMD page")
+    jobs = {}
+    for row in rows:
+        job = row.get("data") if isinstance(row, dict) else None
+        if not isinstance(job, dict) or not _classified(job, kind):
+            raise ValueError("Record outside the AMD filter")
+        identifier, url = _identity(job)
+        if identifier in jobs:
+            raise ValueError(f"Repeated AMD requisition {identifier}")
+        jobs[identifier] = (job, url)
+    return total, limit, jobs
+
+
+def _scan(client, kind, stats):
+    """Finish known pages before retrying isolated gaps once."""
+    jobs = {}
+    reads = {"kind": kind, "pages": 0, "rows": 0}
+    expected = None
+    pending = iter([1])
+    gaps = {}
+    retry = False
+    while True:
+        current = next(pending, None)
+        if current is None:
+            if retry or not gaps:
+                break
+            retry = True
+            pending = iter([page for page, reason in gaps.items()
+                            if not reason.startswith("robots.txt disallows ")])
+            continue
+        try:
+            total, limit, batch = _page(client, kind, current)
+        except Blocked as error:
+            if not str(error).startswith("robots.txt disallows "):
+                raise
+            gaps[current] = str(error)
+            continue
+        except (RuntimeError, ValueError) as error:
+            if isinstance(error, RuntimeError) and not (
+                    str(error).startswith(("HTTP 404 ", "HTTP 410 ", "HTTP 500 ",
+                                           "HTTP 502 ", "HTTP 503 ", "HTTP 504 "))
+                    or str(error).endswith(("failed with TimeoutError",
+                                            "failed with ConnectionResetError",
+                                            "failed with ConnectionRefusedError",
+                                            "failed with RemoteDisconnected",
+                                            "failed with IncompleteRead"))):
+                raise
+            gaps[current] = str(error)
+            print(f"AMD {kind} page {current}: {gaps[current]}", flush=True)
+            continue
+        gaps.pop(current, None)
+        reads["pages"] += 1
+        reads["rows"] += len(batch)
+        if expected is None:
+            expected = total, limit
+            last_page = (total + limit - 1) // limit
+            pending = iter(range(2, last_page + 1))
+        if expected != (total, limit) or jobs.keys() & batch.keys():
+            print(f"AMD {kind} inventory changed on page {current}", flush=True)
+            stats.setdefault("discarded_scans", []).append(reads)
+            return None, {}
+        jobs.update(batch)
+    if gaps:
+        stats.setdefault("incomplete_scans", []).append(reads)
+    else:
+        stats["pages"][kind] = reads["pages"]
+        stats["rows"] += reads["rows"]
+        stats["totals"][kind] = expected[0]
+    return jobs, gaps
+
+
 def _inventory(client, stats):
     jobs = {}
+    missing = []
+    prohibited = []
     for kind in INVENTORIES:
-        first_total, first_limit, page = None, None, 1
-        seen = set()
-        while first_total is None or len(seen) < first_total:
-            body, _ = client.get(inventory_url(kind, page), inventory=True)
-            document = json.loads(body)
-            if not isinstance(document, dict):
-                raise ValueError(f"AMD {kind} inventory returned no JSON object")
-            filters = document.get("filter")
-            limit = (
-                filters.get("displayLimit") if isinstance(filters, dict) else None
-            )
-            total, rows = document.get("totalCount"), document.get("jobs")
-            if (type(total) is not int or total < 0 or
-                    document.get("count") != total or type(limit) is not int or
-                    limit <= 0 or not isinstance(rows, list)):
-                raise ValueError(f"Invalid AMD {kind} pagination on page {page}")
-            if first_total is None:
-                first_total, first_limit = total, limit
-                stats["totals"][kind] = total
-            if ((total, limit) != (first_total, first_limit) or
-                    len(rows) != min(limit, total - len(seen))):
-                raise ValueError(f"Incomplete or changed AMD {kind} page {page}")
-            stats["pages"][kind] += 1
-            stats["rows"] += len(rows)
-            for row in rows:
-                job = row.get("data") if isinstance(row, dict) else None
-                if not isinstance(job, dict) or not _classified(job, kind):
-                    raise ValueError(f"Record outside the AMD {kind} filter")
-                identifier, url = _identity(job)
-                if identifier in seen:
-                    raise ValueError(f"AMD {kind} repeated requisition {identifier}")
-                seen.add(identifier)
-                jobs.setdefault(identifier, {})[kind] = (job, url)
-            page += 1
+        batch, gaps = _scan(client, kind, stats)
+        if batch is None:
+            batch, gaps = _scan(client, kind, stats)
+        if batch is None:
+            missing.append(f"AMD {kind} inventory changed twice")
+            continue
+        for page, reason in gaps.items():
+            message = f"AMD {kind} page {page}: {reason}"
+            if reason.startswith("robots.txt disallows "):
+                prohibited.append(message)
+            else:
+                missing.append(message)
+        for identifier, entry in batch.items():
+            jobs.setdefault(identifier, {})[kind] = entry
+    if prohibited:
+        raise Blocked("; ".join(prohibited + missing))
+    if missing:
+        raise ValueError("; ".join(missing))
     return jobs
 
 
@@ -385,18 +456,20 @@ def _deadline(job, description, identifier):
 
 
 def _record(job, url, kinds, identifier):
-    if not _public(job, identifier):
+    description = _text(job.get("description"))
+    if not _public(job, identifier) or CLOSED.search(description):
+        deadline = _deadline(job, description, identifier)
+        if deadline:
+            return {"id": "amd-" + identifier, "deadline": _iso_date(deadline),
+                    "closed": True}, "closed_or_not_public"
         return None, "closed_or_not_public"
     locations = _us_locations(job, identifier)
     if not locations:
         return None, "outside_us"
     title = job.get("title")
-    description = _text(job.get("description"))
     if not isinstance(title, str) or not title.strip() or not description:
         raise ValueError(f"Missing AMD US job facts for {identifier}")
     title = " ".join(title.split())
-    if CLOSED.search(description):
-        return None, "closed_or_not_public"
     pool_title = re.search(
         r"\b(?:talent pool|talent community|expression of interest)\b",
         title, re.I,
@@ -463,8 +536,10 @@ def get_data(client, stats):
         if any(result != assessed[0] for result in assessed[1:]):
             raise ValueError(f"Conflicting AMD inventory results for {identifier}")
         record, reason = assessed[0]
-        if record is None:
+        if record is None or record.get("closed"):
             exclusions[reason] += 1
+            if record:
+                records.append(record)
         else:
             records.append(record)
             evidence[reason] += 1

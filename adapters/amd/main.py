@@ -1,18 +1,42 @@
 """Run AMD HTTP access, robots, inventory and publication in GitHub Actions."""
 
 import json
+from http.client import HTTPSConnection
 import os
 from pathlib import Path
 import sys
 import time
 from urllib.parse import urlsplit
-from urllib.request import BaseHandler
+from urllib.request import BaseHandler, HTTPSHandler
 
 from common import data_source
 from common.http_access import Client
 from common.robots import Blocked
-from get_data import INVENTORIES, SOURCE, WEBSITE, get_data, inventory_url
+from get_data import INVENTORIES, SOURCE, WEBSITE, get_data
 from publish import publish, utc_now
+
+
+class _Connection(HTTPSConnection):
+    """Distinguish connection setup from waiting for HTTP headers."""
+
+    def connect(self):
+        started = time.monotonic()
+        try:
+            super().connect()
+        except OSError as error:
+            elapsed = time.monotonic() - started
+            print(f"HTTPS setup failed after {elapsed:.1f}s: "
+                  f"{type(error).__name__}", flush=True)
+            raise
+        print(f"HTTPS connected in {time.monotonic() - started:.1f}s", flush=True)
+
+
+class _HttpsHandler(HTTPSHandler):
+    # Run before urllib's default HTTPS handler, retaining the shared opener.
+    handler_order = HTTPSHandler.handler_order - 1
+
+    def https_open(self, request):
+        return self.do_open(_Connection, request, context=self._context)
 
 
 class _ResponseHandler(BaseHandler):
@@ -40,6 +64,7 @@ class _AmdClient(Client):
 
     def __init__(self, website, retry_at, strikes):
         super().__init__(website, retry_at, strikes)
+        self.opener.add_handler(_HttpsHandler())
         self.opener.add_handler(_ResponseHandler(self.limiter))
 
     def _get(self, url, inventory, policy):
@@ -48,8 +73,14 @@ class _AmdClient(Client):
         except RuntimeError as error:
             transient = ("HTTP 500 at ", "HTTP 502 at ", "HTTP 503 at ",
                          "HTTP 504 at ")
-            if not str(error).startswith(transient):
+            timeout = policy and str(error).endswith("failed with TimeoutError")
+            if not policy or not (timeout or str(error).startswith(transient)):
                 raise
+            if timeout:
+                # Leave room for multiple address attempts and publication.
+                if time.monotonic() + 600 > self.limiter.collect_until:
+                    raise
+                print("Retrying robots after two transport timeouts", flush=True)
             return super()._get(url, inventory, policy)
 
 
@@ -74,10 +105,8 @@ def _collect():
         access = client.check_access()
         stage = "robots"
         client.check_robots(access)
-        for kind in INVENTORIES:
-            client.rules.check(inventory_url(kind, 1))
         outcome["policies"].append(
-            "Current robots.txt permits both official inventory filters. "
+            "Checking each inventory URL against the current robots.txt. "
             f"Applicable crawl delay: {timer.robots_delay:g} seconds."
         )
         stage = "get_data"
