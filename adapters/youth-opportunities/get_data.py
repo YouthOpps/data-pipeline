@@ -91,10 +91,15 @@ def detail(client, post):
 def get_data(client):
     posts = inventory(client, POSTS)
     now = datetime.now(timezone.utc)
-    candidates = [post for post in posts.values()
-                  if not closing(post) or closing(post) >= now]
-    expired = len(posts) - len(candidates)
-    print(f"Archive: {len(posts)} posts, {expired} expired, "
+    candidates = []
+    elapsed = {}
+    for post in posts.values():
+        deadline = closing(post)
+        if deadline and deadline < now:
+            elapsed[str(post["id"])] = deadline.isoformat()
+        else:
+            candidates.append(post)
+    print(f"Archive: {len(posts)} posts, {len(elapsed)} expired, "
           f"{len(candidates)} candidates", flush=True)
     rows = []
     missing = []
@@ -108,4 +113,4 @@ def get_data(client):
         raise RuntimeError(f"Incomplete articles: {missing}")
     if rows:
         add_categories(client, rows)
-    return rows
+    return rows, elapsed

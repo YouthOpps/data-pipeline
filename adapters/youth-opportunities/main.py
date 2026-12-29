@@ -134,7 +134,8 @@ def collect(baseline, previous, backup):
         client.rules.check(POSTS)
         print("robots.txt permits the WordPress archive", flush=True)
         stage = "get_data"
-        result.update(rows=get_data(client), state="success")
+        rows, elapsed = get_data(client)
+        result.update(rows=rows, elapsed=elapsed, state="success")
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
         result.update(state=state,
@@ -145,7 +146,9 @@ def collect(baseline, previous, backup):
 
 def report(result):
     line = f"Youth Opportunities — {result['state']}"
-    if result["state"] != "success":
+    if result["state"] == "success":
+        line += f", {result['record_count']} stored records"
+    else:
         line += f" during {result['stage']}: {result['error']}"
     print(line)
     if os.environ.get("GITHUB_STEP_SUMMARY"):

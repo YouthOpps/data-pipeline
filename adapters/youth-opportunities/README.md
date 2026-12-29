@@ -17,7 +17,8 @@ root on PYTHONPATH.
 3. [Collection](get_data.py) walks the [official posts archive](https://www.youthop.com/wp-json/wp/v2/posts)
    at 100 posts per page. Page counts, totals, unique native IDs and
    response sizes must agree. The same pagination rules apply to categories.
-   An active Unix closing instant in the past excludes an expired call.
+   An elapsed active Unix closing instant skips the article request.
+   The archive timestamp updates the deadline for previously stored IDs.
    Missing or disabled flags leave residual epochs inactive. All other posts
    require public per-ID details, including canonical links, status, content,
    publication date, locations and category IDs. The category endpoint
@@ -64,7 +65,11 @@ with the latest trusted main workflow timing backup before access. The job
 saves only operational timing before creating publication credentials.
 
 The [writer](../../common/data_source.py) replaces only the source pair
-under `datas/youth-opportunities/` in one commit. A complete inventory
+under `datas/youth-opportunities/` in one commit. It retains previously
+published calls as expired for six calendar months after their deadline.
+Date-only deadlines use UTC−12 when the publisher timezone is unknown.
+Renewals replace expired entries. The Actions summary reports the confirmed
+stored count including retained records. A complete inventory
 may yield zero invitations. An incomplete refresh retains the last good
 records, scope, source URL and success time. Failure metadata requires an
 existing successful pair. The [publisher policies](https://www.youthop.com/policies)
