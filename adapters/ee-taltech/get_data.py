@@ -110,7 +110,15 @@ class Client(http_access.Client):
                         raise Blocked(f"HTTP {status} at {path}")
                     if headers.get("cf-mitigated", "").lower() == "challenge":
                         raise Blocked(f"Challenge at {path}")
-                    body = response.read()
+                    try:
+                        body = response.read()
+                    except (OSError, HTTPException) as error:
+                        if isinstance(error, ssl.SSLError):
+                            raise RuntimeError(f"TLS failure at {path}") from error
+                        budget.increase()
+                        if attempt:
+                            raise RuntimeError(f"Read failed at {path}") from error
+                        continue
             finally:
                 budget.complete(inventory)
             if status >= 400 and re.search(
@@ -400,51 +408,66 @@ def parse_inventory(page, document):
     return list(records.values())
 
 
-def discover(index, sitemap, overview):
-    """Combine the official page sitemap and the Fund's current navigation."""
+def sitemap_links(client):
+    index = client.get(SITEMAP, inventory=True)[0]
+    pages = urljoin(SITEMAP, "sitemap-pages.xml")
     if not any(
-        n.text == urljoin(SITEMAP, "sitemap-pages.xml")
+        n.text == pages
         for n in ElementTree.fromstring(index).iterfind(
             "{*}sitemap/{*}loc"
         )
     ):
         raise ValueError("Missing page sitemap")
-    links = [
+    sitemap = client.get(pages, inventory=True)[0]
+    return [
         n.text for n in ElementTree.fromstring(sitemap).iterfind(
             "{*}url/{*}loc"
         )
     ]
+
+
+def overview_links(client):
+    overview = client.get(DIRECTORY, inventory=True)[0]
     main = one(nodes(PublisherHTML(overview).root, "main"), "Fund overview")
-    links.extend(urljoin(DIRECTORY, n.attrs.get("href", ""))
-                 for n in nodes(main, "a"))
-    seasons = sorted({
-        url.split("#")[0] for url in links
-        if url.startswith(DIRECTORY + "/stipendiumid/")
-    })
-    if not seasons:
-        raise ValueError("Missing seasonal directories")
-    return seasons
+    return [urljoin(DIRECTORY, n.attrs.get("href", ""))
+            for n in nodes(main, "a")]
+
+
+def record_failure(client, failures, label, error):
+    remaining = client.limiter.collect_until - time.monotonic()
+    if client.limiter.retry_at > time.time() + remaining:
+        raise error
+    reason = str(error) if isinstance(error, RuntimeError) else type(error).__name__
+    failures.append(f"{label}: {reason}")
 
 
 def get_data(client):
     """Read every listed season, including older undated special calls."""
-    index = client.get(SITEMAP, inventory=True)[0]
-    pages = client.get(urljoin(SITEMAP, "sitemap-pages.xml"), True)[0]
-    overview = client.get(DIRECTORY, inventory=True)[0]
     awards = []
     failures = []
-    for page in discover(index, pages, overview):
+    links = []
+    for label, discover in (
+        ("sitemap", sitemap_links), ("overview", overview_links)
+    ):
+        try:
+            links.extend(discover(client))
+        except Blocked:
+            raise
+        except (ElementTree.ParseError, ValueError, RuntimeError) as error:
+            record_failure(client, failures, label, error)
+    seasons = sorted({
+        url.split("#")[0] for url in links
+        if url.startswith(DIRECTORY + "/stipendiumid/")
+    })
+    if not seasons and not failures:
+        raise ValueError("Missing seasonal directories")
+    for page in seasons:
         try:
             awards.extend(parse_inventory(page, client.get(page, True)[0]))
         except Blocked:
             raise
         except (ValueError, RuntimeError) as error:
-            if client.limiter.retry_at > time.time() + (
-                client.limiter.collect_until - time.monotonic()
-            ):
-                raise
-            print(page, type(error).__name__)
-            failures.append(page)
+            record_failure(client, failures, urlsplit(page).path, error)
     if failures:
-        raise RuntimeError("Incomplete seasons: " + ", ".join(failures))
+        raise RuntimeError("Incomplete inventory: " + ", ".join(failures))
     return awards
