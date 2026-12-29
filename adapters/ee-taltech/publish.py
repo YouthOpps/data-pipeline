@@ -17,13 +17,28 @@ def format_records(awards, previous, now):
     local = now.astimezone(TALLINN)
     stamp = now.isoformat().replace("+00:00", "Z")
     old = {record["id"]: record for record in previous}
-    records = []
+    unique = {}
     for award in awards:
-        closing = award["deadline"]
         statute = award["url"]
         key = unicodedata.normalize("NFC", unquote(statute))
         cycle = award["tags"][0]
         identity = sha256(f"{SOURCE}|{cycle}|{key}".encode()).hexdigest()[:24]
+        if identity in unique:
+            first = unique[identity]
+            if first != dict(
+                award, page=first["page"], evidence=first["evidence"]
+            ):
+                raise ValueError("Conflicting awards for one season and statute")
+            for link in award["evidence"]:
+                if link not in first["evidence"]:
+                    first["evidence"].append(link)
+            continue
+        unique[identity] = dict(award, evidence=award["evidence"].copy())
+
+    records = []
+    for identity, award in unique.items():
+        closing = award["deadline"]
+        statute = award["url"]
         prior = old.get(identity, {})
         if closing and local >= closing:
             if not prior:
