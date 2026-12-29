@@ -1139,6 +1139,7 @@ def news_category(title, text):
 
 
 _RENEWAL = re.compile(
+    r"trwa\s+nab[oó]r\s+20\d{2}\b|"
     r"(?:trwa|otwarto|rozpoczął się)\s+(?:nowy|kolejny)\s+nabór"
     r"|(?:nowy|kolejny|wznowiony)\s+nabór"
     r"|(?:nabór|rejestracja)\s+(?:został[ay]?\s+)?wznowion[ay]"
@@ -1187,8 +1188,44 @@ def live_announcement(content, title):
         max(years) == today[:4] and _RENEWAL.search(text)))
 
 
-def read_pages(known_news):
+def historical_rules(url, parents, pages, previous):
+    """Require the same closed edition on every referring announcement."""
+    edition = re.search(r"/konkurs-(20\d{2})$", urllib.parse.urlsplit(url).path)
+    if not edition or not parents or url in previous:
+        return False
+    today = datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
+    year = edition[1]
+    for parent in parents:
+        if not parent.startswith(SOURCE_URL + "aktualnosci/"):
+            return False
+        content = detail_content(pages[parent])
+        titles = nodes(content, "h2")
+        if not titles:
+            return False
+        headline = titles[0].text()
+        text = content.text()
+        if set(re.findall(r"\b20\d{2}\b", headline)) != {year}:
+            return False
+        if set(re.findall(r"\b20\d{2}\b", text)) - {year}:
+            return False
+        if _RENEWAL.search(text) or live_announcement(content, headline):
+            return False
+        dates = closing_dates([text, headline])
+        # A headline may give the day and month beside the edition year.
+        if (not dates and re.search(
+                rf"\bkonkurs\b[^.!?;]*\b{year}\b", headline, re.I)):
+            dates = closing_dates([headline + " " + year])
+        if not dates or any(item["date"] >= today for item in dates):
+            return False
+        if any(not item["date"].startswith(year) for item in dates):
+            return False
+    return True
+
+
+def read_pages(previous):
     """Read all catalogue pages and discovered call details."""
+    known_news = known_news_candidates(previous)
+    prior_urls = {public_url(item["url"]) for item in previous}
     pages, candidates, catalogues, supporting = {}, {}, [], {}
 
     referrers = {}
@@ -1278,24 +1315,26 @@ def read_pages(known_news):
         candidates.setdefault(url, category)
 
     pending = list(candidates)
-    visited = set()
-    missing_rules = {}
+    retried = set()
+    unresolved = {}
     while pending:
         url = pending.pop(0)
-        if url in visited:
+        if url in pages:
             continue
-        visited.add(url)
         try:
             root = read(url)
         except AdapterError as error:
-            if error.stage == "fetch" and error.status == 404:
+            if error.stage == "fetch" and error.status in (404, 410):
                 for parent in sorted(referrers.get(url, ())):
                     parsed = urllib.parse.urlsplit(parent)
                     print("Required detail linked from " + parsed.scheme +
                           "://" + parsed.netloc + parsed.path, file=sys.stderr)
-                if url in _EDU_AWARD_PAGES:
-                    missing_rules[url] = error
-                    continue
+                if url not in retried:
+                    retried.add(url)
+                    pending.append(url)
+                else:
+                    unresolved[url] = error
+                continue
             raise
         main = one(nodes(root, "main"), "detail main")
         for node in nodes(root, "a"):
@@ -1327,10 +1366,21 @@ def read_pages(known_news):
             if clean not in candidates:
                 pending.append(clean)
             discovered(clean, candidates[url], url)
-    for rules, error in missing_rules.items():
-        if not verified_award_overview(rules, pages, candidates, catalogues,
-                                       referrers.get(rules, set())):
-            raise error
+    gaps = []
+    for rules, error in unresolved.items():
+        parents = referrers.get(rules, set())
+        if (all(rules in supporting.get(parent, ()) for parent in parents)
+                and historical_rules(rules, parents, pages, prior_urls)):
+            print("Historical edition:", urllib.parse.urlsplit(rules).path,
+                  file=sys.stderr)
+            del candidates[rules]
+            for parent in parents:
+                supporting.get(parent, set()).discard(rules)
+            continue
+        if (rules not in _EDU_AWARD_PAGES or not verified_award_overview(
+                rules, pages, candidates, catalogues, parents)):
+            gaps.append(str(error))
+            continue
         del candidates[rules]
         overview = _EDU_AWARD_PAGES[rules]
         supporting.get(overview, set()).discard(rules)
@@ -1338,6 +1388,8 @@ def read_pages(known_news):
               overview,
               file=sys.stderr)
     fetch_inventory_page(read, "https://erasmusplus.org.pl/dokumenty")
+    if gaps:
+        raise AdapterError("Unresolved details: " + ", ".join(gaps), "fetch")
     return pages, candidates, catalogues, supporting
 
 
@@ -1625,8 +1677,9 @@ def anchored_offers(content):
     return offers
 
 
-def parse_inventory(pages):
+def parse_inventory(pages, previous):
     documents, candidates, catalogues, supporting = pages
+    prior_urls = {item["url"] for item in previous}
     records = {}
     excluded = []
     attachments = set().union(*supporting.values()) if supporting else set()
@@ -1715,13 +1768,19 @@ def parse_inventory(pages):
         ):
             excluded.append((url, "celebration, ceremony or charity activity"))
             continue
-        if (url.startswith(SOURCE_URL + "aktualnosci/")
-                and not live_announcement(content, title)):
-            excluded.append((url, "No current application evidence"))
-            continue
         if results_only_news(url, title, content):
             excluded.append(
                 (url, "completed results article without a current call"))
+            continue
+        if (url.startswith(SOURCE_URL + "aktualnosci/")
+                and not live_announcement(content, title)):
+            if url in prior_urls:
+                record = record_from_content(
+                    url, title, content, news_category(title, text))
+                if record["deadline"] and record["status"] == "expired":
+                    records[record["id"]] = record
+                    continue
+            excluded.append((url, "No current application evidence"))
             continue
         if url.startswith(SOURCE_URL + "aktualnosci/"):
             category = news_category(title, text)
@@ -1823,6 +1882,6 @@ def get_data(publisher, previous):
     token = _session.set(publisher)
     try:
         publisher.robots(SOURCE_URL.rstrip("/"))
-        return parse_inventory(read_pages(known_news_candidates(previous)))
+        return parse_inventory(read_pages(previous), previous)
     finally:
         _session.reset(token)

@@ -76,15 +76,32 @@ def event_records(records, old, today):
                     r"rejestrac|zapis|zgłosze|przesłać|prześlij|nadsyłać",
                     entry["evidence"], re.I)
                 and not re.search(r"rezygnac|odwołan", entry["evidence"], re.I)]
+            deadline = max(
+                (entry["date"] for entry in registrations), default=None)
+            # A later open registration supersedes only a dated older closure.
+            reopened = deadline is not None and deadline >= today and any(
+                other["status"] == "open"
+                and not other.get("application_closed")
+                and other.get("deadline") == deadline
+                for other in versions
+            )
+            item["application_closed"] = any(
+                other.get("application_closed") and not (
+                    reopened and other.get("deadline")
+                    and other["deadline"] < today)
+                for other in versions
+            )
             item["application_dates"] = list(
                 {entry["date"]: entry for entry in registrations}.values())
-            item["deadline"] = max(
-                (entry["date"] for entry in registrations), default=None)
+            item["deadline"] = deadline
             if dates and max(dates) < today:
                 print("Completed event:", item["id"], max(dates))
+                if deadline and deadline < today:
+                    item["status"] = "expired"
+                    item["summary"] = (
+                        "FRSE. Termin rejestracji: " + deadline + ".")
+                    yield item
                 continue
-            if any(other.get("application_closed") for other in versions):
-                item["application_closed"] = True
             if registrations and not item.get("application_closed"):
                 if item["deadline"] < today:
                     item["status"] = "expired"
@@ -110,12 +127,10 @@ def event_records(records, old, today):
 def format_records(records, old, attempt, checked):
     now = datetime.fromisoformat(checked).astimezone(ZoneInfo("Europe/Warsaw"))
     today = now.date().isoformat()
+    prior = {item["id"]: item for item in old}
     current = []
     for record in event_records(records, old, today):
         deadline = record.get("deadline")
-        if record.get("application_closed"):
-            print("Closed:", record["id"], record["title"])
-            continue
         if deadline:
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", deadline):
                 expired = deadline < today
@@ -123,7 +138,14 @@ def format_records(records, old, attempt, checked):
                 expired = datetime.fromisoformat(deadline) < now
             if expired:
                 print("Expired:", record["id"], deadline)
+                before = prior.get(record["id"])
+                if before and before.get("deadline") != deadline:
+                    record["status"] = "expired"
+                    current.append(record)
                 continue
+        if record.get("application_closed"):
+            print("Closed:", record["id"], record["title"])
+            continue
         current.append(record)
     fresh_records(current, old, attempt, checked)
     return current
@@ -196,8 +218,9 @@ def publish(result):
         files["data.json"] = result["records"]
     elif not baseline["files"]:
         raise RuntimeError(info["error"])
-    revision = data_source.commit(SOURCE_ID, baseline, files)
+    revision = data_source.commit(
+        SOURCE_ID, baseline, files, date_zone=ZoneInfo("Europe/Warsaw"))
     print("Data-source revision", revision)
     if info["state"] != "success":
         raise RuntimeError(info["error"])
-    print("Published", len(files["data.json"]))
+    print("Published", info["record_count"])
