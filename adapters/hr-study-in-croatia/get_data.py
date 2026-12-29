@@ -491,6 +491,7 @@ def _news_page(root, url):
             if not target or _page_index(target) != current + 1:
                 raise ValueError("News archive next link repeats or skips a page")
             following = target
+            numbered[current + 1] = target
         elif following:
             raise ValueError("News archive next and numbered links conflict")
     if not following and any(page > current for page in numbered):
@@ -525,7 +526,7 @@ def _news_page(root, url):
             r"\b(?:no news|no (?:news )?items found|there are no (?:articles|news))\b",
             listing.text(), re.I)):
         raise ValueError("News archive page has no readable cards or explicit empty state")
-    return cards, following, {*numbered, current}
+    return cards, numbered
 
 
 def _categories(text):
@@ -999,29 +1000,29 @@ def get_data(client, stats, observations):
 
     archive = {}
     visited = set()
-    advertised = set()
-    url = urljoin(WEBSITE, ARCHIVE)
-    while url:
-        page = _page_index(url)
-        if page in visited:
-            raise ValueError(f"News archive repeated page {page + 1}")
+    pending = {0: urljoin(WEBSITE, ARCHIVE)}
+    while pending:
+        page = min(pending)
+        url = pending.pop(page)
         visited.add(page)
         html = _read_page(client, url, gaps, inventory=True)
         if html is None:
-            break
+            continue
         if _page_index(client.response_url) != page:
             raise ValueError(f"News archive redirected away from page {page + 1}")
         root = _document(html, f"news archive page {page + 1}", observations=observations)
         _policies(client, root, visited_policies, observations)
-        cards, url, numbered = _news_page(root, url)
-        advertised.update(numbered)
+        cards, numbered = _news_page(root, url)
+        for index, target in numbered.items():
+            if index not in visited:
+                pending[index] = target
         if archive.keys() & cards.keys():
             raise ValueError(f"News archive repeats an article on page {page + 1}")
         archive.update(cards)
         stats["archive_pages"] += 1
         stats["archive_cards"] += len(cards)
-    if not advertised <= visited:
-        gaps.append("News archive ended before all advertised pages were visited")
+    if len(visited) != max(visited) + 1:
+        gaps.append("News archive skipped a page without an advertised link")
 
     remaining = linked | archive
     articles = set(remaining)
