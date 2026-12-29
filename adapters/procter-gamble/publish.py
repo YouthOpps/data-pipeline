@@ -90,10 +90,11 @@ def posting_for(key, url, document):
     if (job["reqId"] != key or job["jobId"] != key
             or job["company"] != "Procter & Gamble"):
         raise ValueError(f"{key}: inconsistent publisher job identity")
-    if job["postingStatus"] == "CLOSED":
-        return None
-    if job["postingStatus"] != "OPEN":
+    if job["postingStatus"] not in {"OPEN", "CLOSED"}:
         raise ValueError(f"{key}: unknown job status")
+    closed = job["postingStatus"] == "CLOSED"
+    if closed and not any(item.get("validThrough") for item in parsed.postings):
+        return {"closed": True, "description": job.get("description") or ""}
     if not parsed.postings:
         return {
             "title": job["title"], "datePosted": job["postedDate"],
@@ -116,7 +117,10 @@ def posting_for(key, url, document):
         raise ValueError(f"{key}: inconsistent requisition or employer")
     if employer.get("url") and job_url(employer["url"].strip()) != (key, url):
         raise ValueError(f"{key}: inconsistent employer URL")
-    posting["description"] = job["description"]
+    posting["description"] = (
+        (job.get("description") or "") if closed else job["description"]
+    )
+    posting["closed"] = closed
     return posting
 
 
@@ -224,16 +228,53 @@ def describe(title, plain, segment):
     return category, summary
 
 
+def application_deadline(posting, plain, now):
+    value = posting.get("validThrough")
+    if not value:
+        application = re.search(
+            r"\b(?:admissions basis through|apply by|applications? due by)"
+            r"\s+(\d{1,2}/\d{1,2}/\d{4})\b", plain, re.I
+        )
+        if application:
+            value = datetime.strptime(
+                application[1], "%m/%d/%Y"
+            ).date().isoformat()
+    return validity(value, now)
+
+
+def expired_record(old, url, deadline, now):
+    """Keep the published facts when a closed job supplies only its deadline."""
+    stamp = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    record = dict(
+        old, status="expired", deadline=deadline, url=url,
+        source_documents=[SOURCE_URL, url], last_checked_at=stamp,
+        last_seen_at=stamp,
+    )
+    if any(record[field] != old.get(field)
+           for field in ("status", "deadline", "url")):
+        record["updated_at"] = stamp
+    return record
+
+
 def format_posting(key, url, posting, previous, now):
+    old = previous.get(f"{SOURCE}-{key}")
+    closed = posting.get("closed", False)
+    if closed and not old:
+        return None, "closed"
+    description = html.unescape(posting["description"])
+    text = html.unescape(re.sub(r"<[^>]*>", " ", description))
+    plain = " ".join(text.split())
+    if closed:
+        deadline, ended = application_deadline(posting, plain, now)
+        if ended:
+            return expired_record(old, url, deadline, now), "expired"
+        return None, "closed"
     title = posting["title"].strip()
     if not title:
         raise ValueError(f"{key}: missing role title")
     registration = r"talent (?:community|pool)|register your interest"
     if re.match(registration, title, re.I):
         return None, "talent registration"
-    description = html.unescape(posting["description"])
-    text = html.unescape(re.sub(r"<[^>]*>", " ", description))
-    plain = " ".join(text.split())
     if not plain:
         raise ValueError(f"{key}: missing description")
     normalized = re.sub(r"[\s_–—-]+", " ", title)
@@ -253,29 +294,23 @@ def format_posting(key, url, posting, previous, now):
     location = locations_for(posting)
     if not location:
         return None, "outside US"
-    application = re.search(
-        r"\b(?:admissions basis through|apply by|applications? due by)"
-        r"\s+(\d{1,2}/\d{1,2}/\d{4})\b", plain, re.I
-    )
-    value = posting.get("validThrough")
-    if application and not value:
-        value = datetime.strptime(application[1], "%m/%d/%Y").date().isoformat()
-    deadline, ended = validity(value, now)
-    if ended:
+    deadline, ended = application_deadline(posting, plain, now)
+    if ended and not old:
         return None, "expired"
     category, summary = describe(title, plain, segment)
     posted = datetime.fromisoformat(posting["datePosted"]).date()
     record = {
         "id": f"{SOURCE}-{key}", "source": SOURCE, "source_url": SOURCE_URL,
         "title": title, "url": url, "category": category, "summary": summary,
-        "status": "open" if deadline else "unknown", "deadline": deadline,
+        "status": "expired" if ended else "open" if deadline else "unknown",
+        "deadline": deadline,
         "published_at": posted.isoformat(),
         "host_countries": ["US"], "eligible_countries": [],
         "location": location, "employer": "P&G", "publisher_country": "US",
         "attribution": ATTRIBUTION, "source_documents": [SOURCE_URL, url],
     }
     stamp = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    old = previous.get(record["id"], {})
+    old = old or {}
     changed = any(old.get(field) != value for field, value in record.items())
     record.update(
         created_at=old.get("created_at", stamp),
@@ -283,7 +318,7 @@ def format_posting(key, url, posting, previous, now):
         updated_at=stamp if changed else old.get("updated_at", stamp),
         last_seen_at=stamp, last_checked_at=stamp,
     )
-    return record, "included"
+    return record, "expired" if ended else "included"
 
 
 def format_records(catalog, previous):
@@ -298,7 +333,7 @@ def format_records(catalog, previous):
             continue
         posting = posting_for(key, url, pages[key])
         if posting is None:
-            counts["closed or noindex"] += 1
+            counts["noindex"] += 1
             continue
         record, reason = format_posting(key, url, posting, old, now)
         counts[reason] += 1
@@ -326,4 +361,7 @@ def publish(baseline, previous, records, state, message, attempt, timing):
     files = {"metadata.json": metadata}
     if success:
         files["data.json"] = records
-    print("Data revision", data_source.commit(SOURCE, baseline, files))
+    revision = data_source.commit(
+        SOURCE, baseline, files, date_zone=ZoneInfo("America/New_York")
+    )
+    print("Data revision", revision)

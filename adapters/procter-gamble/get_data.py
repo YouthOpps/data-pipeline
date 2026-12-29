@@ -24,6 +24,10 @@ class Withdrawn(Exception):
     """The publisher returned HTTP 410 for an individual job."""
 
 
+class MissingDetail(Exception):
+    """HTTP 404 needs confirmation against the current sitemap."""
+
+
 class Pacing(RateLimit):
     """Keep the P&G floors even when a response advertises a quota."""
 
@@ -124,8 +128,10 @@ class Careers(Client):
             ):
                 raise Blocked(f"Publisher challenge at {path}")
             if status != 429 and not 500 <= status < 600:
-                if status == 410 and JOB_PATH.fullmatch(path):
-                    print("HTTP 410", path, flush=True)
+                if status in (404, 410) and JOB_PATH.fullmatch(path):
+                    print("HTTP", status, path, flush=True)
+                    if status == 404:
+                        raise MissingDetail
                     raise Withdrawn
                 return status, headers, body
             print("HTTP", status, path, flush=True)
@@ -165,14 +171,13 @@ def inventory(client):
     return jobs
 
 
-def get_data(client):
-    """Visit every requisition before applying the early-career criteria."""
-    jobs = inventory(client)
-    pages = {}
-    errors = []
-    for key, url in jobs.items():
+def collect_details(client, pending, pages):
+    """Leave failed reads pending while visiting unrelated requisitions."""
+    for key, url in pending.items():
         try:
             pages[key] = client.get(url)[0]
+        except MissingDetail:
+            continue
         except Withdrawn:
             pages[key] = None
         except Blocked:
@@ -182,16 +187,32 @@ def get_data(client):
                 type(error).__name__
             )
             print(key, reason, flush=True)
-            errors.append(key)
             rate = client.limiter
             if rate.retry_at - time.time() + 90 > (
                 rate.collect_until - time.monotonic()
             ):
                 raise
-    if errors:
-        raise RuntimeError(f"Unresolved requisitions: {', '.join(errors)}")
-    if not any(pages.values()):
-        raise RuntimeError("No readable P&G job pages")
-    if inventory(client) != jobs:
-        raise RuntimeError("US job inventory changed during collection")
-    return jobs, pages
+
+
+def get_data(client):
+    """Reconcile the latest sitemap with details read at its exact URLs."""
+    jobs = inventory(client)
+    pending = jobs
+    pages = {}
+    for _ in range(3):
+        collect_details(client, pending, pages)
+        current = inventory(client)
+        for key in list(pages):
+            if current.get(key) != jobs[key]:
+                del pages[key]
+        pending = {
+            key: url for key, url in current.items() if key not in pages
+        }
+        print("Removed", len(jobs.keys() - current.keys()),
+              "pending", len(pending), flush=True)
+        if not pending:
+            if not any(pages.values()):
+                raise RuntimeError("No readable P&G job pages")
+            return current, pages
+        jobs = current
+    raise RuntimeError(f"Unresolved requisitions: {', '.join(pending)}")
