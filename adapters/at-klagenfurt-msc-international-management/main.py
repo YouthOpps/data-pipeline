@@ -15,8 +15,8 @@ from publish import publish, utc_now
 
 
 # The normal Action recorded an HTTP 200 security-check interstitial and the
-# previous parser misclassified it. Retain the proven refusal until legitimate
-# publisher evidence establishes that this particular restriction is resolved.
+# previous parser misclassified it. Keep the hold until legitimate publisher
+# evidence establishes that this particular restriction is resolved.
 KNOWN_REFUSAL = {
     "state": "active",
     "kind": "security_check",
@@ -49,9 +49,15 @@ def collect():
     if not isinstance(refusal, dict) or refusal.get("state") != "active":
         refusal = KNOWN_REFUSAL
     if refusal:
+        observed = str(refusal.get("observed_at", ""))[:10]
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", observed):
+            observed = "an unknown date"
         result.update(
             state="blocked", stage="get_data",
-            error="Known publisher security check remains active; no publisher requests made",
+            error=(
+                f"Unresolved prior Security Check observed on {observed} (UTC). "
+                "No publisher requests made this run."
+            ),
             publisher_refusal=refusal,
             retry_at=previous.get("retry_at") or 0,
             rate_limit_strikes=previous.get("rate_limit_strikes", 0),
@@ -59,8 +65,8 @@ def collect():
         evidence = refusal.get("evidence", "")
         if re.fullmatch(r"https://github\.com/YouthOpps/data-pipeline/actions/runs/"
                         r"\d+(?:/job/\d+)?", evidence):
-            print("Known active publisher refusal:", evidence, flush=True)
-        print("Publisher requests skipped until the refusal is resolved", flush=True)
+            print("Prior challenge evidence:", evidence, flush=True)
+        print(result["error"], flush=True)
         return result
     client = Client(ENTRY, retry_at=previous.get("retry_at"),
                     strikes=previous.get("rate_limit_strikes", 0))
