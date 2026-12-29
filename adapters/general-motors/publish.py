@@ -9,11 +9,13 @@ from common import data_source, timing
 from . import get_data as gm
 
 
-def timestamp(value):
+def timestamp(value, *, preserve_offset=False):
     if len(value) == 10:
         return value
-    return datetime.fromisoformat(value).astimezone(
-        timezone.utc).isoformat().replace('+00:00', 'Z')
+    parsed = datetime.fromisoformat(value)
+    if not preserve_offset:
+        parsed = parsed.astimezone(timezone.utc)
+    return parsed.isoformat().replace('+00:00', 'Z')
 
 
 def expired(deadline, now):
@@ -31,6 +33,7 @@ def format_records(result, previous, now):
     old = {item['id']: item for item in previous}
     checked = timestamp(now.isoformat())
     records = []
+    open_count = 0
     for identifier, card in cards.items():
         page, job, title, team, posted = details[identifier]
         if title != card['title'] or team != card['team']:
@@ -44,16 +47,27 @@ def format_records(result, previous, now):
             continue
         deadline = job.get('validThrough')
         if deadline:
-            deadline = timestamp(gm.gm_timestamp(deadline))
-        if expired(deadline, now):
-            print(identifier, 'expired')
-            continue
-        if any(re.search(
-                r'\b(?:this (?:job|position|vacancy|posting) (?:is|has been) '
-                r'(?:closed|filled|no longer available)|'
-                r'no longer accepting applications)\b', gm.normalized(parts),
-                re.I) for parts in page.statements):
-            print(identifier, 'closed')
+            # Retention uses calendar months in the stated closing offset.
+            deadline = timestamp(
+                gm.gm_timestamp(deadline), preserve_offset=True)
+        key = 'general-motors-' + identifier.lower()
+        prior = old.get(key, {})
+        closed = any(re.search(
+            r'\b(?:this (?:job|position|vacancy|posting) (?:is|has been) '
+            r'(?:closed|filled|no longer available)|'
+            r'no longer accepting applications)\b', gm.normalized(parts),
+            re.I) for parts in page.statements)
+        if expired(deadline, now) or closed:
+            print(identifier, 'closed' if closed else 'expired')
+            deadline = deadline or prior.get('deadline')
+            if prior and deadline:
+                changed = (prior.get('deadline') != deadline
+                           or prior.get('status') != 'expired')
+                records.append(dict(
+                    prior, deadline=deadline, status='expired',
+                    updated_at=checked if changed else prior.get(
+                        'updated_at', checked),
+                    last_seen_at=checked, last_checked_at=checked))
             continue
         if len(page.apply) != 1 or not re.search(
                 r'\bapply\b', gm.normalized(page.apply[0][1]), re.I):
@@ -68,7 +82,6 @@ def format_records(result, previous, now):
         elif re.search(
                 r'\b(track|rotational|graduate programme?)\b', title, re.I):
             category = 'training'
-        key = 'general-motors-' + identifier.lower()
         record = {
             'id': key,
             'source': 'general-motors',
@@ -91,7 +104,6 @@ def format_records(result, previous, now):
             'attribution': gm.FEATURED_ATTRIBUTION,
             'source_documents': [gm.FEATURED_URL, card['url']],
         }
-        prior = old.get(key, {})
         changed = any(prior.get(k) != v for k, v in record.items())
         record.update(
             created_at=prior.get('created_at', checked),
@@ -99,7 +111,9 @@ def format_records(result, previous, now):
             updated_at=checked if changed else prior.get('updated_at', checked),
             last_seen_at=checked, last_checked_at=checked)
         records.append(record)
-    print(f'{len(cards)} featured, {len(records)} US open, '
+        open_count += 1
+    print(f'{len(cards)} featured, {open_count} US open, '
+          f'{len(records) - open_count} prior IDs expired or closed early, '
           f'{len(cards) - len(records)} excluded')
     return sorted(records, key=lambda row: row['id'])
 
@@ -147,5 +161,8 @@ def publish(directory, snapshot):
     files['metadata.json'] = metadata(
         state, outcome['attempted'], previous, count,
         timing.snapshot(limiter), outcome['message'])
-    print(state, count, data_source.commit('general-motors', baseline, files))
+    revision = data_source.commit(
+        'general-motors', baseline, files,
+        date_zone=data_source.LATEST_DAY if state == 'success' else None)
+    print(state, files['metadata.json']['record_count'], revision)
     return state != 'success'

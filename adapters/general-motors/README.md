@@ -17,9 +17,10 @@ empty-state evidence.
 
 Only the Students & Recent Graduates team with a US postal location qualifies.
 The adapter checks application links locally and never requests them. It
-excludes explicit closures and expired deadlines. Missing deadlines stay
-unknown. Offset-bearing deadlines use the stated instant. A date without a
-verified zone remains a calendar date, with expiry at the end of that day
+excludes explicit closures and elapsed deadlines from open vacancies.
+Missing deadlines stay unknown. Offset-bearing deadlines use the stated
+instant. A date without a verified zone remains a calendar date, with
+expiry at the end of that day
 in UTC−12, matching the website. Eligibility by nationality remains unknown.
 Records retain the native `general-motors-jr-<number>` ID, attribution and
 first observation times. Material edits advance `updated_at`.
@@ -35,6 +36,12 @@ requests. The collector restores stronger timing from metadata and the
 workflow's timing backup. It saves timing before requesting publication
 credentials.
 
-Success publishes the source pair atomically. A blocked or failed scan
+Success publishes the source pair atomically. Previously published vacancies
+with elapsed deadlines remain in the data as expired for six calendar months
+after the deadline, even if they leave the hub. Confirmed early closures
+with a verified deadline become expired immediately and use the same cutoff.
+If GM omits the deadline on closure, the last verified deadline applies.
+A current renewal takes precedence.
+The stored record count includes retained expiries. A blocked or failed scan
 preserves the previous records and success time and updates only existing
 metadata when publication is available. The first failed scan creates no pair.
