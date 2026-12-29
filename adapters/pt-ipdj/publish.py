@@ -90,6 +90,9 @@ def format_records(records, old, attempt, checked):
             used_ids.add(record["id"])
         before = prior.get(record["id"], {})
         deadline = record.get("deadline")
+        if record["status"] == "expired" and not deadline:
+            deadline = before.get("deadline")
+            record["deadline"] = deadline
         elapsed = deadline and (
             deadline < today if len(deadline) == 10
             else datetime.fromisoformat(deadline) < instant

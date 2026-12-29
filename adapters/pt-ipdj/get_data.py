@@ -1063,19 +1063,30 @@ class InventoryChanged(ValueError):
     """A moving archive requires a new complete pagination pass."""
 
 
-def news_inventory(read):
+def news_inventory(read, items):
     page = 1
-    items = {}
     total = None
     missing = []
     while True:
         url = NEWS_URL if page == 1 else f"{NEWS_URL}?pagina={page}"
         try:
             data = listing(read(url, True))
-        except RuntimeError as error:
-            if not total or not re.match(
-                r"HTTP (?:404|410|5\d\d) ", str(error)
+            if data.get("page") != page or not isinstance(
+                data.get("items"), list
             ):
+                raise ValueError(f"Unreadable news page {page}")
+            if not isinstance(data["total"], int) or data["total"] < 0:
+                raise ValueError(f"Invalid news total on page {page}")
+            if not data["items"] and data["total"]:
+                raise ValueError(f"Empty news page {page}")
+        except Blocked:
+            raise
+        except (
+            RuntimeError, ValueError, AdapterError, HTTPException, OSError
+        ) as error:
+            if not total or str(error).startswith((
+                "HTTP 429 ", "Publisher wait exceeds job window"
+            )):
                 raise
             print(f"Missing news page {page}: {error}")
             missing.append(page)
@@ -1089,10 +1100,13 @@ def news_inventory(read):
             last_page = (total + size - 1) // size if size else 0
         if data["total"] != total:
             raise InventoryChanged("News total changed during collection")
-        if data["page"] != page:
-            raise ValueError(f"Unexpected news page {page}")
         for item in data["items"]:
-            slug = item["slug"]
+            slug = item.get("slug") if isinstance(item, dict) else None
+            if not isinstance(slug, str) or not slug or not isinstance(
+                item.get("title"), str
+            ):
+                missing.append(page)
+                continue
             if slug in items:
                 raise InventoryChanged(f"Repeated news item on page {page}")
             items[slug] = item
@@ -1323,12 +1337,14 @@ def get_data(client, old):
             return None
 
     programmes = programme_inventory(directory, failures)
+    archive = {}
+    retry = {}
     try:
         try:
-            archive = news_inventory(read)
+            news_inventory(read, archive)
         except InventoryChanged as error:
             print(f"{error}, restarting news inventory")
-            archive = news_inventory(read)
+            archive = news_inventory(read, retry)
     except Blocked:
         raise
     except (RuntimeError, ValueError, AdapterError, HTTPException, OSError) as error:
@@ -1338,21 +1354,26 @@ def get_data(client, old):
             raise
         failures.append(f"News inventory: {error}")
         print(failures[-1])
-        archive = {}
-    return detail_urls(programmes, archive, old), failures
+        # A partial pass supplies scan targets only, never publication evidence.
+        archive.update(retry)
+    return detail_urls(programmes, archive, old, failures), failures
 
 
-def detail_urls(programmes, archive, old):
+def detail_urls(programmes, archive, old, failures):
     prior_slugs = {
         folded(urllib.parse.unquote(r["url"].split("/")[-1])) for r in old
     }
     details = dict.fromkeys(programmes)
-    for slug, item in archive.items():
+    for index, (slug, item) in enumerate(archive.items(), 1):
+        try:
+            url = public_url(NEWS_URL + "/" + urllib.parse.quote(slug, safe="%"))
+        except (AdapterError, UnicodeEncodeError):
+            failures.append(f"Unsupported news URL at archive entry {index}")
+            continue
         if news_candidate(item) or folded(urllib.parse.unquote(slug)) in (
             prior_slugs
         ):
-            url = NEWS_URL + "/" + urllib.parse.quote(slug, safe="%")
-            details[public_url(url)] = (
+            details[url] = (
                 publication_date(item.get("publishedAt"))
                 or publication_date(item.get("date"))
             )

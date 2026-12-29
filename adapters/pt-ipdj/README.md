@@ -27,10 +27,13 @@ Reconcile IDs and first-seen timestamps against the previous source pair.
 Send previously published calls with a deadline as expired when they close
 early or the deadline passes. Shared retention ends six calendar months
 after the deadline. New historical calls are excluded.
+When a closure omits the deadline, use the matched prior deadline.
 
 The inventory job restarts news pagination once on count drift, duplicate
-slugs or a missing interior page. A failed directory leaves other known
-directories and details scannable. Unresolved inventory gaps prevent publication.
+slugs or a missing interior page. If both passes fail, scan readable news
+entries from either pass and retain the prior publication. A failed directory
+leaves other known directories and details scannable. Unresolved inventory
+gaps prevent publication.
 The inventory job produces one sorted, unique detail plan.
 Two serial workers read successive halves and pass forward parsed records,
 remaining URLs with publication dates, unresolved gaps, coverage counts and
