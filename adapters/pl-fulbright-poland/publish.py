@@ -193,6 +193,8 @@ def local_programme(root, path):
     body = content(root)
     title = one(nodes(root, "h1"), "programme title").text()
     text = body.text()
+    if not title or not text:
+        raise ValueError("Incomplete programme notice")
     url = WEBSITE_URL + path + "/"
     institutional = path in ("eta", "specialist", "inter-country", "sir")
     categories = ["grants"] if institutional else ["scholarships"]
@@ -422,7 +424,7 @@ def partner_awards(children):
     for child in children:
         links = [
             a for a in nodes(child, "a")
-            if a.text() and "/award/" in a.attrs.get("href", "")
+            if a.text() and "/award/" in (a.attrs.get("href") or "")
         ]
         if not links:
             parent.append(child.text())
@@ -446,7 +448,7 @@ def incoming_programmes(root):
     index = {
         link.text() for toc in nodes(body, class_name="cnvs-block-toc")
         for link in nodes(toc, "a")
-        if link.attrs.get("href", "").startswith("#")
+        if (link.attrs.get("href") or "").startswith("#")
     }
     records = []
     for heading, children in sections(body):
@@ -541,7 +543,7 @@ def incoming_programmes(root):
         raise ValueError("Incomplete incoming programme directory")
     expected = {
         link.attrs["href"] for link in nodes(body, "a")
-        if link.text() and "/award/" in link.attrs.get("href", "")
+        if link.text() and "/award/" in (link.attrs.get("href") or "")
     }
     if expected.difference(record["url"] for record in records):
         raise ValueError("Unmatched partner awards")
@@ -551,24 +553,37 @@ def incoming_programmes(root):
 def format_records(pages, previous):
     """Filter only after a complete scan and preserve unchanged timestamps."""
     candidates = {}
+    errors = []
     for url, root in pages:
         path = url.removeprefix(WEBSITE_URL).strip("/")
-        if url == INCOMING_URL:
-            records = incoming_programmes(root)
-        elif path == "schuman-award":
-            records = schuman_variants(root)
-        else:
-            records = [local_programme(root, path)]
+        try:
+            if url == INCOMING_URL:
+                records = incoming_programmes(root)
+            elif path == "schuman-award":
+                records = schuman_variants(root)
+            else:
+                records = [local_programme(root, path)]
+        except ValueError as error:
+            print(f"{url}: {error}")
+            errors.append(url)
+            continue
         for record in records:
             key = record["id"]
             if key in candidates:
-                if candidates[key]["title"] == record["title"]:
-                    continue
-                raise ValueError(f"Conflicting programme titles at {url}")
+                prior = candidates[key]
+                if any(record[field] != prior[field] for field in record
+                       if field not in ("created_at", "updated_at", "first_seen_at",
+                                        "last_seen_at", "last_checked_at")):
+                    errors.append(f"Conflicting programme at {url}")
+                continue
             candidates[key] = record
+    if errors:
+        raise RuntimeError("Incomplete formatting: " + ", ".join(errors))
     old = {item["id"]: item for item in previous}
     retained = []
     for key, record in sorted(candidates.items()):
+        if record["status"] == "expired" and key in old and not record["deadline"]:
+            record["deadline"] = old[key].get("deadline")
         if record["status"] == "expired" and (
             key not in old or not record["deadline"]
         ):

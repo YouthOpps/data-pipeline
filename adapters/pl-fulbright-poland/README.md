@@ -49,6 +49,11 @@ backup precedes token creation. Publication uses the atomic source pair
 under `datas/pl-fulbright-poland/`. An incomplete scan retains previous
 records and success time and reports the failure.
 
+After an isolated page, link or formatting error, the collector continues
+with known permitted pages. Identical records count once. Conflicting
+records or unresolved gaps fail the refresh before replacement. Publisher
+refusals, challenges and cooldowns that exceed the run budget stop requests.
+
 Credit the Polish-U.S. Fulbright Commission under
 [CC BY-NC 4.0](https://creativecommons.org/licenses/by-nc/4.0/).
 Use the Commission material noncommercially. YouthOpps selects and normalizes
