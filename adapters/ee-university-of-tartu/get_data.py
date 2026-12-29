@@ -8,6 +8,7 @@ from http.client import HTTPException
 import re
 import ssl
 import time
+import zlib
 from urllib.error import HTTPError, URLError
 from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.request import Request
@@ -338,8 +339,11 @@ class Tartu(Client):
                     limit.retry_at, limit.inventory_at + limit.inventory_gap
                 )
             if limit.retry_at - time.time() >= 6 * 3600 - 90:
-                raise RuntimeError(f"Publisher wait until {limit.retry_at}")
-            limit.wait(inventory)
+                raise StopPass(f"Publisher wait until {limit.retry_at}")
+            try:
+                limit.wait(inventory)
+            except RuntimeError as error:
+                raise StopPass(str(error)) from error
             print(f"GET {path} (attempt {attempt + 1})", flush=True)
             response = None
             ambiguous = False
@@ -384,13 +388,13 @@ class Tartu(Client):
                 if not 500 <= status < 600:
                     return status, headers, body
                 failure = f"HTTP {status}"
-            except (OSError, HTTPException) as error:
+            except (OSError, HTTPException, EOFError, zlib.error) as error:
                 reason = error.reason if isinstance(error, URLError) else error
                 failure = type(reason).__name__
                 if status == 429 or ambiguous:
                     message = f"{path}: HTTP {status}, {failure}"
                     raise StopPass(message) from error
-                if response is not None or isinstance(reason, ssl.SSLError):
+                if isinstance(reason, ssl.SSLError):
                     raise RuntimeError(f"{path}: {failure}") from error
             finally:
                 limit.complete(inventory)
@@ -506,7 +510,7 @@ class PublisherHTML(HTMLParser):
         self.stack[-1].children.append(data)
 
 
-def calendar(document):
+def calendar(document, errors):
     """Read both sections, including explicitly empty tables."""
     sections = {}
     section = None
@@ -521,48 +525,54 @@ def calendar(document):
         if node.tag != "table":
             continue
         if not section or section in sections:
-            raise ValueError("Unassigned or repeated calendar table")
-        rows = sections[section] = []
+            errors.append("Unassigned or repeated calendar table")
+        rows = sections.setdefault(section, [])
+        start = len(rows)
         empty = False
-        for row in node.walk():
-            if row.tag != "tr":
-                continue
+        for number, row in enumerate(
+            (n for n in node.walk() if n.tag == "tr"), 1
+        ):
             cells = [n for n in row.children if isinstance(n, Node)
                      and n.tag in ("th", "td")]
-            if not cells or all(n.tag == "th" for n in cells):
+            if cells and all(n.tag == "th" for n in cells):
                 continue
-            if all(n.text() in ("-", "–", "—") for n in cells):
+            if cells and all(n.text() in ("-", "–", "—") for n in cells):
                 empty = True
                 continue
-            if len(cells) != 4 or any(n.tag != "td" for n in cells):
-                raise ValueError("Incomplete calendar row")
+            label = f"{section or 'unassigned'} row {number}"
+            incomplete = len(cells) != 4 or any(n.tag != "td" for n in cells)
+            if incomplete:
+                errors.append(f"{label}: incomplete calendar row")
             links = []
-            for link in cells[0].walk():
+            programme = row if incomplete else cells[0]
+            for link in programme.walk():
                 if link.tag != "a":
                     continue
-                href = link.attrs.get("href")
-                if not href:
-                    raise ValueError("Missing programme URL")
-                url = urljoin(SOURCE_URL, href).removesuffix("#")
-                if not url.startswith("https://ut.ee/en/"):
-                    raise ValueError("Unexpected programme destination")
+                href = link.attrs.get("href") or ""
+                try:
+                    url = urljoin(SOURCE_URL, href).removesuffix("#")
+                except ValueError:
+                    url = ""
+                if not href.strip() or not url.startswith("https://ut.ee/en/"):
+                    errors.append(f"{label}: invalid programme URL")
+                    continue
                 if url not in links:
                     links.append(url)
-            if not links or not cells[0].text():
-                raise ValueError("Missing programme name or link")
+            if not incomplete and (not links or not programme.text()):
+                errors.append(f"{label}: missing programme name or link")
             rows.append((links, cells))
-        if not rows and not empty:
-            raise ValueError("Calendar table has no inventory evidence")
-    if sections.keys() != {"current", "upcoming"}:
-        raise ValueError("Both calendar tables are required")
+        if len(rows) == start and not empty:
+            errors.append("Calendar table has no inventory evidence")
+    if not {"current", "upcoming"}.issubset(sections):
+        errors.append("Both calendar tables are required")
     return sections
 
 
 def get_data(client):
     """Collect all listed public destinations once, retaining panel anchors."""
-    sections = calendar(client.get(SOURCE_URL, inventory=True)[0])
-    pages = {}
     errors = []
+    sections = calendar(client.get(SOURCE_URL, inventory=True)[0], errors)
+    pages = {}
     destinations = dict.fromkeys(
         urldefrag(url)[0] for rows in sections.values()
         for links, _ in rows for url in links
@@ -577,9 +587,7 @@ def get_data(client):
                 raise ValueError("Empty programme page")
         except (Blocked, StopPass):
             raise
-        except (RuntimeError, ValueError, OSError) as error:
-            if client.limiter.retry_at > time.time() + 90:
-                raise
+        except (RuntimeError, ValueError, OSError, LookupError) as error:
             errors.append(f"{urlsplit(url).path}: {type(error).__name__}")
     if errors:
         raise RuntimeError("Incomplete collection: " + ", ".join(errors))
