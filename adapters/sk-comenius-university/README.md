@@ -16,14 +16,22 @@ requests, including redirects.
 
 The advertised [RSS feed](https://zona.fmph.uniba.sk/rss/rss.xml) supplies
 recent news. Its short window omits older calls and standing programmes.
+No complete public API is established in the source history. Run
+[52479811695](https://github.com/YouthOpps/data-pipeline/actions/runs/52479811695)
+returned ten RSS items and two HTTP 503 responses on doctoral page 2.
+The feed can supply a second faculty link for the same article slug.
+It cannot establish the contents of a missing archive page.
 The collector reads the official HTML lists, checks advertised page ranges
 against card counts and follows next links. It reads relevant faculty notices
 and the linked scholarship regulations with pypdf. An explicit empty list
 is valid. The student archive’s separate `Neaktuálne oznamy` section is
 explicitly inactive. Its entries are excluded unless an active list also
 links to the notice. The study office has a separate notice above the pager.
-A missing page, unreadable required document or access refusal stops
-publication within the approved scope.
+On a missed page the collector follows other advertised pager links and
+retries the gap under the same budget. It checks contiguous card ranges
+along the next links and refreshes a changed archive once. Failed details
+can use another listed alias or a deferred retry. Unresolved required gaps
+fail the refresh after unrelated collection. A refusal stops the origin.
 
 Only public FMFI evidence supports records. Growni content, private
 applications, generic directories, administrative notices and award results
@@ -31,6 +39,9 @@ are outside scope. A programme overview carries no assumed application
 deadline. Date-only deadlines run through the closing day in Bratislava.
 Record identities use the source slug and the existing mechanism or call
 key. Unchanged records keep their update timestamp and original first sighting.
+Shared publication retains previously published expired calls for six calendar
+months from the deadline. The adapter supplies a corrected elapsed date under
+the prior ID when needed. Publication age never determines retention.
 
 The ordinary Action runs at 01:13 UTC with the
 `youthopps-uniba-publisher-v1` queue. The client checks robots first and
