@@ -10,6 +10,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.rate_limit import _retry_delay
@@ -124,9 +125,16 @@ class DellClient(Client):
                         raise Blocked(f'HTTP {status} at {path}')
                     if headers.get('cf-mitigated', '').lower() == 'challenge':
                         raise Blocked(f'Publisher challenge at {path}')
-                    body = response.read()
-                    if body.startswith(b'\x1f\x8b'):
-                        body = gzip.decompress(body)
+                    try:
+                        body = response.read()
+                        if body.startswith(b'\x1f\x8b'):
+                            body = gzip.decompress(body)
+                    except (EOFError, zlib.error, gzip.BadGzipFile) as error:
+                        if status == 429:
+                            return status, headers, b''
+                        if not inventory and status in (404, 410):
+                            return status, headers, b''
+                        raise PageError(f'Invalid gzip at {path}') from error
                 if re.search(
                     rb'<(?:title|h1)\b[^>]*>\s*(?:access denied|'
                     rb'request blocked|'
@@ -139,7 +147,10 @@ class DellClient(Client):
                 failed = status == 429 or 500 <= status < 600
                 if failed and not attempt:
                     continue
-                if inventory and (status in (404, 410) or 500 <= status < 600):
+                if inventory and status not in (200, 429) and not (
+                    status in (301, 302, 303, 307, 308)
+                    and headers.get('Location')
+                ):
                     raise PageError(f'HTTP {status} at {path}')
                 return status, headers, body
             finally:
@@ -207,7 +218,7 @@ def _inventory(client, keyword=None):
             if offset not in pages:
                 try:
                     current, rows = page(client, offset, keyword)
-                except (OSError, HTTPException, ValueError, KeyError) as error:
+                except (OSError, HTTPException, ValueError, LookupError) as error:
                     reason = (str(error) if isinstance(error, PageError)
                               else type(error).__name__)
                     print(f'{keyword or "all"} offset {offset}: {reason}',
@@ -238,8 +249,8 @@ def reconcile(pages, total):
             raise PageError(f'Missing Dell page at offset {offset}')
         for row in pages[offset]:
             key = row['Id']
-            if key in jobs:
-                raise PageError(f'Repeated Dell ID at offset {offset}')
+            if key in jobs and jobs[key] != row:
+                raise PageError(f'Conflicting Dell ID at offset {offset}')
             jobs[key] = row
     if len(jobs) != total:
         raise PageError(f'Incomplete inventory: {len(jobs)}/{total}')
@@ -250,12 +261,15 @@ def get_data(client):
     """Use the unfiltered catalog and check both legacy searches on zero."""
     jobs = _inventory(client)
     if not any(track(row) for row in jobs.values()):
-        omitted = []
+        gaps = []
         for term in ('intern', 'graduate'):
-            matches = _inventory(client, term)
+            try:
+                matches = _inventory(client, term)
+            except PageError as error:
+                gaps.append(f'{term}: {error}')
+                continue
             if any(track(row) for row in matches.values()):
-                omitted.append(term)
-        if omitted:
-            terms = ', '.join(omitted)
-            raise PageError(f'Dell inventory omitted {terms} vacancies')
+                gaps.append(f'Dell inventory omitted {term} vacancies')
+        if gaps:
+            raise PageError(', '.join(gaps))
     return jobs
