@@ -38,7 +38,9 @@ any outstanding cooldown.
    three-row overlap until the reported total is covered. Verify the total,
    order, overlap and variant identities. Retry an unreadable search window
    once and log the offset and validation error. Continue known windows after
-   a gap, including after an exhausted connection or server retry. Discard
+   a gap, using the last reported total if the first window fails. Count
+   all returned rows outside the overlap, keeping identical variants once
+   and rejecting conflicting facts for the same ID. Discard
    incomplete passes and allow up to four traversals to obtain
    two consecutive complete inventories with matching facts and criteria links,
    including for a zero total. Unresolved gaps prevent replacement.
@@ -83,7 +85,9 @@ Retry-After or an exponential cooldown starting at 30 minutes. A transient
 connection failure, timeout or HTTP 500, 502, 503 or 504 permits one retry
 after at least 30 seconds. Retry missing Group documents once and continue
 other permitted documents after an isolated 404, 410 or robots exclusion.
-Response read and close failures do not reopen the request.
+An interrupted or short HTTP 200 response leaves a document or window gap.
+Continue independent requests without reopening that response. An unreadable
+Group document prevents replacement even if the API inventory is complete.
 Never retry a challenge.
 
 The collection step uses a read-only snapshot. Only the separate publication
