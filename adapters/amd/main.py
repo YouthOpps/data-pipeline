@@ -20,14 +20,32 @@ class _Connection(HTTPSConnection):
     """Distinguish connection setup from waiting for HTTP headers."""
 
     def connect(self):
+        # CPython 3.12 calls this instance factory before tunneling and TLS.
+        create_connection = self._create_connection
+        socket_ready = False
+
+        def track_socket(*args, **kwargs):
+            nonlocal socket_ready
+            sock = create_connection(*args, **kwargs)
+            socket_ready = True
+            return sock
+
         started = time.monotonic()
+        self._create_connection = track_socket
         try:
             super().connect()
         except OSError as error:
             elapsed = time.monotonic() - started
+            stage = "before socket return (DNS or TCP setup)"
+            if socket_ready:
+                stage = "after socket return (socket options or TLS setup)"
+                if self._tunnel_host:
+                    stage = "after socket return (socket options, tunnel or TLS)"
             print(f"HTTPS setup failed after {elapsed:.1f}s: "
-                  f"{type(error).__name__}", flush=True)
+                  f"{type(error).__name__} ({stage})", flush=True)
             raise
+        finally:
+            self._create_connection = create_connection
         print(f"HTTPS connected in {time.monotonic() - started:.1f}s", flush=True)
 
 
