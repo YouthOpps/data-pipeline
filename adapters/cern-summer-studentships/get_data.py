@@ -9,8 +9,9 @@ import re
 import ssl
 import time
 from urllib.error import HTTPError
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.request import Request
+from zlib import error as ZlibError
 from zoneinfo import ZoneInfo
 
 from common.http_access import Client, USER_AGENT
@@ -19,6 +20,10 @@ from common.robots import Blocked
 from common.timing import apply, snapshot
 
 ENTRY = 'https://careers.cern/programmes/summer-studentship/'
+
+
+class PublisherDeferred(RuntimeError):
+    """The remaining requests share this publisher's cooldown or time limit."""
 
 
 class Pacing(RateLimit):
@@ -40,7 +45,10 @@ class Pacing(RateLimit):
                             - time.monotonic())
         if inventory:
             self.retry_at = max(self.retry_at, self.inventory_at)
-        super().wait(inventory)
+        try:
+            super().wait(inventory)
+        except RuntimeError as error:
+            raise PublisherDeferred(str(error)) from error
 
     def complete(self, inventory, transport_error=False):
         super().complete(inventory, transport_error)
@@ -104,6 +112,8 @@ class Careers(Client):
                         raise Blocked(f'Challenge at {path}')
                     if not attempt and (status == 429 or 500 <= status < 600):
                         continue
+                    if status == 429:
+                        raise PublisherDeferred(f'HTTP 429 at {path} — cooldown')
                     return status, headers, body
             finally:
                 self.limiter.complete(inventory)
@@ -173,6 +183,14 @@ class Page(HTMLParser):
         self.titles = []
         self.card = None
         self.cards = []
+        self.card_errors = []
+
+    def finish_card(self):
+        self.cards.append((
+            self.card["url"], finish(self.card["title"]),
+            finish(self.card["reference"]),
+        ))
+        self.card = None
 
     def handle_starttag(self, tag, pairs):
         attributes = dict(pairs)
@@ -206,7 +224,8 @@ class Page(HTMLParser):
             self.section_heading = []
         if tag == "a" and "job-offer-teaser" in classes:
             if self.card is not None:
-                raise ValueError("Nested job card")
+                self.card_errors.append("Nested job card")
+                self.finish_card()
             self.card = {
                 "url": attributes.get("href"), "title": [], "reference": [],
                 "regions": {}, "seen": set(),
@@ -218,7 +237,7 @@ class Page(HTMLParser):
                 field = "reference"
             if field:
                 if field in self.card["seen"]:
-                    raise ValueError("Duplicate job card field")
+                    self.card_errors.append("Duplicate job card field")
                 self.card["seen"].add(field)
                 regions[field] = len(self.stack)
 
@@ -246,11 +265,7 @@ class Page(HTMLParser):
                         self.related = True
                     self.section_heading = None
                 if self.card is not None and tag == "a":
-                    self.cards.append((
-                        self.card["url"], finish(self.card["title"]),
-                        finish(self.card["reference"]),
-                    ))
-                    self.card = None
+                    self.finish_card()
                 if tag == "main":
                     self.main = False
                     self.main_closed = True
@@ -278,57 +293,68 @@ class Page(HTMLParser):
                     self.card[field].append(data)
 
 
-def read_page(body):
+def read_page(body, *, inventory=False):
     page = Page()
     page.feed(body)
     page.close()
-    if not page.main_closed or page.card or page.heading is not None:
+    if not page.main_closed or page.heading is not None:
         raise ValueError("Incomplete CERN main content")
+    if page.card:
+        page.card_errors.append("Unclosed job card")
+        page.finish_card()
+    if page.card_errors and not inventory:
+        raise ValueError(page.card_errors[0])
     return page
 
 
 def parse_inventory(body):
     """Group by the official reference because slugs may be stale."""
-    page = read_page(body)
-    if page.next_page:
-        raise ValueError("Unexpected CERN inventory pagination")
+    page = read_page(body, inventory=True)
     if not any("summer student" in title.casefold() for title in page.titles):
         raise ValueError("Unexpected CERN programme page")
+    failures = page.card_errors
+    if page.next_page:
+        failures.append("Unexpected CERN inventory pagination")
     opportunities = {}
-    routes = set()
+    routes = {}
     for url, title, reference in page.cards:
         match = REFERENCE.fullmatch(reference)
+        summer = "summer student" in title.casefold()
         if not match:
-            if (not title or not reference
-                    or "summer student" in title.casefold()):
-                raise ValueError("Unrecognized CERN summer reference")
+            if title and reference and not summer:
+                continue
+            failures.append("Unrecognized CERN summer reference")
+            if not summer:
+                continue
+        else:
+            programme, year = match.groups()
+            openlab = programme == "SUM-OPENLAB"
+            if (year not in title or not summer
+                    or ("openlab" in title.casefold()) != openlab):
+                failures.append(f"Conflicting title for {reference}")
+        try:
+            url = urldefrag(urljoin(ENTRY, url or "")).url
+            parts = urlsplit(url)
+        except ValueError:
+            failures.append("Invalid CERN detail link")
             continue
-        programme, year = match.groups()
-        url = urljoin(ENTRY, url or "")
-        parts = urlsplit(url)
         if (parts.scheme != "https" or parts.netloc != "careers.cern"
-                or not parts.path.startswith("/jobs/")):
-            raise ValueError("Invalid CERN detail link")
-        openlab = programme == "SUM-OPENLAB"
-        if (year not in title or "summer student" not in title.casefold()
-                or ("openlab" in title.casefold()) != openlab):
-            raise ValueError("Conflicting CERN programme title")
-        candidate = Opportunity(title, reference, url)
-        if reference in opportunities:
-            if candidate != opportunities[reference]:
-                raise ValueError("CERN reference has conflicting cards")
+                or not parts.path.startswith("/jobs/") or parts.path == "/jobs/"
+                or re.search(r"[\s\x00-\x1f\x7f\\]", url)):
+            failures.append("Invalid CERN detail link")
             continue
-        if url in routes:
-            raise ValueError("CERN detail route has multiple references")
-        routes.add(url)
-        opportunities[reference] = candidate
+        candidate = Opportunity(title, reference, url)
+        if opportunities.setdefault(reference, candidate) != candidate:
+            failures.append(f"Conflicting cards for {reference}")
+        if routes.setdefault(url, candidate).reference != reference:
+            failures.append("CERN detail route has multiple references")
     text = finish(page.main_text)
     if not opportunities and not re.search(
             r"\b(?:applications (?:are )?closed|no (?:open |current )?"
             r"(?:summer )?(?:positions|vacancies|studentships))\b", text, re.I):
-        raise ValueError("Missing CERN summer calls or explicit closure")
+        failures.append("Missing CERN summer calls or explicit closure")
     print("Cards", len(page.cards), "Calls", len(opportunities))
-    return sorted(opportunities.values(), key=lambda item: item.reference)
+    return sorted(routes.values(), key=lambda item: item.reference), failures
 
 
 def get_data(client):
@@ -336,17 +362,18 @@ def get_data(client):
     if client.rules is None:
         client.check_robots(client.check_access())
     inventory = client.read(ENTRY, inventory=True)
-    calls = parse_inventory(inventory)
+    calls, failures = parse_inventory(inventory)
     details = []
-    failures = []
     for call in calls:
         try:
             details.append((call, client.read(call.url)))
-        except Blocked:
+        except (Blocked, PublisherDeferred):
             raise
-        except (OSError, ValueError, RuntimeError, HTTPException) as error:
-            failures.append(urlsplit(call.url).path)
-            print("Incomplete detail", failures[-1], type(error).__name__)
+        except (OSError, ValueError, RuntimeError, HTTPException, LookupError,
+                EOFError, ZlibError) as error:
+            path = urlsplit(call.url).path
+            failures.append(f"{path} ({type(error).__name__})")
     if failures:
-        raise RuntimeError("Incomplete CERN details: " + ", ".join(failures))
+        reasons = ", ".join(dict.fromkeys(failures))
+        raise RuntimeError(f"Incomplete CERN collection: {reasons}")
     return details

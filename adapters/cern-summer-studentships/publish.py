@@ -19,9 +19,6 @@ def facts(call, body):
     closed = re.search(r"\b(?:applications? (?:are |is )?closed|"
                        r"no longer accepting applications)\b", text, re.I)
     dates = set(DEADLINE.findall(text))
-    if closed and not dates:
-        print("Closed", call.reference)
-        return None
     starts = set(START.findall(text))
     if len(dates) > 1 or len(starts) > 1:
         raise ValueError(f"Conflicting dates for {call.reference}")
@@ -65,14 +62,14 @@ def format_records(details, previous, checked):
     stamp = checked.astimezone(timezone.utc).isoformat(timespec="seconds")
     records = []
     for call, body in details:
-        result = facts(call, body)
-        if result is None:
-            continue
-        deadline, start, summary, closed = result
+        deadline, start, summary, closed = facts(call, body)
         identifier = f"{SOURCE}-{call.reference.lower()}"
         prior = old.get(identifier, {})
         expired = closed or (deadline is not None and checked >= deadline)
-        if expired and not prior:
+        closing = deadline.astimezone(timezone.utc).isoformat() if deadline else None
+        if closed and not closing:
+            closing = prior.get("deadline")
+        if expired and not (prior and closing):
             print("Excluded expired", call.reference)
             continue
         record = {
@@ -94,8 +91,7 @@ def format_records(details, previous, checked):
             "language": "en",
             "summary_language": "en",
             "status": "expired" if expired else ("open" if deadline else "unknown"),
-            "deadline": (deadline.astimezone(timezone.utc).isoformat()
-                         if deadline else None),
+            "deadline": closing,
             "start_date": start.isoformat() if start else None,
             "classification": {
                 "method": "publisher-detail",
