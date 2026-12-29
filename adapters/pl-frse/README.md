@@ -23,8 +23,12 @@ Read every advertised page of the public news index using the website's
 history parameters. The December 28 host pass reconciled 2,498 unique
 article links on 209 pages. The public listing script returns the same
 kind of HTML cards inside JSON. No complete API or feed was advertised.
-Cards carry titles, dates and categories. Select likely calls by headline
-and verify the application window in the article. Headlines without call
+Cards carry titles, dates and categories. Check every headline, including
+duplicate cards, and fetch each selected URL once through the detail queue.
+Inspect articles with missing headlines. Alternate FRSE routes require
+an independently discovered detail or a verified news article layout.
+Repeated pages, ambiguous links and missing targets leave coverage gaps.
+Verify the application window in the article. Headlines without call
 wording can escape discovery. Recheck previously published news links
 and current recommendations alongside the index ([#537](https://github.com/YouthOpps/data-pipeline/issues/537)).
 

@@ -617,7 +617,9 @@ def absolute_link(base, href):
     scheme = "https" if "https://" + host in ROBOTS_ORIGINS else parts.scheme
     path = urllib.parse.quote(urllib.parse.unquote(parts.path), safe="/:@-._~")
     path = re.sub(r"/{2,}", "/", path).rstrip("/") or "/"
-    query = "" if parts.query.startswith("anchor=") else parts.query
+    query = urllib.parse.quote(parts.query, safe="!$&'()*+,;=:/?@%")
+    if query.startswith("anchor=") and "&" not in query:
+        query = ""
     return urllib.parse.urlunsplit(
         parts._replace(path=path, netloc=host, scheme=scheme, query=query))
 
@@ -653,9 +655,19 @@ def material_links(root, url):
 
 def read_html(url, *, inventory=False):
     _, headers, body = fetch_public(url, inventory=inventory)
+    path = urllib.parse.urlsplit(url).path
     if "html" not in headers.get("Content-Type", "").lower():
-        raise AdapterError("Expected public HTML: " + url, "parse")
-    return document_root(body.decode("utf-8", "strict"))
+        raise ResourceFailure("Expected public HTML: " + path, "parse")
+    try:
+        return document_root(body.decode("utf-8", "strict"))
+    except UnicodeDecodeError:
+        raise ResourceFailure(
+            "Invalid HTML encoding: " + path, "parse") from None
+    except AdapterError as error:
+        if error.stage != "parse":
+            raise
+        raise ResourceFailure(
+            "Invalid public HTML: " + path, "parse") from error
 
 
 LISTINGS = {
@@ -1092,10 +1104,8 @@ def known_news_candidates(records):
     }
 
 
-def results_only_news(url, title, content):
+def results_only_news(title, content):
     """Separate explicit completed results from a current public invitation."""
-    if not urllib.parse.urlsplit(url).path.startswith("/aktualnosci/"):
-        return False
     if not re.search(r"za nami|poznaj laureat|poznaj zwycięzc|wyniki konkursu|"
                      r"konkurs.*rozstrzygnię", title, re.I):
         return False
@@ -1127,15 +1137,46 @@ def inventory_page(gaps, fetch, url, *, page=None, **kwargs):
         return None
 
 
+def news_link(href):
+    """Resolve public FRSE card targets without merging distinct queries."""
+    if not href or re.search(r"[\x00-\x20\\]|%(?![\da-fA-F]{2})", href):
+        return None
+    try:
+        parts = urllib.parse.urlsplit(urllib.parse.urljoin(
+            SOURCE_URL + "aktualnosci", href))
+    except ValueError:
+        return None
+    if (parts.scheme not in ("http", "https")
+            or parts.netloc not in ("frse.org.pl", "www.frse.org.pl")
+            or parts.path.rstrip("/") in ("", "/aktualnosci")
+            or re.search(r"%2f|%5c|%00|%2e|//", parts.path, re.I)
+            or (parts.query and not parts.path.startswith("/aktualnosci/"))):
+        return None
+    try:
+        # Reject malformed UTF-8 before the common path normalizer runs.
+        urllib.parse.unquote(parts.path, errors="strict")
+        return public_url(absolute_link(SOURCE_URL + "aktualnosci", href))
+    except (AdapterError, UnicodeError):
+        return None
+
+
 def news_candidates(read, gaps):
     """Scan all public news cards and select potential application notices."""
-    seen = set()
+    seen, signatures = set(), set()
+    duplicates = 0
     first = inventory_page(gaps, read, listing_url("aktualnosci", 1))
     if first is None:
         return
-    advertised = page_numbers(first)
+    try:
+        advertised = page_numbers(first)
+    except AdapterError:
+        gaps.append("Invalid news pagination on page 1")
+        advertised = {1}
     scanned = 0
-    for number in sorted(advertised):
+    pending = set(advertised)
+    while pending:
+        number = min(pending)
+        pending.remove(number)
         source = listing_url("aktualnosci", number)
         root = first if number == 1 else inventory_page(
             gaps, read, source, page=number)
@@ -1145,27 +1186,52 @@ def news_candidates(read, gaps):
         active = [node.attrs["data-page"] for node in root.walk()
                   if "data-page" in node.attrs
                   and "active" in node.attrs.get("class", "").split()]
-        if active != [str(number)] or page_numbers(root) != advertised:
-            raise AdapterError("Changed news pagination: " + str(number))
+        try:
+            pages = page_numbers(root)
+        except AdapterError:
+            gaps.append(f"Invalid news pagination on page {number}")
+            pages = set()
+        if active != [str(number)] or pages != advertised:
+            gaps.append(f"Changed news pagination on page {number}")
+        pending.update(pages - advertised)
+        advertised.update(pages)
         cards = nodes(root, "article", "news_box")
         if not cards:
-            raise AdapterError("Missing news cards: " + str(number))
-        links = [node for node in nodes(root, "a")
-                 if nodes(node, "article", "news_box")]
-        if len(links) != len(cards):
-            raise AdapterError("Incomplete news links: " + str(number))
-        for node in links:
-            href = node.attrs.get("href", "")
-            if not href.startswith("/aktualnosci/") or href in seen:
-                raise AdapterError("Missing or repeated news URL")
-            seen.add(href)
-            title = one(nodes(node, "h3"), "news headline").text()
-            if not title:
-                raise AdapterError("Empty news headline")
-            if _NEWS_CALL.search(title):
-                yield absolute_link(SOURCE_URL, href), title, source
+            gaps.append(f"Missing news cards on page {number}")
+            continue
+        wrappers = {}
+        for node in nodes(root, "a"):
+            for card in nodes(node, "article", "news_box"):
+                wrappers.setdefault(card, []).append(node)
+        page_links = set()
+        for index, card in enumerate(cards, 1):
+            label = f"News page {number} card {index}"
+            anchors = wrappers.get(card) or nodes(card, "a")
+            links = {news_link(node.attrs.get("href")) for node in anchors}
+            if not anchors or any(not node.attrs.get("href") for node in anchors):
+                gaps.append(label + ": missing URL")
+            elif None in links:
+                gaps.append(label + ": invalid or unverified route")
+            elif len(links) != 1:
+                gaps.append(label + ": ambiguous URLs")
+            titles = [node.text() for node in nodes(card, "h3") if node.text()]
+            for link in sorted(links - {None}):
+                if link in seen:
+                    duplicates += 1
+                seen.add(link)
+                page_links.add(link)
+                # Check every headline, including later versions of a card.
+                title = next((title for title in titles
+                              if _NEWS_CALL.search(title)), "")
+                if title or not titles or not link.startswith(
+                        SOURCE_URL + "aktualnosci/"):
+                    yield link, title, source
+        signature = frozenset(page_links)
+        if signature and signature in signatures:
+            gaps.append(f"Repeated news page {number}")
+        signatures.add(signature)
     print("News pages", scanned, "of", len(advertised),
-          "unique cards", len(seen))
+          "unique URLs", len(seen), "duplicate cards", duplicates)
 
 
 def news_category(title, text):
@@ -1427,7 +1493,11 @@ def read_pages(previous):
             discovered(absolute_link(SOURCE_URL, href), "competitions",
                        SOURCE_URL)
 
+    alternate_news = set()
     for link, title, source in news_candidates(read, gaps):
+        if (not link.startswith(SOURCE_URL + "aktualnosci/")
+                and link not in candidates):
+            alternate_news.add(link)
         category = "competitions" if _CALL_WORDS.search(title) else "training"
         discovered(link, known_news.get(link, category), source)
 
@@ -1439,8 +1509,7 @@ def read_pages(previous):
     unresolved = {}
     while pending:
         url = pending.pop(0)
-        if url in pages:
-            continue
+        cached = url in pages
         try:
             root = read(url)
         except ResourceFailure as error:
@@ -1458,7 +1527,18 @@ def read_pages(previous):
             print("Unresolved detail:", error, file=sys.stderr)
             gaps.append(str(error))
             continue
-        main = one(nodes(root, "main"), "detail main")
+        if url in alternate_news and not nodes(root, class_name="news_details"):
+            gaps.append("Unverified news route: "
+                        + urllib.parse.urlsplit(url).path)
+            continue
+        if cached:
+            continue
+        mains = nodes(root, "main")
+        if len(mains) != 1:
+            gaps.append("Invalid detail layout: "
+                        + urllib.parse.urlsplit(url).path)
+            continue
+        main = mains[0]
         for node in nodes(root, "a"):
             href = node.attrs.get("href", "")
             if not href:
@@ -1890,12 +1970,13 @@ def parse_inventory(pages, previous):
         ):
             excluded.append((url, "celebration, ceremony or charity activity"))
             continue
-        if results_only_news(url, title, content):
+        is_news = (url.startswith(SOURCE_URL + "aktualnosci/")
+                   or bool(nodes(root, class_name="news_details")))
+        if is_news and results_only_news(title, content):
             excluded.append(
                 (url, "completed results article without a current call"))
             continue
-        if (url.startswith(SOURCE_URL + "aktualnosci/")
-                and not live_announcement(content, title)):
+        if is_news and not live_announcement(content, title):
             if url in prior_urls:
                 record = record_from_content(
                     url, title, content, news_category(title, text))
@@ -1904,7 +1985,7 @@ def parse_inventory(pages, previous):
                     continue
             excluded.append((url, "No current application evidence"))
             continue
-        if url.startswith(SOURCE_URL + "aktualnosci/"):
+        if is_news:
             category = news_category(title, text)
         offers = anchored_offers(content)
         if offers:
