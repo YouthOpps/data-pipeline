@@ -13,6 +13,7 @@ from urllib.error import HTTPError
 from urllib.parse import unquote, urljoin, urlsplit
 from urllib.request import Request
 import xml.etree.ElementTree as ET
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.rate_limit import _integer, _retry_delay
@@ -40,52 +41,58 @@ def youth_title(title):
     return bool(INTERNSHIP.search(title) or GRADUATE.search(title))
 
 
-def youth_candidates(document):
+def sitemap_locations(root, tag, failures):
+    """Keep known locations even when an entry has ambiguous structure."""
+    for entry in root:
+        locations = entry.findall(SITEMAP_NAMESPACE + "loc")
+        if entry.tag != SITEMAP_NAMESPACE + tag or len(locations) != 1:
+            failures.append(f"Malformed sitemap {tag} entry")
+        for location in locations:
+            yield (location.text or "").strip()
+
+
+def youth_candidates(document, failures):
     """Read youth-labelled detail URLs before country validation."""
     root = ET.fromstring(document)
     if root.tag != SITEMAP_NAMESPACE + "urlset":
         raise ValueError("Expected a complete URL sitemap")
     candidates = {}
-    seen = set()
-    for entry in root:
-        locations = entry.findall(SITEMAP_NAMESPACE + "loc")
-        if entry.tag != SITEMAP_NAMESPACE + "url" or len(locations) != 1:
-            raise ValueError("Malformed sitemap entry")
-        full_url = (locations[0].text or "").strip()
-        address = urlsplit(full_url)
-        if (address.scheme, address.netloc, address.query,
-                address.fragment) != (
-            "https", CAREERS_HOST, "domain=qualcomm.com", ""
-        ):
-            raise ValueError("Unexpected job sitemap destination")
-        if address.path == "/careers":
+    seen = {}
+    for full_url in sitemap_locations(root, "url", failures):
+        if full_url == f"https://{CAREERS_HOST}/careers?domain=qualcomm.com":
             continue
-        match = JOB_PATH.fullmatch(address.path)
-        if not match or match[1] in seen:
-            raise ValueError("Unrecognized or duplicate job ID")
-        seen.add(match[1])
-        if youth_title(unquote(match[2]).replace("_", " ")):
-            candidates[match[1]] = full_url
+        try:
+            if re.search(r"[\s\x00-\x1f\x7f]", full_url):
+                raise ValueError("Invalid whitespace in job URL")
+            native_id, slug = detail_identity(full_url)
+        except ValueError:
+            failures.append("Invalid sitemap job URL")
+            continue
+        if native_id in seen:
+            if seen[native_id] == full_url:
+                continue
+            failures.append(f"Conflicting URLs for job {native_id}")
+        else:
+            seen[native_id] = full_url
+        if youth_title(unquote(slug).replace("_", " ")):
+            candidates[full_url] = native_id
     if not seen:
         raise ValueError("Job sitemap contains no identifiable jobs")
-    return candidates, seen
+    return candidates, set(seen)
 
 
-def job_sitemap(index_document):
+def job_sitemap(index_document, failures):
     """Reject unclassified partitions that could contain jobs."""
     index = ET.fromstring(index_document)
     if index.tag != SITEMAP_NAMESPACE + "sitemapindex":
         raise ValueError("Expected a sitemap index")
-    locations = []
-    for element in index:
-        locs = element.findall(SITEMAP_NAMESPACE + "loc")
-        if element.tag != SITEMAP_NAMESPACE + "sitemap" or len(locs) != 1:
-            raise ValueError("Malformed sitemap index entry")
-        locations.append((locs[0].text or "").strip())
+    locations = set(sitemap_locations(index, "sitemap", failures))
     jobs = SOURCE_URL.replace("sitemap_index", "sitemap")
     categories = SOURCE_URL.replace("sitemap_index", "sitemap_cat")
-    if sorted(locations) != sorted([jobs, categories]):
-        raise ValueError("The published sitemap partition inventory changed")
+    if jobs not in locations:
+        raise ValueError("Missing job sitemap")
+    if locations != {jobs, categories}:
+        failures.append("The published sitemap partition inventory changed")
     return jobs
 
 
@@ -386,9 +393,16 @@ class Careers(Client):
                         raise Blocked(f"Publisher challenge at {path}")
                     if status in (401, 403, 451):
                         return status, headers, b""
-                    body = response.read()
-                    if body.startswith(b"\x1f\x8b"):
-                        body = gzip.decompress(body)
+                    try:
+                        body = response.read()
+                        if body.startswith(b"\x1f\x8b") or (
+                                headers.get("Content-Encoding", "").lower()
+                                == "gzip"):
+                            body = gzip.decompress(body)
+                    except (EOFError, OSError, HTTPException, zlib.error):
+                        if status in (429, 404, 410):
+                            return status, headers, b""
+                        raise
                     if re.search(
                             rb"<(?:title|h1)\b[^>]*>\s*(?:access denied|"
                             rb"verify (?:that )?you are human|"
@@ -415,14 +429,14 @@ class Careers(Client):
                         limit.quota_interval or 0))
 
 
-def inventory(client):
+def inventory(client, failures):
     client.stage = "inventory /careers/sitemap_index.xml"
     index, _ = client.get(SOURCE_URL, inventory=True)
     client.stage = "inventory /careers/sitemap.xml"
-    jobs, _ = client.get(job_sitemap(index), inventory=True)
-    candidates, seen = youth_candidates(jobs)
+    jobs, _ = client.get(job_sitemap(index, failures), inventory=True)
+    candidates, seen = youth_candidates(jobs, failures)
     print(f"Jobs {len(seen)}, candidates {len(candidates)}, "
-          f"other titles {len(seen) - len(candidates)}")
+          f"other titles {len(seen) - len(set(candidates.values()))}")
     return candidates, seen
 
 
@@ -434,13 +448,15 @@ def get_data(client):
     limit = client.limiter
     limit.retry_at = max(limit.retry_at, client.completed + limit.robots_delay)
     print("Robots delay", limit.robots_delay)
-    candidates, seen = inventory(client)
+    gaps = []
+    candidates, seen = inventory(client, gaps)
     records = []
     counts = Counter()
-    if len(seen) > len(candidates):
-        counts["other titles"] = len(seen) - len(candidates)
+    other_titles = len(seen) - len(set(candidates.values()))
+    if other_titles:
+        counts["other titles"] = other_titles
     failures = []
-    for native_id, url in candidates.items():
+    for url, native_id in candidates.items():
         try:
             client.stage = f"detail /careers/job/{native_id}"
             document, headers = client.get(url)
@@ -455,14 +471,17 @@ def get_data(client):
         except Blocked:
             raise
         except (ValueError, KeyError, TypeError, RuntimeError, OSError,
-                HTTPException) as error:
+                HTTPException, EOFError, zlib.error) as error:
             if (str(error).startswith("HTTP 429")
                     or str(error).startswith("Publisher requests deferred")):
                 raise
             print(native_id, type(error).__name__, str(error)[:100])
             failures.append(f"{native_id} {type(error).__name__}")
     print(dict(counts))
-    closing, closing_ids = inventory(client)
+    closing, closing_ids = inventory(client, gaps)
+    if gaps:
+        client.stage = "inventory /careers/sitemap.xml"
+        raise RuntimeError(f"Unresolved sitemap entries {len(gaps)}. {gaps[0]}")
     if closing != candidates or closing_ids != seen:
         raise ValueError("Job inventory changed during collection")
     if failures:

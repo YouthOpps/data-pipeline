@@ -11,6 +11,10 @@ every internship, co-op, graduate, apprenticeship, working-student, entry-level
 or early-career URL. The category partition lists navigation pages. Roles without
 these title signals may escape discovery. A second inventory must agree on job
 IDs and candidate URLs. Full scans include older listings, edits and removals.
+Repeated identical links count once. Conflicting URLs for one ID, malformed
+sitemap entries and unreadable details leave the scan incomplete. The collector
+finishes known permitted candidates and checks the closing inventory before
+reporting these gaps. Publisher refusals and cooldowns still stop requests.
 
 The final URL and structured job identity or canonical link must match the
 requested job. Applicable HTTP indexing directives and active head metadata
