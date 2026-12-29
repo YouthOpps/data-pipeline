@@ -409,6 +409,7 @@ def match_round(rounds, programme, title, body, url, published, deadline,
 
 def reconcile(programmes, notices, previous=()):
     rounds, inventory = programme_rounds(programmes, previous)
+    closed_rounds = {}
     changes = []
     deadlines = defaultdict(set)
     original_deadlines = {}
@@ -499,7 +500,8 @@ def reconcile(programmes, notices, previous=()):
         record = rounds[key]
         if closed:
             print(f"Closed: {key} on {published[:10]}")
-            del rounds[key]
+            record["status"] = "expired"
+            closed_rounds[key] = rounds.pop(key)
             continue
         # Match later notices against the extended window, keeping the
         # original deadline for the final conflict and summary checks.
@@ -510,6 +512,8 @@ def reconcile(programmes, notices, previous=()):
         record["deadline"] = effective
         record["classification"]["evidence"].append(
             f"Deadline change on {published[:10]} to {deadline}: {url}")
+    for key, record in closed_rounds.items():
+        rounds.setdefault(key, record)
     for key, record in rounds.items():
         original = original_deadlines.get(key, record["deadline"])
         values = deadlines[key]
@@ -560,7 +564,7 @@ def calendar_event(url, root):
 
 
 def format_records(data, previous, attempt, checked):
-    """Exclude elapsed deadlines and preserve unchanged timestamps."""
+    """Forward dated expiries for known IDs and preserve unchanged timestamps."""
     programmes, notices, events = data
     rounds = reconcile(programmes, notices, previous)
     for url, root in events.items():
@@ -569,22 +573,27 @@ def format_records(data, previous, attempt, checked):
             rounds[url] = record
     now = datetime.now(CYPRUS)
     today = now.date().isoformat()
+    prior_ids = {record["id"] for record in previous}
     records = []
     for key, record in rounds.items():
         deadline = record["deadline"]
         event_end = record.pop("_event_end", None)
-        if event_end and event_end < today:
-            print(f"Elapsed event: {key} {event_end}")
-            continue
-        if deadline and (deadline < today or (
-                "T" in deadline and datetime.fromisoformat(deadline) <= now)):
+        elapsed = deadline and (deadline < today or (
+            "T" in deadline and datetime.fromisoformat(deadline) <= now))
+        if elapsed or record["status"] == "expired":
+            if not deadline or record["id"] not in prior_ids:
+                continue
+            record["status"] = "expired"
             print(f"Expired: {key} {deadline}")
+        elif event_end and event_end < today:
+            print(f"Elapsed event: {key} {event_end}")
             continue
         opens = record.pop("_opens", None)
         for field in ("_programme", "_edition", "_letter", "_periods",
                       "_published"):
             record.pop(field, None)
-        if deadline and today < deadline and (not opens or today >= opens):
+        if (record["status"] != "expired" and deadline and today < deadline
+                and (not opens or today >= opens)):
             record["status"] = "open"
         record["summary"] = short_excerpt(record["summary"], 600)
         records.append(record)
@@ -651,5 +660,7 @@ def write_snapshot(result):
     files = {"metadata.json": metadata}
     if success:
         files["data.json"] = records
-    revision = data_source.commit(SOURCE_ID, baseline, files)
-    print(f"{state}: {len(records)} records at {revision}")
+    revision = data_source.commit(
+        SOURCE_ID, baseline, files, date_zone=CYPRUS if success else None)
+    count = files["metadata.json"]["record_count"]
+    print(f"{state}: {count} records at {revision}")
