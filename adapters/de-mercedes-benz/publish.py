@@ -230,11 +230,14 @@ def _records(outcome, previous, checked):
     now = datetime.fromisoformat(checked)
     records = {}
     for variants in outcome["rows"]:
-        active = [
+        open_variants = [
             row for row in variants
             if row.get("ApplicationClosed") is not True
             and str(row.get("ApplicationStatus", "")).casefold() != "closed"
-            and not _expired(_deadline([row]), now)
+        ]
+        active = [
+            row for row in open_variants
+            if not _expired(_deadline([row]), now)
         ]
         identity = _position_id(variants[0]["PositionID"])
         old = previous.get(identity, {})
@@ -246,9 +249,12 @@ def _records(outcome, previous, checked):
             if not old:
                 continue
             deadline = _deadline(variants)
-            if not _expired(deadline, now):
+            if not open_variants and old.get("deadline"):
+                deadline = old["deadline"]
+            elif not _expired(deadline, now):
                 continue
             record = _record(variants)
+            record["deadline"] = deadline
             record["status"] = "expired"
         if identity in records:
             raise ValueError("Duplicate Mercedes-Benz position")

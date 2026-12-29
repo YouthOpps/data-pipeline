@@ -28,8 +28,8 @@ class AccessRestriction(Blocked):
     """A continuing challenge or explicit prohibition."""
 
 
-class UnavailableWindow(RuntimeError):
-    """The search window exhausted its paced HTTP retry."""
+class UnavailableResource(RuntimeError):
+    """A permitted document or search window exhausted its paced retry."""
 
 
 class Node:
@@ -410,7 +410,7 @@ def _page(client, stats, first):
             if type(count) is int and count >= 0:
                 total = count
             return _parse_page(result, first)
-        except UnavailableWindow as error:
+        except UnavailableResource as error:
             print(f"/search FirstItem={first}: {error}", flush=True)
             break
         except (KeyError, TypeError):

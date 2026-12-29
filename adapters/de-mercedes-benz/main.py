@@ -20,7 +20,7 @@ from common.robots import Blocked, Robots
 from get_data import (
     AccessRestriction, API, check_challenge, check_group_page, get_data,
     GROUP, GROUP_PAGES,
-    SOURCE_ID, UnavailableWindow,
+    SOURCE_ID, UnavailableResource,
 )
 from publish import publish, utc_now
 
@@ -188,7 +188,8 @@ class PublisherClient(Client):
                         text = _plain_robots(text)
                         body = text.encode("utf-8")
                     _check_response(text, inventory)
-                    transient = status in (500, 502, 503, 504)
+                    server_error = status in (500, 502, 503, 504)
+                    transient = server_error
                     if not inventory and self.rules is not None:
                         transient |= status in (404, 410)
                     if transient and not attempt:
@@ -200,7 +201,11 @@ class PublisherClient(Client):
                         raise Blocked(f"HTTP {status}")
                     if status == 429:
                         raise RuntimeError(f"HTTP 429 at {route}")
+                    if self.rules is not None and server_error:
+                        raise UnavailableResource(f"HTTP {status} at {route}")
                     return status, headers, body
+            except UnavailableResource:
+                raise
             except AccessRestriction as error:
                 raise AccessRestriction(f"{error} at {route}") from None
             except Blocked as error:
@@ -216,6 +221,10 @@ class PublisherClient(Client):
                     ) from None
                 cause = error.reason if isinstance(error, URLError) else error
                 transient = isinstance(cause, (TimeoutError, ConnectionError))
+                if attempt and transient and self.rules is not None:
+                    raise UnavailableResource(
+                        f"{route} transport failure: {type(cause).__name__}"
+                    ) from None
                 if attempt or isinstance(cause, ssl.SSLError) or not transient:
                     detail = getattr(
                         cause, "verify_message", type(cause).__name__
@@ -237,8 +246,6 @@ class PublisherClient(Client):
         self.rules.check(url)
         status, headers, body = self._request(url, inventory=True)
         print(f"HTTP {status} /search", flush=True)
-        if status in (500, 502, 503, 504):
-            raise UnavailableWindow(f"HTTP {status} after retry")
         if status != 200:
             if status in (404, 410):
                 raise ValueError(f"HTTP {status} at {self.host}/search")
@@ -259,6 +266,7 @@ def _access(origin, timer):
 
 def _collect(result, timer):
     """Check Group conditions separately from the official vacancy inventory."""
+    gaps = []
     try:
         group = _access(GROUP, timer)
         for url in GROUP_PAGES:
@@ -266,6 +274,9 @@ def _collect(result, timer):
                 body, headers = group.get(url)
                 result["stats"]["pages"] += 1
                 check_group_page(url, body, headers)
+            except UnavailableResource as error:
+                gaps.append(urlsplit(url).path)
+                print(f"Group document unavailable: {error}", flush=True)
             except Blocked as error:
                 if not str(error).startswith("robots.txt disallows"):
                     raise
@@ -286,7 +297,10 @@ def _collect(result, timer):
 
     api = _access(API, timer)
     result["stage"] = "get_data"
-    result["rows"] = get_data(api, result["stats"])
+    rows = get_data(api, result["stats"])
+    if gaps:
+        raise RuntimeError(f"Unresolved Group documents: {', '.join(gaps)}")
+    result["rows"] = rows
     result["state"] = "success"
 
 

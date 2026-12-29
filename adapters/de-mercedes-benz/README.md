@@ -29,13 +29,17 @@ any outstanding cooldown.
    Before first publication, failure creates no folder or saved metadata.
    The coordinator must use the Action outcome to honor active restrictions
    and cooldowns before another dispatch. A historical HTTP status alone
-   does not establish a continuing ban.
+   does not establish a continuing ban. After a Group document exhausts its
+   connection, timeout or server-error retry, log the gap and check remaining
+   permitted documents and the independent API. Fail the refresh if the gap
+   remains.
 2. Check API robots independently. Query the official EN inventory for career
    levels 19–27 in ascending PositionID order. Read 100-row windows with
    three-row overlap until the reported total is covered. Verify the total,
    order, overlap and variant identities. Retry an unreadable search window
    once and log the offset and validation error. Continue known windows after
-   a gap. Discard incomplete passes and allow up to four traversals to obtain
+   a gap, including after an exhausted connection or server retry. Discard
+   incomplete passes and allow up to four traversals to obtain
    two consecutive complete inventories with matching facts and criteria links,
    including for a zero total. Unresolved gaps prevent replacement.
    Include older open roles and reconcile removals each run.
@@ -63,7 +67,9 @@ without a documented timezone remain inclusive through the end of the day in
 UTC−12. Publication and employment dates are provenance only. Missing
 application deadlines stay unknown. For a previously published position with
 no active variant and a confirmed elapsed application deadline, send the
-expired record to shared publication for six calendar months of retention.
+expired record to shared publication. For confirmed early closure of all
+variants, keep the original published deadline. Retain expired records for
+six calendar months from the deadline, including after disappearance.
 Conflicting deadlines require review. Closure alone supplies no deadline.
 
 ## Budget and publication
