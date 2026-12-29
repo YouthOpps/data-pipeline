@@ -291,6 +291,7 @@ def extract_facts(document, headers):
     ranking = re.compile(r"\b(?:ranking|commission|results?)\b", re.I)
     for year, rows in sorted(years.items()):
         closed = False
+        dates = None
         for label in rows:
             registration = REGISTRATION.match(label)
             if not registration:
@@ -299,14 +300,21 @@ def extract_facts(document, headers):
             if CLOSED.fullmatch(detail):
                 closed = True
                 continue
-            window = WINDOW.fullmatch(detail)
+            window = WINDOW.match(detail)
             if not window:
                 raise ValueError(f"Unclear registration period for {year}")
-            dates = registration_dates(window)
-            if windows.setdefault(year, dates) != dates:
+            suffix = detail[window.end():].strip(" ,;–—-")
+            if suffix:
+                if not CLOSED.fullmatch(suffix):
+                    raise ValueError(f"Unclear registration period for {year}")
+                closed = True
+            period = registration_dates(window)
+            if dates and dates != period:
                 raise ValueError(f"Conflicting dates for {year}")
+            dates = period
+        if dates or closed:
+            windows[year] = (dates, closed)
         if closed:
-            windows.pop(year, None)
             print(f"{year}: closed")
         elif year not in windows:
             if not rows or year == max(years) or not all(

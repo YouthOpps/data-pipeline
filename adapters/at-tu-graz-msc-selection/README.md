@@ -21,7 +21,10 @@ The 2028/29 section listed registration and document upload from 15 October
 through 15 December 2027. Ranking and administrative dates do not set deadlines.
 Only a registration notice can close a cohort. Portal maintenance is separate.
 An unreadable registration row, conflicting ranges or a missing current
-calendar fails the scan. Explicitly closed periods leave the current calendar.
+calendar fails the scan. An explicit closure marks a previously published
+cohort as `expired` using the listed deadline. If the notice replaces the
+dates, the same cohort's published facts and deadline carry forward. A closure
+without a verified deadline or a matching prior record is excluded.
 A complete scan can return zero current records.
 
 IDs use the source slug and academic year, such as
