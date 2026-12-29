@@ -47,6 +47,7 @@ _MOBILITY_BASE = (
     "https://www.rtu.lv/en/internationalization/outgoing-exchange/"
 )
 LATEST_DAY = timezone(timedelta(hours=-12))
+_MIN_INTERVAL = 12.2
 _ROBOTS = {}
 _STATE_TRUSTED = False
 _COLLECTION_LOCK = None
@@ -895,8 +896,10 @@ def locked_budget(url):
         raw = state.read()
         if not raw and not state.initializing:
             raise journal_failure()
-        budget = validate_budget(json.loads(raw) if raw else
-                                 {"starts": [], "interval": 6, "until": 0})
+        budget = validate_budget(
+            json.loads(raw) if raw else
+            {"starts": [], "interval": _MIN_INTERVAL, "until": 0}
+        )
         yield state, budget
 
 
@@ -952,7 +955,7 @@ def validate_budget(value):
         or result["completed_at"] > time.time() + 5
     ):
         raise AdapterError("Invalid publisher pacing chronology", "access")
-    result["interval"] = max(result["interval"], 12)
+    result["interval"] = max(result["interval"], _MIN_INTERVAL)
     return result
 
 
@@ -1252,7 +1255,7 @@ def legacy_migration(runs):
     if time.time() < latest + 86400:
         raise AdapterError("Legacy RTU quiet period incomplete", "access")
     return validate_budget(
-        {"starts": [], "interval": 6, "until": latest + 86400}
+        {"starts": [], "interval": _MIN_INTERVAL, "until": latest + 86400}
     )
 
 
@@ -1393,7 +1396,7 @@ def export_pacing():
                 os.unlink(temporary)
 
 
-def pace(url, interval=12):
+def pace(url, interval=_MIN_INTERVAL):
     """Reserve starts while retaining the lock through response completion."""
     manager = locked_budget(url)
     state, budget = manager.__enter__()
@@ -1406,7 +1409,7 @@ def pace(url, interval=12):
             raise AdapterError(
                 "Retained publisher embargo is not complete", "access"
             )
-        budget["interval"] = max(budget["interval"], interval, 12)
+        budget["interval"] = max(budget["interval"], interval, _MIN_INTERVAL)
         while True:
             now = time.time()
             budget["starts"] = [
@@ -1444,7 +1447,8 @@ def save_budget(state, budget):
 
 
 def request_bytes(
-    url, *, interval=12, method="GET", headers=None, payload=None, robots=False
+    url, *, interval=_MIN_INTERVAL, method="GET", headers=None,
+    payload=None, robots=False
 ):
     publisher = urllib.parse.urlsplit(url).hostname in ("rtu.lv", "www.rtu.lv")
     state, budget, manager = (
@@ -1486,7 +1490,7 @@ def request_bytes(
                     save_budget(state, budget)
             if publisher and response.status == 429:
                 budget["rate_failures"] += 1
-                budget["interval"] = max(budget["interval"], 12) * 2
+                budget["interval"] = max(budget["interval"], _MIN_INTERVAL) * 2
                 budget["until"] = max(
                     budget["until"],
                     time.time()
@@ -1551,7 +1555,7 @@ def request_bytes(
                 journal_context_exit(manager, primary)
 
 
-def fetch_source(url, min_interval=12):
+def fetch_source(url, min_interval=_MIN_INTERVAL):
     original = urllib.parse.urlsplit(url)
 
     def checked(value):
@@ -1731,7 +1735,9 @@ def check_robots(url):
             raise AdapterError(
                 "Robots policy disallows this source endpoint", "access"
             )
-    return max([12] + [g["delay"] for policy in policies for g in policy])
+    return max(
+        [_MIN_INTERVAL] + [g["delay"] for policy in policies for g in policy]
+    )
 
 
 def make_record(
