@@ -35,22 +35,24 @@ def format_records(windows, previous, checked_at):
         if window is None:
             continue
         opening, deadline, cutoff = window
+        record_id = f'{SOURCE}-{year}-{phase}'
         if cutoff:
             cutoff = cutoff.replace(tzinfo=LISBON)
-            if local >= cutoff:
-                continue
-        elif local.date() > deadline:
+        elapsed = local >= cutoff if cutoff else local.date() > deadline
+        if elapsed and record_id not in prior:
             continue
         name = phase.removeprefix('round-')
         label = LABELS.get(phase, f'round {name.replace("-", " ")}')
         status = 'unknown'
-        if opening <= local.date() and name.isdecimal():
+        if elapsed:
+            status = 'expired'
+        elif opening <= local.date() and name.isdecimal():
             status = 'open'
         closing = day_label(deadline)
         if cutoff:
             closing += cutoff.strftime(' at %H:%M Lisbon time')
         record = {
-            'id': f'{SOURCE}-{year}-{phase}',
+            'id': record_id,
             'title': (
                 f'University of Coimbra undergraduate admissions '
                 f'{year}/{(year + 1) % 100:02d}, {label}'
@@ -128,15 +130,15 @@ def publish(result):
     files = {'metadata.json': metadata}
     if success:
         files['data.json'] = result['records']
-        count = len(result['records'])
-        metadata['message'] = f'Collected {count} current undergraduate rounds'
+        metadata['message'] = 'Refreshed undergraduate admissions calendar'
+        revision = data_source.commit(SOURCE, baseline, files, date_zone=LISBON)
     else:
-        count = previous['record_count']
+        metadata['record_count'] = previous['record_count']
         metadata['message'] = (
             f"{state} during {result['stage']}: {result['reason']}"
         )
-    metadata['record_count'] = count
-    revision = data_source.commit(SOURCE, baseline, files)
+        revision = data_source.commit(SOURCE, baseline, files)
+    count = files['metadata.json']['record_count']
     print(f'{state}: {count} records at {revision}')
     if not success:
         raise SystemExit(metadata['message'])

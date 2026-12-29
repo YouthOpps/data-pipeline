@@ -33,7 +33,7 @@ def collect(directory):
         result.update(state='success', records=records)
         print(f'Pages: 1, rounds: {len(windows)}, '
               f'excluded: {len(windows) - len(records)}, '
-              f'current: {len(records)}')
+              f'submitted for publication: {len(records)}')
     except Exception as error:
         state = 'blocked' if isinstance(error, Blocked) else 'failed'
         if isinstance(error, (Blocked, AdmissionError, RuntimeError)):
