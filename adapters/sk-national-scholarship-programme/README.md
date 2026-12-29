@@ -162,16 +162,24 @@ language duplicates. These do not establish independent NSP funding awards.
 
 ## Integrity, commands and publication
 
-Every required article and actual home-to-call link must match reviewed
-conditions fingerprints; HTML must be complete and all real category anchors
-present. The funding table must have all 69 distinct country rows and three
-correct amount columns. A missing required page, denied policy, changed facts, incomplete
-markup or changed binding terms fails the whole collection. Navigation, footer
-and homepage personal testimonials are outside factual fingerprints. This
-source fails closed for review rather than silently publishing stale amounts,
-partial directions or a newly inferred year. Only HTTP 404 or 410 on the
-supplementary English outgoing summary may be skipped. The Slovak conditions,
-rate table, both dated notices and both home links remain required.
+Both home pages must link to the reviewed dated calls. The SAIA legal article
+must link to the reviewed Slovak PDF, whose hash still verifies the binding
+terms. Link labels and incidental prose may change. An explicit prohibition
+on automated collection or redistribution in the legal article retains the
+family refusal before any PDF request. The PDF supplies permission evidence
+only. A changed PDF requires review.
+
+The programme articles and both dated notices retain their factual checks.
+The six category anchors and all 69 country rows with three funding columns
+remain required. Only HTTP 404 or 410 on the supplementary English outgoing
+summary may be skipped. The Slovak conditions and rates remain mandatory.
+The October 2026 evidence cannot establish a successor round.
+
+Truncated responses receive the same bounded retry as connection failures.
+After a recoverable gap the collector checks the remaining independent
+permitted pages. Unresolved required evidence fails the refresh. A refusal,
+challenge, applicable prohibition, active hold or unsafe state stops requests
+immediately. The workflow remains paused under #17.
 
 ```sh
 PYTHONPATH=. python -B adapters/sk-national-scholarship-programme/adapter.py
@@ -283,8 +291,9 @@ The current NSP call closes on 31 October 2026 at 16:00 CET, normalized to
 delivery and scholarship start/end dates never replace the application cutoff.
 
 After complete validation and ID reconciliation, publication calls
-`common.data_source.retain_expired` once with the previous snapshot and UTC
-check time. Current deadlines take precedence, including extensions.
+`common.data_source.commit` with `LATEST_DAY`. The shared writer applies
+retention once against the pinned snapshot. Current deadlines take precedence,
+including extensions.
 Previously published expired records remain for six calendar months after
 actual expiry, even when absent from the fresh inventory. The October cutoff
 reaches that boundary on 30 April 2027 at 15:00 UTC. Date-only deadlines use
@@ -294,7 +303,7 @@ The final list determines the metadata count and is published atomically.
 A complete inventory may yield zero retained records. An empty upstream
 inventory or any failed collection preserves the previous data and success
 time. The Action adds the repository root to `PYTHONPATH` for the shared
-helper from [#846](https://github.com/YouthOpps/data-pipeline/issues/846).
+writer from [#871](https://github.com/YouthOpps/data-pipeline/issues/871).
 
 ## Bot identity
 
