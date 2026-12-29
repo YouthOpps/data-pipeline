@@ -41,7 +41,7 @@ def collect(directory):
         checked = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
         records = format_records(inventory, previous_records, checked)
         state = "success"
-        message = f"Complete JobSearch inventory retains {len(records)} ads"
+        message = "Complete JobSearch inventory"
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
         detail = str(error) if type(error) in (Blocked, RuntimeError) else (

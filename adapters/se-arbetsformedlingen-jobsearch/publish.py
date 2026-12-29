@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from .get_data import SOURCE_URL, SWEDEN_CONCEPT, canonical_ad
 
 SOURCE_ID = "se-arbetsformedlingen-jobsearch"
+STOCKHOLM = ZoneInfo("Europe/Stockholm")
 WEBSITE_URL = "https://data.arbetsformedlingen.se/dataservice/jobsearch/"
 ATTRIBUTION = (
     "Arbetsformedlingen JobSearch advertisements (CC0); minimal factual index"
@@ -164,7 +165,7 @@ def publisher_date(value, *, deadline=False):
         if parsed.utcoffset() is None:
             if not deadline or parsed.time() == time.min:
                 return parsed.date().isoformat()
-            parsed = parsed.replace(tzinfo=ZoneInfo("Europe/Stockholm"))
+            parsed = parsed.replace(tzinfo=STOCKHOLM)
         return parsed.astimezone(timezone.utc).isoformat().replace(
             "+00:00", "Z")
     except ValueError as error:
@@ -175,7 +176,7 @@ def deadline_time(value):
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
         return datetime.combine(
             datetime.fromisoformat(value), time.max,
-            ZoneInfo("Europe/Stockholm")
+            STOCKHOLM
         )
     parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if parsed.utcoffset() is None:
@@ -183,13 +184,15 @@ def deadline_time(value):
     return parsed
 
 
-def normalize_ad(item, now):
+def normalize_ad(item, now, old):
     ad = item["facts"]
+    deadline = publisher_date(ad.get("application_deadline"), deadline=True)
+    if deadline and deadline_time(deadline) <= now:
+        if old:
+            return dict(old, deadline=deadline, status="expired"), "expired"
+        return None, "expired"
     if ad.get("removed") is True:
         return None, "removed"
-    deadline = publisher_date(ad.get("application_deadline"), deadline=True)
-    if deadline and deadline_time(deadline) < now:
-        return None, "expired"
     decision = role_decision(ad)
     kind = decision["kind"]
     if not kind:
@@ -247,12 +250,12 @@ def format_records(inventory, previous, checked):
     prior = {record["id"]: record for record in previous}
     counts = Counter()
     records = []
-    for item in inventory.values():
-        record, reason = normalize_ad(item, now)
+    for native_id, item in inventory.items():
+        old = prior.get(SOURCE_ID + "-" + native_id, {})
+        record, reason = normalize_ad(item, now, old)
         counts[reason] += 1
         if record is None:
             continue
-        old = prior.get(record["id"], {})
         changed = any(old.get(key) != value for key, value in record.items())
         record.update(
             created_at=old.get("created_at", checked),
@@ -263,7 +266,7 @@ def format_records(inventory, previous, checked):
         )
         records.append(record)
     print(f"Read {len(inventory)}, excluded {len(inventory) - len(records)}, "
-          f"retained {len(records)}. {dict(counts)}")
+          f"submitted {len(records)}. {dict(counts)}")
     return sorted(records, key=lambda record: record["id"])
 
 
@@ -305,7 +308,10 @@ def publish(result):
     )}
     if records is not None:
         files["data.json"] = records
-    revision = data_source.commit(SOURCE_ID, result["baseline"], files)
-    print(f"Published {revision}")
+    revision = data_source.commit(
+        SOURCE_ID, result["baseline"], files, date_zone=STOCKHOLM
+    )
+    count = files["metadata.json"]["record_count"]
+    print(f"Published {revision} with {count} ads")
     if state != "success":
         raise SystemExit(result["message"])

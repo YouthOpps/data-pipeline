@@ -11,7 +11,11 @@ The adapter searches `trainee=true` and `larling=true` separately for Sweden
 It checks each total, deduplicates by agency ID and repeats the complete
 scan to reconcile changes. Both searches must confirm zero hits for an
 empty inventory. Missing pages, inconsistent facts and results beyond
-offset 2,000 fail the refresh.
+offset 2,000 fail the refresh. After a page failure the adapter checks
+remaining offsets from the known total and the other search within the
+publisher limits. Refusals and challenges stop the scan. A missing search
+page, including HTTP 404 or 410, leaves coverage incomplete. Full ads come
+from the search response without separate detail requests.
 
 The filters identify candidates. Inclusion requires a Swedish workplace and
 a current trainee or apprentice applicant route in the title or description.
@@ -21,7 +25,9 @@ It includes employer, location and experience information where supplied.
 
 The stable ID is `se-arbetsformedlingen-jobsearch-<agency-id>`. Creation and
 first-seen times survive refreshes. Only changed facts advance the update
-time. Removed and expired ads are excluded. Explicit offsets preserve the
+time. Previously published ads with elapsed deadlines remain indexed as
+expired for six calendar months after closing. A renewed ad takes precedence.
+Removal alone does not establish expiry. Explicit offsets preserve the
 closing instant, including midnight. Date-only deadlines and unzoned midnight
 placeholders stay open through the end of the Europe/Stockholm day. Other
 unzoned closing times use Swedish local time. Calendar labels stay date-only
