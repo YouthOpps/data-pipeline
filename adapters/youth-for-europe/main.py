@@ -22,11 +22,9 @@ def collect(previous, client):
     else:
         client.limiter.collect_until = float("inf")
     client.check_robots(client.check_access())
-    records = source.get_data(client)
-    result = publish.format_records(records, previous)
-    print(f"Read {len(records)}, excluded {len(records) - len(result)}, "
-          f"retained {len(result)}")
-    return result
+    records = source.get_data(client, previous)
+    print(f"Read {len(records)} projects")
+    return publish.format_records(records, previous)
 
 
 def stage(directory):
@@ -84,9 +82,12 @@ def main():
     else:
         baseline, files = json.loads(
             (directory / "publication.json").read_text(encoding="utf-8"))
-        print(data_source.commit(SOURCE, baseline, files))
-        if files["metadata.json"]["state"] != "success":
+        metadata = files["metadata.json"]
+        if metadata["state"] != "success":
+            print(data_source.commit(SOURCE, baseline, files))
             raise SystemExit(1)
+        data_source.commit(SOURCE, baseline, files, date_zone=data_source.LATEST_DAY)
+        print(f"Published {metadata['record_count']} records")
 
 
 if __name__ == "__main__":

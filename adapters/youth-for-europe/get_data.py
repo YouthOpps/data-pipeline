@@ -1,5 +1,6 @@
 """Collect the complete public Youth for Europe inventory."""
 
+from contextlib import contextmanager, suppress
 import datetime
 import gzip
 import html
@@ -82,14 +83,29 @@ PHYSICAL_GAP = 12.2
 INVENTORY_GAP = 30
 
 
+@contextmanager
+def closing_response(response):
+    """Keep the response decision even if closing the connection fails."""
+    try:
+        yield
+    finally:
+        with suppress(OSError, HTTPException):
+            response.close()
+
+
 class Publisher(Client):
-    """Retry connection failures only, before a response has been received."""
+    """Retry transient requests within the publisher budget."""
 
     def __init__(self, website):
         super().__init__(website)
         self.limiter.physical_gap = PHYSICAL_GAP
         self.limiter.inventory_gap = INVENTORY_GAP
         self.limiter.inventory_at = 0
+        self.first_status = None
+
+    def get(self, url, inventory=False):
+        self.first_status = None
+        return super().get(url, inventory)
 
     def _request(self, url, inventory):
         request = Request(url, headers={"User-Agent": USER_AGENT})
@@ -98,14 +114,15 @@ class Publisher(Client):
                 self.limiter.retry_at = max(
                     self.limiter.retry_at, self.limiter.inventory_at)
             self.limiter.wait(inventory)
-            received = False
+            response = None
             try:
                 try:
                     response = self.opener.open(request, timeout=90)
                 except HTTPError as error:
                     response = error
-                received = True
-                with response:
+                with closing_response(response):
+                    if self.first_status is None:
+                        self.first_status = response.status
                     previous_reset = self.limiter.quota_until
                     self.limiter.observe(response.status, response.headers)
                     self.limiter.quota_until = max(previous_reset, self.limiter.quota_until)
@@ -143,7 +160,10 @@ class Publisher(Client):
                         continue
                     return response.status, response.headers, data
             except (OSError, HTTPException) as error:
-                if received or attempt:
+                if response is not None and response.status == 429:
+                    return response.status, response.headers, b""
+                if attempt or (response is not None and response.status not in (
+                        200, 500, 502, 503, 504)):
                     raise RuntimeError(
                         f"{urllib.parse.urlsplit(url).path}: {type(error).__name__}"
                     ) from error
@@ -207,7 +227,7 @@ def clean_text(value):
     return " ".join(html.unescape(value).split())
 
 
-def explore_page(client, page):
+def explore_page(client, page, errors):
     """Read a native server-rendered browse page and its inventory counts."""
     kind = "general"
     query = urllib.parse.urlencode({"type": kind, "sort": "latest", "pg": page})
@@ -225,39 +245,46 @@ def explore_page(client, page):
     if len(scripts) != 1:
         raise ValueError(f"Missing or ambiguous Explore inventory on page {page}")
     config = json.loads(scripts[0].text())
-    types = config.get("ListingTypes", {})
-    if (config.get("ActiveListingType") != kind or kind not in types or
-            types[kind].get("filters", {}).get("page") != page - 1):
+    types = config.get("ListingTypes") if isinstance(config, dict) else None
+    listing = types.get(kind) if isinstance(types, dict) else None
+    filters = listing.get("filters") if isinstance(listing, dict) else None
+    if (not isinstance(filters, dict) or config.get("ActiveListingType") != kind
+            or filters.get("page") != page - 1):
         raise ValueError("Publisher did not honor native browse pagination")
-    if kind == "general" and types[kind].get("is_global") is not True:
+    if listing.get("is_global") is not True:
         raise ValueError(
             "Native browse no longer covers all opportunity types")
-    result = types[kind].get("prefetched_results")
+    result = listing.get("prefetched_results")
     if not isinstance(result, dict):
         raise ValueError("Native browse did not provide complete results")
-    for field in ("found_posts", "max_num_pages", "page_post_count",
-                  "posts_per_page"):
+    for field in ("found_posts", "max_num_pages", "posts_per_page"):
         if type(result.get(field)) is not int or result[field] < 0:
             raise ValueError("Missing or invalid native inventory count")
     if not result["posts_per_page"]:
         raise ValueError("Invalid native inventory page size")
-    cards = PublicHtml(result.get("html", "")).root.find(
-        lambda node: "listing-preview" in node.attrs.get("class", "").split())
+    markup = result.get("html")
+    if not isinstance(markup, str):
+        errors.append(f"Explore page {page}: missing card markup")
+        return result, {}
+    cards = PublicHtml(markup).root.find(
+        lambda node: "listing-preview" in (node.attrs.get("class") or "").split())
     if not cards and not result["found_posts"] and not re.search(
             r"no (?:results|listings|opportunities|projects)", result.get("html", ""), re.I):
-        raise ValueError("Unconfirmed empty Explore inventory")
-    if len(cards) != result["page_post_count"]:
-        raise ValueError("Native inventory card count mismatch")
+        errors.append(f"Explore page {page}: unconfirmed empty inventory")
+    if (type(result.get("page_post_count")) is not int
+            or len(cards) != result["page_post_count"]):
+        errors.append(f"Explore page {page}: card count mismatch")
     parsed = {}
     for card in cards:
-        match = re.fullmatch(r"listing-id-(\d+)", card.attrs.get("data-id", ""))
+        match = re.fullmatch(r"listing-id-(\d+)", card.attrs.get("data-id") or "")
         titles = card.find(lambda node: "listing-preview-title" in
-                           node.attrs.get("class", "").split())
+                           (node.attrs.get("class") or "").split())
         links = card.find(lambda node: node.tag == "a" and
-                          node.attrs.get("href", "").startswith(
+                          (node.attrs.get("href") or "").startswith(
                               WEBSITE_URL + "project/"))
         if not match or len(titles) != 1 or not links:
-            raise ValueError("Incomplete native opportunity card")
+            errors.append(f"Explore page {page}: incomplete opportunity card")
+            continue
         identifier = match[1]
         title = clean_text(titles[0].text())
         url = links[0].attrs["href"]
@@ -265,8 +292,8 @@ def explore_page(client, page):
                  if value.startswith("type-")]
         if (identifier in parsed or not title or len(kinds) != 1 or
                 any(link.attrs["href"] != url for link in links)):
-            raise ValueError(
-                "Duplicate or inconsistent native opportunity card")
+            errors.append(f"Explore page {page}: inconsistent card {identifier}")
+            continue
         parsed[identifier] = {"title": title, "url": url, "type": kinds[0]}
     return result, parsed
 
@@ -455,51 +482,74 @@ def detail_record(identifier, card, document):
     return record
 
 
-def browse_inventory(client):
+def check_scan_error(error):
+    if isinstance(error, Blocked) or str(error).startswith(
+            ("HTTP 429", "Publisher requests deferred until")):
+        raise error
+
+
+def browse_inventory(client, errors):
     cards = {}
-    page = 1
-    while True:
+    expected = None
+    page = pages = 1
+    while page <= pages:
         try:
-            result, more = explore_page(client, page)
-        except ValueError as error:
-            if not str(error).startswith("Missing or ambiguous Explore inventory"):
-                raise
-            result, more = explore_page(client, page)
-        total = result["found_posts"]
-        size = result["posts_per_page"]
-        pages = result["max_num_pages"]
-        if pages != (total + size - 1) // size or cards.keys() & more.keys():
-            raise ValueError("Inconsistent Explore pagination")
-        if page == 1:
-            expected = total, size, pages
-        if expected != (total, size, pages):
-            raise ValueError("Explore totals changed during pagination")
-        cards.update(more)
-        print(f"Explore page {page}/{pages}: {len(more)} cards", flush=True)
-        if page >= pages:
-            break
+            try:
+                result, more = explore_page(client, page, errors)
+            except ValueError as error:
+                if not str(error).startswith("Missing or ambiguous Explore inventory"):
+                    raise
+                result, more = explore_page(client, page, errors)
+            total = result["found_posts"]
+            size = result["posts_per_page"]
+            count = result["max_num_pages"]
+            if count != (total + size - 1) // size:
+                raise ValueError("Inconsistent Explore pagination")
+            if page == 1:
+                expected = total, size, count
+                pages = count
+            if expected != (total, size, count):
+                raise ValueError("Explore totals changed during pagination")
+            for identifier, card in more.items():
+                if identifier in cards:
+                    errors.append(f"Explore page {page}: duplicate ID {identifier}")
+                else:
+                    cards[identifier] = card
+            print(f"Explore page {page}/{pages}: {len(more)} cards", flush=True)
+        except (ValueError, RuntimeError) as error:
+            check_scan_error(error)
+            errors.append(f"Explore page {page}: {error}")
         page += 1
-    if len(cards) != total:
-        raise ValueError("Incomplete Explore inventory")
+    if expected and len(cards) != expected[0]:
+        errors.append("Incomplete Explore inventory")
     return cards
 
 
-def get_data(client):
-    cards = browse_inventory(client)
-    records = []
+def get_data(client, previous):
+    prior = {row["id"]: row for row in previous}
     errors = []
+    cards = browse_inventory(client, errors)
+    records = []
     for identifier, card in cards.items():
         try:
             document, _ = client.get(card["url"])
             records.append(detail_record(identifier, card, document))
         except (ValueError, RuntimeError) as error:
-            if isinstance(error, Blocked) or str(error).startswith("HTTP 429"):
-                raise
-            if client.limiter.retry_at > time.time() + 30:
-                raise
+            check_scan_error(error)
+            path = urllib.parse.urlsplit(card["url"]).path
+            if (client.first_status == 410 and isinstance(error, RuntimeError)
+                    and str(error) == f"HTTP 410 at {path}"):
+                print(f"Removed project {identifier}: {error}", flush=True)
+                old = prior.get(SOURCE_ID + "-" + identifier)
+                if old and old.get("deadline"):
+                    records.append(dict(old, status="expired"))
+                continue
+            print(f"Project {identifier}: {error}", flush=True)
             errors.append(f"{identifier}: {error}")
     if errors:
         raise ValueError("; ".join(errors))
-    if browse_inventory(client) != cards:
-        raise ValueError("Explore inventory changed during collection")
+    if browse_inventory(client, errors) != cards:
+        errors.append("Explore inventory changed during collection")
+    if errors:
+        raise ValueError("; ".join(errors))
     return records
