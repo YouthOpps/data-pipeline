@@ -74,7 +74,7 @@ class Node:
                 yield from child.walk()
 
     def has_class(self, name):
-        return name in self.attrs.get("class", "").split()
+        return name in (self.attrs.get("class") or "").split()
 
 
 class PublisherHTML(HTMLParser):
@@ -157,8 +157,12 @@ class PublisherHTML(HTMLParser):
 def publisher_page(url):
     delay = check_robots(url)
     document = fetch_source(url, min_interval=delay)
+    return parse_publisher_html(url, document).content
+
+
+def parse_publisher_html(url, document, *, challenge_only=False):
     try:
-        return PublisherHTML(document).content
+        return PublisherHTML(document, challenge_only=challenge_only)
     except AdapterError as error:
         if error.stage == "access":
             with locked_budget(url) as (state, budget):
@@ -227,15 +231,17 @@ def outer_panels(content):
 
 
 def doctoral_records(content):
-    records, seen = [], set()
+    records, seen = [], {}
     for panel in outer_panels(content):
         titles = [n.text() for n in panel.walk() if n.tag == "h6"]
         if not titles:
             raise AdapterError("Funding section has no title", "parse")
         title, text = titles[0], panel.text()
         if title in seen:
-            raise AdapterError("Duplicate funding section", "parse")
-        seen.add(title)
+            if seen[title] != text:
+                raise AdapterError("Conflicting funding section", "parse")
+            continue
+        seen[title] = text
         if title == "Frequently Asked Questions (FAQ)":
             continue
         if title == "Erasmus+ Scholarship for Mobility":
@@ -394,7 +400,7 @@ def doctoral_records(content):
         "RTU Doctoral Grants for Supporting Scientific Excellence in Smart "
         "Specialization Areas (1.1.1.8/1/24/I/007)",
     }
-    if seen != expected:
+    if seen.keys() != expected:
         raise AdapterError("Incomplete doctoral funding inventory", "parse")
     return records
 
@@ -773,9 +779,7 @@ def collect():
         try:
             pages[url] = publisher_page(url)
         except AdapterError as error:
-            if error.stage != "fetch" or error.status not in (
-                404, 410, 500, 502, 503, 504
-            ):
+            if not error.recoverable_page_failure():
                 raise
             failures[url] = error
             print(safe_error(error), file=sys.stderr)
@@ -837,6 +841,22 @@ class AdapterError(Exception):
     def __init__(self, message, stage="parse", status=None):
         super().__init__(message)
         self.stage, self.status = stage, status
+
+    def recoverable_page_failure(self):
+        return self.stage == "parse" or (
+            self.stage == "fetch"
+            and self.status in (404, 410, 500, 502, 503, 504)
+        )
+
+
+class PublisherTransportError(AdapterError):
+    """A publisher connection or read failed before a complete response."""
+
+    def __init__(self, url, error):
+        super().__init__(safe_error(f"{url}: {error}"), "fetch")
+
+    def recoverable_page_failure(self):
+        return True
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1470,11 +1490,15 @@ def request_bytes(
             method=method,
             headers={"User-Agent": _USER_AGENT, **(headers or {})},
         )
+        journal_before_wire()
         try:
-            journal_before_wire()
             response = _OPENER.open(request, timeout=30)
         except urllib.error.HTTPError as error:
             response = error
+        except OSError as error:
+            if not publisher:
+                raise
+            raise PublisherTransportError(url, error) from error
         with response:
             retry = response.headers.get("Retry-After")
             if publisher and retry:
@@ -1525,7 +1549,12 @@ def request_bytes(
                 budget["blocked"] = True
                 save_budget(state, budget)
                 raise AdapterError("Publisher challenge: " + url, "access")
-            body = response.read(5_000_001)
+            try:
+                body = response.read(5_000_001)
+            except OSError as error:
+                if not publisher:
+                    raise
+                raise PublisherTransportError(url, error) from error
             if len(body) > 5_000_000:
                 raise AdapterError("Response exceeds 5 MB", "fetch")
             if publisher and response.status in (404, 410, 500, 502, 503, 504):
@@ -1616,12 +1645,17 @@ def fetch_source(url, min_interval=_MIN_INTERVAL):
                 if status in (301, 302, 303, 307, 308):
                     if hop == 3 or not headers.get("Location"):
                         raise AdapterError(
-                            "Invalid or excessive source redirects", "fetch"
+                            "Invalid or excessive source redirects", "parse"
                         )
-                    current = urllib.parse.urljoin(
-                        current, headers["Location"]
-                    )
-                    checked(current)
+                    try:
+                        current = urllib.parse.urljoin(
+                            current, headers["Location"]
+                        )
+                        checked(current)
+                    except ValueError as error:
+                        raise AdapterError(
+                            "Malformed publisher redirect", "parse"
+                        ) from error
                     if original.path == "/robots.txt" and (
                         urllib.parse.urlsplit(current).path != "/robots.txt"
                     ):
@@ -1646,16 +1680,27 @@ def fetch_source(url, min_interval=_MIN_INTERVAL):
                         "fetch",
                         status,
                     )
-                return body.decode(headers.get_content_charset() or "utf-8")
+                encoding = headers.get_content_charset() or "utf-8"
+                try:
+                    return body.decode(encoding)
+                except (UnicodeError, LookupError) as error:
+                    # Check for refusals before deferring the coverage gap.
+                    if isinstance(error, LookupError):
+                        encoding = "utf-8"
+                    parse_publisher_html(
+                        current,
+                        body.decode(encoding, errors="replace"),
+                        challenge_only=True,
+                    )
+                    raise AdapterError(
+                        "Unreadable publisher page: " + current, "parse"
+                    ) from error
         except AdapterError as error:
-            if attempt or error.status not in (500, 502, 503, 504):
+            if attempt or (
+                not isinstance(error, PublisherTransportError)
+                and error.status not in (500, 502, 503, 504)
+            ):
                 raise
-        except (urllib.error.URLError, TimeoutError, OSError) as error:
-            if attempt:
-                raise AdapterError(
-                    "Publisher connection failed: " + safe_error(error),
-                    "fetch",
-                ) from error
     raise AdapterError("Publisher could not be read", "fetch")
 
 
@@ -1672,6 +1717,8 @@ def check_robots(url):
             )
             _ROBOTS[origin] = text
     except AdapterError as error:
+        if error.stage == "parse":
+            raise AdapterError(safe_error(error), "robots") from error
         if error.stage != "fetch":
             raise
         if error.status not in (404, 410):
