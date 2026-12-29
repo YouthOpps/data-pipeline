@@ -24,7 +24,9 @@ An explicit early closure with a confirmed deadline also marks a prior
 call as expired. Current renewals take precedence. The published count
 includes retained records.
 
-The reference determines the ID. Repeated cards collapse to one call.
+The reference determines the ID. Identical cards collapse to one call.
+For broken links or conflicting cards, the adapter checks the remaining
+distinct permitted details and reports unresolved gaps before publication.
 The adapter preserves creation and first-seen dates and advances the
 update time only for changed content. CERN Careers is the attribution.
 Discipline filters cannot establish country eligibility. External forms,
