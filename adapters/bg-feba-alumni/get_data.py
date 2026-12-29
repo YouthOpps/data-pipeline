@@ -9,6 +9,7 @@ import ssl
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.rate_limit import RateLimit
@@ -114,7 +115,7 @@ class Publisher(Client):
                         if _CHALLENGE.search(body):
                             refusal = challenge
                             raise Blocked(refusal)
-            except (OSError, HTTPException, EOFError) as error:
+            except (OSError, HTTPException, EOFError, zlib.error) as error:
                 if refusal:
                     raise Blocked(refusal) from error
                 if status == 429:
