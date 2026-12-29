@@ -10,8 +10,10 @@ summaries without images or third-party descriptions.
 No complete official API, RSS or Atom feed has been established. The
 listing provides the necessary fields in one response, including older
 calls. A sitemap of links would require additional detail requests.
-Read every card and require a complete document and unique numeric detail
-IDs. A missing inventory fails the refresh. A complete inventory with
+Read every card and require a complete document and numeric detail IDs.
+Count identical cards once. Report conflicting cards by vacancy ID and
+finish scanning known permitted pages before failing the refresh.
+A missing inventory fails the refresh. A complete inventory with
 only expired calls can publish an empty list once retention ends.
 After a local page failure, scan the remaining known listing pages.
 Retry connection failures, HTTP 408 and transient server errors once
