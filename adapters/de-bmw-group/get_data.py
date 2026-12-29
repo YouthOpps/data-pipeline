@@ -126,12 +126,16 @@ YOUTH_TYPES = {
 }
 
 
+class InventoryError(ValueError):
+    """A diagnostic containing only collector labels and counts."""
+
+
 def clean(value):
     if not isinstance(value, str):
-        raise ValueError("Invalid publisher text")
+        raise InventoryError("Invalid publisher text")
     text = " ".join(unescape(value).split())
     if not text or re.search(r"<[^>]+>", text):
-        raise ValueError("Empty or nonliteral publisher text")
+        raise InventoryError("Empty or nonliteral publisher text")
     return text
 
 
@@ -202,7 +206,7 @@ class NativeHTML(HTMLParser):
 
 def single(values, label):
     if len(values) != 1:
-        raise ValueError("Expected one native " + label)
+        raise InventoryError("Expected one native " + label)
     return values[0]
 
 
@@ -258,7 +262,7 @@ def parse_inventory_page(text):
     table = single(root.find(css="grp-jobfinder__table"), "inventory table")
     total_text = table.attrs.get("data-counter") or ""
     if not re.fullmatch(r"[0-9]+", total_text):
-        raise ValueError("Missing inventory total")
+        raise InventoryError("Missing inventory total")
     return int(total_text), table
 
 
@@ -267,7 +271,7 @@ def parse_rows(table):
     for wrapper in table.find(css="grp-jobfinder__wrapper"):
         identifier = wrapper.attrs.get("data-job-id") or ""
         if not re.fullmatch(r"[1-9][0-9]*", identifier):
-            raise ValueError("Invalid native job identity")
+            raise InventoryError("Invalid native job identity")
         cell = single(
             wrapper.find(css="grp-jobfinder-cell-refno"), "job facts"
         )
@@ -278,73 +282,101 @@ def parse_rows(table):
         expected = "/en/jobfinder/job-description-copy." + identifier + ".html"
         if (link.attrs.get("href") != expected
                 or clean(cell.text()) != identifier):
-            raise ValueError("Conflicting native job identity/link")
-        facts = tuple(
-            clean(cell.attrs.get(key))
-            for key in (
-                "data-job-title",
-                "data-job-location",
-                "data-job-legal-entity",
-                "data-job-field",
-                "data-posting-date",
-                "data-job-type",
-            )
-        )
+            raise InventoryError("Conflicting native job identity/link")
+        facts = []
+        for key in (
+            "data-job-title",
+            "data-job-location",
+            "data-job-legal-entity",
+            "data-job-field",
+            "data-posting-date",
+            "data-job-type",
+        ):
+            try:
+                facts.append(clean(cell.attrs.get(key)))
+            except InventoryError as error:
+                raise InventoryError(f"{key}: {error}") from None
         if facts[-1] not in {value[0] for value in YOUTH_TYPES.values()}:
-            raise ValueError("Non-youth item in filtered inventory")
+            raise InventoryError("Non-youth item in filtered inventory")
         try:
             datetime.strptime(facts[4], "%Y%m%d")
         except ValueError:
-            raise ValueError(
+            raise InventoryError(
                 "Invalid native publication date"
             ) from None
-        rows.append((identifier, expected) + facts)
+        rows.append((identifier, expected, *facts))
     return rows
 
 
-def read_frontier(client, route, previous_total=None):
+def read_frontier(client, route, previous_extent=None):
     records = {}
     total = None
     offset = 0
-    failures = []
-    while total is None or offset < total:
+    extent = None
+    failed = False
+    while extent is None or offset < extent:
+        # Bound even a continuously growing inventory by the run deadline.
+        if time.monotonic() + 90 > client.limiter.collect_until:
+            raise RuntimeError("BMW inventory deferred by request budget")
         url = inventory_url(route, offset)
+        count = None
+        before = len(records)
         try:
             text, _ = client.get(url, inventory=True)
             count, table = parse_inventory_page(text)
             if total is None:
                 total = count
-            before = len(records)
+            # Keep known offsets even if a later page advertises fewer.
+            extent = max(extent or 0, count)
             for row in parse_rows(table):
                 if records.setdefault(row[0], row) != row:
-                    raise ValueError("Conflicting vacancy ID")
+                    raise InventoryError("Conflicting vacancy ID")
             added = len(records) - before
-            if count != total or added != min(PAGE_SIZE, total - offset):
-                raise ValueError("Inconsistent total or partial page")
+            expected = max(0, min(PAGE_SIZE, count - offset))
+            if count != total or added != expected:
+                raise InventoryError(
+                    f"Initial total {total}, expected {expected} new IDs, "
+                    f"got {added}"
+                )
             print(f"Offset {offset}: {added} of {total}", flush=True)
         except Blocked:
             raise
         except (ValueError, RuntimeError, OSError, HTTPException) as error:
-            print(f"Offset {offset}: {type(error).__name__}", flush=True)
-            failures.append(offset)
-            if total is None:
-                # The first pass established these offsets for reconciliation.
-                total = previous_total
-            if total is None or (
+            reason = str(error) if isinstance(
+                error, (InventoryError, RuntimeError)
+            ) else type(error).__name__
+            print(f"Offset {offset}: {reason}, advertised {count}, "
+                  f"unique IDs {len(records)}", flush=True)
+            failed = True
+            if extent is None:
+                # Use earlier offsets only when the first page gave no count.
+                extent = previous_extent
+            if (
                     client.limiter.retry_at - time.time() + 90
                     > client.limiter.collect_until - time.monotonic()):
+                raise RuntimeError("BMW inventory deferred by request budget")
+            if extent is None:
                 break
         offset += PAGE_SIZE
-    if failures or len(records) != total:
-        raise ValueError(f"Incomplete inventory, failed offsets {failures}")
-    return records
+    print(f"Inventory: initial total {total}, unique IDs {len(records)}",
+          flush=True)
+    if failed or len(records) != total:
+        return None, extent
+    return records, extent
 
 
 def get_data(client):
     """Check all youth vacancies twice, including older postings."""
     home, _ = client.get(SOURCE_URL, inventory=True)
     route, locations = home_configuration(home)
-    first = read_frontier(client, route)
-    if first != read_frontier(client, route, previous_total=len(first)):
-        raise ValueError("BMW inventory changed during collection")
-    return first, locations
+    previous = extent = None
+    # Allow one fresh pair after disruption, within the same request budget.
+    for scan in range(1, 5):
+        print(f"Inventory pass {scan}", flush=True)
+        current, extent = read_frontier(client, route, extent)
+        if current is not None and current == previous:
+            return current, locations
+        if current is not None and previous is not None:
+            print("BMW inventory changed between complete passes", flush=True)
+        previous = current
+    raise RuntimeError("BMW inventory lacks two matching complete passes")
