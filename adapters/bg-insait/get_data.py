@@ -226,20 +226,28 @@ class Publisher:
     def access(self):
         for client in self.clients.values():
             self.path = client.website + "/robots.txt"
+            previous = self.limit.robots_delay
             try:
                 response = client.check_access()
-            except ssl.SSLError:
+                client.check_robots(response)
+            except (Blocked, ssl.SSLError):
                 raise
-            except (OSError, HTTPException, EOFError) as error:
+            except (RuntimeError, OSError, HTTPException, EOFError,
+                    ValueError, LookupError) as error:
+                if isinstance(error, RuntimeError) and not re.match(
+                    r"HTTP (?!429 )\d{3} at |Publisher redirect limit exceeded",
+                    str(error),
+                ):
+                    raise
                 reason = getattr(error, "reason", error)
                 if isinstance(reason, ssl.SSLError):
                     raise
                 failure = f"{self.path}: {type(reason).__name__}"
+                if isinstance(error, RuntimeError):
+                    failure += f" {error}"
                 print(failure)
                 self.access_failures.append(failure)
                 continue
-            previous = self.limit.robots_delay
-            client.check_robots(response)
             legacy = Robots(response[0], "YouthOpp")
             client.legacy = legacy
             self.limit.robots_delay = max(
@@ -316,6 +324,26 @@ def opportunity_route(url):
     )
 
 
+def archive_row(row):
+    """Validate fields used by selection before accepting a WordPress row."""
+    if not isinstance(row, dict) or type(row.get("id")) is not int:
+        raise AdapterError("Invalid archive ID")
+    for field in ("title", "content"):
+        value = row.get(field)
+        if not isinstance(value, dict) or not isinstance(
+            value.get("rendered"), str
+        ):
+            raise AdapterError(f"Invalid {field} for ID {row['id']}")
+    if row.get("date_gmt") and not isinstance(row["date_gmt"], str):
+        raise AdapterError(f"Invalid date for ID {row['id']}")
+    if not isinstance(row.get("link"), str) or not row["link"]:
+        raise AdapterError(f"Invalid link for ID {row['id']}")
+    try:
+        urllib.parse.urlsplit(row["link"])
+    except ValueError:
+        raise AdapterError(f"Invalid link for ID {row['id']}") from None
+
+
 def archive(publisher, origin, kind, failures):
     """Read the entire advertised WordPress collection, including old calls."""
     data = {}
@@ -337,9 +365,16 @@ def archive(publisher, origin, kind, failures):
                 raise AdapterError("Changing archive pagination")
             print(origin, kind, number, pages, len(rows))
             for row in rows:
-                if row["id"] in data:
-                    raise AdapterError("Repeated archive record")
-                data[row["id"]] = row
+                try:
+                    archive_row(row)
+                except AdapterError as error:
+                    failures.append(f"{origin} {kind} page {number}: {error}")
+                    continue
+                key = row["id"]
+                if key in data and data[key] != row:
+                    failures.append(f"{origin} {kind}: conflicting ID {key}")
+                    continue
+                data[key] = row
             if not rows and total:
                 raise AdapterError("Empty archive page")
         except (Blocked, ssl.SSLError):
@@ -779,7 +814,10 @@ def parse_inventory(programmes):
 
 
 def rendered(row):
-    return PublisherHTML(row["content"]["rendered"]).root
+    document = row["content"]["rendered"]
+    root = PublisherHTML(document).root
+    root.document = document
+    return root
 
 
 def title_of(row):
@@ -850,23 +888,55 @@ def same_call(title, text, closings, programme):
     )
 
 
+def linked_pages(base, main, failures, *, normalize=False):
+    """Resolve programme links and report malformed targets after selection."""
+    links = set()
+    for node in nodes(main, "a"):
+        href = (node.attrs.get("href") or "").strip()
+        if not href or href.startswith("#"):
+            continue
+        try:
+            target = urllib.parse.urljoin(base, href)
+        except ValueError:
+            failures.append(f"Invalid programme link at {base}")
+            continue
+        links.add(target.rstrip("/") + "/" if normalize else target)
+    return links
+
+
+def add_programme(programmes, url, title, main, published, failures):
+    try:
+        url = public_url(url)
+    except AdapterError as error:
+        failures.append(str(error))
+        return
+    if url in programmes:
+        old_title, old_main, old_date = programmes[url]
+        if (title, main.document, published) != (
+            old_title, old_main.document, old_date
+        ):
+            failures.append("Conflicting programme URL at " + url)
+        return
+    programmes[url] = (title, main, published)
+
+
 def select_programmes(pages, posts):
     """Use programme pages as the authority for linked news and editions."""
     programmes = {}
-    links = set()
+    failures = []
     page_urls = {row["link"] for row in pages}
     if EXPLORER not in page_urls:
-        raise AdapterError("Missing EXPLORER homepage at " + EXPLORER)
+        failures.append("Missing EXPLORER homepage at " + EXPLORER)
+    links = set()
     if SOURCE_URL not in page_urls:
-        raise AdapterError("Missing Join INSAIT at " + SOURCE_URL)
-    hub = next(row for row in pages if row["link"] == SOURCE_URL)
-    for node in nodes(rendered(hub), "a"):
-        href = node.attrs.get("href", "")
-        links.add(urllib.parse.urljoin(SOURCE_URL, href))
-    if not links and not re.search(
-        r"no (?:open|available) positions", rendered(hub).text(), re.I
-    ):
-        raise AdapterError("Missing Join INSAIT programme links")
+        failures.append("Missing Join INSAIT at " + SOURCE_URL)
+    else:
+        hub = rendered(next(row for row in pages if row["link"] == SOURCE_URL))
+        links = linked_pages(SOURCE_URL, hub, failures)
+        if not links and not re.search(
+            r"no (?:open|available) positions", hub.text(), re.I
+        ):
+            failures.append("Missing Join INSAIT programme links")
     for row in pages:
         url = row["link"]
         title = title_of(row)
@@ -877,15 +947,14 @@ def select_programmes(pages, posts):
             continue
         main = rendered(row)
         if not title or not main.text() or row["content"].get("protected"):
-            raise AdapterError("Missing programme fields at " + url)
-        if url in programmes:
-            raise AdapterError("Repeated programme URL at " + url)
+            failures.append("Missing programme fields at " + url)
+            continue
         published = None
         if url == EXPLORER and row.get("date_gmt"):
             published = row["date_gmt"] + "Z"
-        programmes[public_url(url)] = (title, main, published)
+        add_programme(programmes, url, title, main, published, failures)
     if links - programmes.keys():
-        raise AdapterError("Unresolved programme navigation")
+        failures.append("Unresolved programme navigation")
     cohorts = {
         year for row in pages
         for year in re.findall(
@@ -907,8 +976,13 @@ def select_programmes(pages, posts):
         ):
             continue
         if not text or not title or row["content"].get("protected"):
-            raise AdapterError("Missing announcement at " + url)
-        closings = application_deadlines(main)
+            failures.append("Missing announcement at " + url)
+            continue
+        try:
+            closings = application_deadlines(main)
+        except (AdapterError, ValueError):
+            failures.append("Invalid announcement closing at " + url)
+            continue
         if not closings and not bulgarian_closings(text) and not re.search(
             r"call for applications|apply now|accepting applications|"
             r"applications\b[^.!?]{0,40}\bopen|"
@@ -917,11 +991,7 @@ def select_programmes(pages, posts):
             text, re.I,
         ):
             continue
-        targets = {
-            urllib.parse.urljoin(url, node.attrs.get("href", "").strip())
-            .rstrip("/") + "/"
-            for node in nodes(main, "a")
-        }
+        targets = linked_pages(url, main, failures, normalize=True)
         if "surf" in title.lower():
             edition = re.search(r"\b20\d{2}\b", title)
             if edition and edition[0] in cohorts:
@@ -937,7 +1007,9 @@ def select_programmes(pages, posts):
             print("Programme announcement", url)
             continue
         published = row["date_gmt"] + "Z" if row.get("date_gmt") else None
-        programmes[public_url(url)] = (title, main, published)
+        add_programme(programmes, url, title, main, published, failures)
+    if failures:
+        raise AdapterError(failures[0])
     explorer_updates(programmes)
     return programmes
 

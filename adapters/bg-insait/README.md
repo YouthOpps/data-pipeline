@@ -18,6 +18,8 @@ rendered fields in the API responses.
 
 Each collection follows all four archives through their reported last page,
 checks totals and duplicate IDs, and resolves Join links against the pages.
+Identical repeated rows count once. Conflicting records and malformed rows
+leave coverage incomplete. The collector continues through subsequent rows.
 Missing Join or EXPLORER homepages make the inventory incomplete.
 After a local page failure, collection continues through known remaining
 pages and independent archives. A missing archive page, including HTTP 404
@@ -65,9 +67,10 @@ current or previous deadline are excluded.
 ## Timing and publication
 
 Both robots policies are checked first. Missing policies (404 or 410)
-permit access. If a transport failure prevents checking one policy, the
-collector skips that origin, scans the permitted archives on the other
-origin and reports incomplete coverage before formatting. Refusals,
+permit access. If a transport failure or persistent server error prevents
+checking one policy, the collector skips that origin, scans the permitted
+archives on the other origin and reports incomplete coverage before
+formatting. Refusals,
 challenges and applicable prohibitions stop the
 affected collection. The publisher budget covers redirects, retries and
 both origins. The base gaps are 12.2 seconds after responses and 30 seconds
