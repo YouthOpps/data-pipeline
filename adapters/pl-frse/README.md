@@ -38,12 +38,15 @@ while continuing discovery. After a missing inventory page or exhausted
 retries for timeouts, interrupted reads and transient server errors,
 continue known independent pages and details. Log affected paths and page
 numbers. A missing first page prevents discovery of dependent pages.
-Fail the refresh if any such gaps remain.
+Continue through invalid calendar responses, malformed cards and broken
+links. Deduplicate identical contest titles and targets. Repeated pages
+and unresolved coverage gaps fail the refresh after independent discovery.
 After traversal, skip missing annual rules
 only when every referring article links directly to the same edition.
 Check the headline and elapsed application deadline together. Otherwise
 verify a newer current or future edition and its regulations through a
-catalogue card or substantive same-origin programme content. An earlier
+catalogue card or the same-origin programme's main content. Exclude
+navigation and footer links. Require one unambiguous successor. An earlier
 edition needs an explicit application window extending into the current
 year. Use the article's publication year
 or explicit edition to identify that reference. A year alone never supplies

@@ -644,13 +644,45 @@ def content_blocks(root):
     return result or ([root.text()] if root.text() else [])
 
 
-def material_links(root, url):
-    return sorted({
-        absolute_link(url, node.attrs["href"])
-        for node in nodes(root, "a")
-        if node.attrs.get("href", "").strip() and urllib.parse.urlsplit(
-            absolute_link(url, node.attrs["href"])).scheme in ("http", "https")
-    })
+def discovered_link(base, href, gaps, label):
+    """Validate a publisher link without logging its query."""
+    try:
+        if re.search(r"[\x00-\x1f\\]|%(?![0-9a-fA-F]{2})", href):
+            raise ValueError("Malformed link")
+        raw = urllib.parse.urlsplit(href)
+        urllib.parse.unquote(raw.path, errors="strict")
+        if re.search(r"%2f|%5c|%00|%2e", raw.path, re.I):
+            raise ValueError("Ambiguous path")
+        link = absolute_link(base, href)
+        parts = urllib.parse.urlsplit(link)
+        if parts.scheme in ("http", "https") and not parts.hostname:
+            raise ValueError("Missing hostname")
+        return link
+    except ValueError:
+        gaps.append(label + ": invalid link")
+        return None
+
+
+def selected_target(link, gaps, label):
+    """Check only links selected for collection."""
+    try:
+        return public_url(link)
+    except AdapterError:
+        gaps.append(label + ": rejected detail route")
+        return None
+
+
+def material_links(root, url, gaps=None, label=None):
+    links = set()
+    for node in nodes(root, "a"):
+        href = node.attrs.get("href", "").strip()
+        if not href:
+            continue
+        link = (absolute_link(url, href) if gaps is None else
+                discovered_link(url, href, gaps, label))
+        if link and urllib.parse.urlsplit(link).scheme in ("http", "https"):
+            links.add(link)
+    return sorted(links)
 
 
 def read_html(url, *, inventory=False):
@@ -919,27 +951,33 @@ def calendar_session(headers):
     return "; ".join(name + "=" + values[name] for name in sorted(values))
 
 
-def calendar_links(root):
+def calendar_links(root, gaps, label):
     """Extract every event card's canonical public detail identity."""
     links = set()
-    for article in nodes(root, "article"):
+    for index, article in enumerate(nodes(root, "article"), 1):
         candidates = set()
         for node in nodes(article, "a"):
             href = node.attrs.get("href")
             if not href:
                 continue
-            link = absolute_link(SOURCE_URL, href)
+            link = discovered_link(SOURCE_URL, href, gaps, label)
+            if not link:
+                continue
             parsed = urllib.parse.urlsplit(link)
             if parsed.netloc == "www.frse.org.pl" and parsed.path.startswith(
                     "/wydarzenia-i-szkolenia/"):
-                candidates.add(public_url(link))
-        links.add(one(sorted(candidates), "calendar card detail URL"))
+                target = selected_target(link, gaps, label)
+                if target:
+                    candidates.add(target)
+        if len(candidates) != 1:
+            gaps.append(f"{label} card {index}: missing or ambiguous detail")
+        links.update(candidates)
     if not links:
-        raise AdapterError("Empty public calendar inventory", "parse")
+        gaps.append(label + ": empty calendar inventory")
     return links
 
 
-def calendar_page(value, number):
+def calendar_page(value, number, gaps):
     """Bind active page, full advertised frontier and exact filter context."""
     if (not isinstance(value, dict) or
             not {"params", "ajax_box", "ajax_box_pagination", "views"
@@ -953,7 +991,7 @@ def calendar_page(value, number):
         raise AdapterError("Invalid public calendar response", "parse")
     root = document_root(value["ajax_box"], complete=False)
     listing = one(nodes(root, class_name="events_list"), "calendar page list")
-    links = calendar_links(listing)
+    links = calendar_links(listing, gaps, f"Calendar page {number}")
     pager = document_root(value["ajax_box_pagination"], complete=False)
     controls = nodes(pager, class_name="js_ajax_box_page_link")
     pages, active = [], []
@@ -981,7 +1019,10 @@ def read_calendar(gaps):
     _, headers, body = response
     if "html" not in headers.get("Content-Type", "").lower():
         raise AdapterError("Expected public calendar HTML", "parse")
-    root = document_root(body.decode("utf-8", "strict"))
+    try:
+        root = document_root(body.decode("utf-8", "strict"))
+    except UnicodeDecodeError:
+        raise AdapterError("Invalid calendar encoding", "parse") from None
     key, endpoint, fields = calendar_configuration(root)
     main = one(nodes(root, "main"), "calendar directory main")
     dynamic = one(
@@ -989,21 +1030,27 @@ def read_calendar(gaps):
         "dynamic calendar entry",
     )
     dynamic_nodes = set(dynamic.walk())
-    static = one(
-        [
-            node for node in nodes(main, class_name="events_list")
-            if node not in dynamic_nodes
-        ],
-        "static event programmes",
-    )
-    links = calendar_links(static)
+    static = [node for node in nodes(main, class_name="events_list")
+              if node not in dynamic_nodes]
+    if len(static) != 1:
+        gaps.append("Missing or ambiguous static event programmes")
+    links = set()
+    for listing in static:
+        links.update(calendar_links(listing, gaps, "Static calendar"))
+    try:
+        cookie = calendar_session(headers)
+    except AdapterError as error:
+        if error.stage != "fetch":
+            raise
+        gaps.append(str(error))
+        return root, links
     request_headers = {
         "Accept": "*/*",
         "X-Requested-With": "XMLHttpRequest",
-        "Cookie": calendar_session(headers),
+        "Cookie": cookie,
     }
     expected_pages = expected_params = None
-    pending, visited, signatures = {1}, set(), set()
+    pending, attempted, visited, signatures = {1}, set(), set(), set()
     while pending:
         number = min(pending)
         pending.remove(number)
@@ -1013,29 +1060,35 @@ def read_calendar(gaps):
             for name, value in query)
         response = inventory_page(
             gaps, fetch_public, url, page=number, headers=request_headers)
-        visited.add(number)
+        attempted.add(number)
         if response is None:
             continue
         _, _, payload = response
         try:
             value = json.loads(payload)
-        except (ValueError, UnicodeError):
-            raise AdapterError("Invalid public calendar JSON",
-                               "parse") from None
-        fresh, advertised, params = calendar_page(value, number)
+        except ValueError:
+            gaps.append(f"Invalid calendar JSON on page {number}")
+            continue
+        try:
+            fresh, advertised, params = calendar_page(value, number, gaps)
+        except AdapterError as error:
+            if error.stage != "parse":
+                raise
+            gaps.append(f"Calendar page {number}: {error}")
+            continue
+        visited.add(number)
         if expected_pages is None:
             expected_pages, expected_params = advertised, params
         elif advertised != expected_pages or params != expected_params:
-            raise AdapterError(
-                "Public calendar inventory changed during paging", "parse")
+            gaps.append(f"Changed calendar inventory on page {number}")
         signature = tuple(sorted(fresh))
         if signature in signatures:
-            raise AdapterError("Repeated canonical calendar page", "parse")
+            gaps.append(f"Repeated calendar page {number}")
         signatures.add(signature)
         links.update(fresh)
-        pending.update(advertised - visited)
+        pending.update(advertised - attempted)
     if expected_pages is not None and visited != expected_pages:
-        raise AdapterError("Incomplete public calendar inventory", "parse")
+        gaps.append("Incomplete public calendar inventory")
     print(
         f"wydarzenia-i-szkolenia: read {len(signatures)} canonical pages "
         f"and reconciled {len(links)} event/programme URLs",
@@ -1304,6 +1357,30 @@ def live_announcement(content, title):
         max(years) == today[:4] and _RENEWAL.search(text)))
 
 
+def programme_content(root, url):
+    """Read programme hubs without treating navigation as edition evidence."""
+    def copy_content(node):
+        result = Node(node.tag, node.attrs.items())
+        for child in node.children:
+            if isinstance(child, str):
+                result.children.append(child)
+            elif (child.tag not in ("nav", "header", "footer", "aside",
+                                    "script", "style", "form")
+                  and child.attrs.get("role") != "navigation"
+                  and not re.search(
+                      r"\b(?:menu|nav|navigation|footer|breadcrumb)\b",
+                      child.attrs.get("class", ""), re.I)):
+                result.children.append(copy_content(child))
+        return result
+
+    path = urllib.parse.urlsplit(url).path[:120]
+    main = one(nodes(root, "main"), "programme main: " + path)
+    content = copy_content(main)
+    if not content.text():
+        raise AdapterError("Empty programme main: " + path)
+    return content
+
+
 def has_successor(url, year, today, pages, catalogues, supporting):
     """Follow a catalogue card or its programme page to newer rules."""
     prefix = url.rsplit("-", 1)[0] + "-"
@@ -1321,13 +1398,17 @@ def has_successor(url, year, today, pages, catalogues, supporting):
                 if not re.fullmatch(r"20\d{2}", edition) or edition <= year:
                     continue
                 if target != programme:
-                    content = detail_content(pages[programme])
-                    if not any(urllib.parse.urldefrag(item).url == target
-                               for item in material_links(content, programme)):
+                    content = programme_content(pages[programme], programme)
+                    editions = {urllib.parse.urldefrag(item).url
+                                for item in material_links(content, programme)}
+                    editions = {item for item in editions
+                                if re.fullmatch(re.escape(prefix) + r"20\d{2}", item)
+                                and item[-4:] >= min(today[:4], edition)}
+                    if editions != {target}:
                         continue
                 if edition < today[:4]:
                     # A published application window can span New Year.
-                    text = detail_content(pages[target]).text()
+                    text = detail_content(pages[target], target).text()
                     if (application_closed("", text) or not any(
                             item["date"] >= today
                             for item in closing_dates([current_round(text)]))):
@@ -1337,6 +1418,15 @@ def has_successor(url, year, today, pages, catalogues, supporting):
                        for rule in supporting.get(target, ())):
                     return True
     return False
+
+
+def news_heading(content, url):
+    """Use the article heading for both archive checks and publication."""
+    titles = nodes(content, "h2")
+    if not titles or not titles[0].text():
+        path = urllib.parse.urlsplit(url).path[:120]
+        raise AdapterError("Missing news heading: " + path)
+    return titles[0].text()
 
 
 def historical_rules(url, parents, pages, previous, catalogues, supporting):
@@ -1349,11 +1439,8 @@ def historical_rules(url, parents, pages, previous, catalogues, supporting):
     for parent in parents:
         if not parent.startswith(SOURCE_URL + "aktualnosci/"):
             return False
-        content = detail_content(pages[parent])
-        titles = nodes(content, "h2")
-        if not titles:
-            return False
-        headline = titles[0].text()
+        content = detail_content(pages[parent], parent)
+        headline = news_heading(content, parent)
         text = content.text()
         years = set(re.findall(r"\b20\d{2}\b", headline + " " + text))
         if (years - {year} or _RENEWAL.search(text)
@@ -1393,7 +1480,7 @@ def historical_rules(url, parents, pages, previous, catalogues, supporting):
         identified = (publications or re.search(
             rf"\b(?:konkurs\w*|edycj\w*)\b[^.!?;]{{0,60}}\b{year}\b",
             headline + " " + text, re.I))
-        successor = has_successor(
+        successor = bool(identified) and has_successor(
             url, year, today, pages, catalogues, supporting)
         print("Archive reference:", urllib.parse.urlsplit(parent).path,
               "edition", year, "identified", bool(identified),
@@ -1410,6 +1497,7 @@ def read_pages(previous):
     pages, candidates, catalogues, supporting = {}, {}, [], {}
 
     referrers = {}
+    contest_cards = set()
     gaps = []
 
     def discovered(link, category, parent):
@@ -1425,7 +1513,13 @@ def read_pages(previous):
 
     for slug, category in LISTINGS.items():
         if slug == "wydarzenia-i-szkolenia":
-            root, links = read_calendar(gaps)
+            try:
+                root, links = read_calendar(gaps)
+            except AdapterError as error:
+                if error.stage != "parse":
+                    raise
+                gaps.append(f"Calendar directory: {error}")
+                continue
             if root is not None:
                 pages[SOURCE_URL + slug] = root
             for link in sorted(links):
@@ -1440,17 +1534,35 @@ def read_pages(previous):
             root = inventory_page(gaps, read, url, page=page)
             if root is None:
                 continue
-            pending.update(page_numbers(root) - seen)
-            main = one(nodes(root, "main"), "directory main")
+            label = f"{slug} page {page}"
+            try:
+                pending.update(page_numbers(root) - seen)
+            except AdapterError:
+                gaps.append(label + ": invalid pagination")
+            mains = nodes(root, "main")
+            if len(mains) != 1:
+                gaps.append(label + ": invalid directory layout")
+                continue
+            main = mains[0]
             if slug == "konkursy":
                 cards = nodes(main, class_name="desc_holder")
                 if not cards:
-                    raise AdapterError("Missing contest catalogue cards")
-                signature = tuple(card.text() for card in cards)
-                for card in cards:
-                    title = one(nodes(card, "h2"), "contest title").text()
-                    links = material_links(card, url)
-                    catalogues.append((title, links, card))
+                    gaps.append(label + ": missing contest cards")
+                    continue
+                signature = set()
+                for index, card in enumerate(cards, 1):
+                    card_label = f"{label} card {index}"
+                    titles = {node.text() for node in nodes(card, "h2")}
+                    links = material_links(card, url, gaps, card_label)
+                    if len(titles) != 1 or not all(titles):
+                        gaps.append(card_label + ": missing or ambiguous title")
+                    else:
+                        title = next(iter(titles))
+                        identity = (title, tuple(links))
+                        signature.add(identity)
+                        if identity not in contest_cards:
+                            contest_cards.add(identity)
+                            catalogues.append((title, links, card))
                     for link in links:
                         if (urllib.parse.urlsplit(link).netloc in {
                                 "www.frse.org.pl",
@@ -1464,20 +1576,28 @@ def read_pages(previous):
                                     r"laurea|/aktualnosci/",
                                     urllib.parse.urlsplit(link).path,
                                 )):
-                            discovered(public_url(link), category, url)
+                            target = selected_target(link, gaps, card_label)
+                            if target:
+                                discovered(target, category, url)
             else:
-                links = {
-                    absolute_link(url, node.attrs["href"])
-                    for node in nodes(main, "a")
-                    if node.attrs.get("href", "").startswith("/" + slug + "/")
-                }
+                links = set()
+                for node in nodes(main, "a"):
+                    href = node.attrs.get("href", "")
+                    if href.startswith("/" + slug + "/"):
+                        link = discovered_link(url, href, gaps, label)
+                        if link:
+                            target = selected_target(link, gaps, label)
+                            if target:
+                                links.add(target)
                 if not links:
-                    raise AdapterError("Empty catalogue page: " + url)
-                signature = tuple(sorted(links))
+                    gaps.append(label + ": empty catalogue")
+                    continue
+                signature = links
                 for link in sorted(links):
                     discovered(link, category, url)
+            signature = frozenset(signature)
             if signature in signatures:
-                raise AdapterError("Repeated directory page: " + url)
+                gaps.append(label + ": repeated directory page")
             signatures.add(signature)
         print(f"{slug}: read {len(signatures)} of {len(seen)} known pages",
               file=sys.stderr)
@@ -1490,8 +1610,11 @@ def read_pages(previous):
         href = node.attrs.get("href", "")
         if href.startswith("/aktualnosci/") and _CALL_WORDS.search(
                 node.text()):
-            discovered(absolute_link(SOURCE_URL, href), "competitions",
-                       SOURCE_URL)
+            link = discovered_link(SOURCE_URL, href, gaps, "Homepage")
+            if link:
+                target = selected_target(link, gaps, "Homepage")
+                if target:
+                    discovered(target, "competitions", SOURCE_URL)
 
     alternate_news = set()
     for link, title, source in news_candidates(read, gaps):
@@ -1539,11 +1662,14 @@ def read_pages(previous):
                         + urllib.parse.urlsplit(url).path)
             continue
         main = mains[0]
+        path = urllib.parse.urlsplit(url).path
         for node in nodes(root, "a"):
             href = node.attrs.get("href", "")
             if not href:
                 continue
-            link = absolute_link(url, href)
+            link = discovered_link(url, href, gaps, path)
+            if not link:
+                continue
             parsed = urllib.parse.urlsplit(link)
             if "https://" + parsed.netloc not in ROBOTS_ORIGINS:
                 continue
@@ -1562,17 +1688,30 @@ def read_pages(previous):
                      parsed.fragment and _CALL_WORDS.search(node.text()))
             if not (related or rules):
                 continue
-            clean = public_url(link)
+            clean = selected_target(link, gaps, path)
+            if not clean:
+                continue
             if rules:
                 supporting.setdefault(url, set()).add(clean)
             if clean not in candidates:
                 pending.append(clean)
             discovered(clean, candidates[url], url)
+    inventory_page(gaps, read, "https://erasmusplus.org.pl/dokumenty")
+    if gaps:
+        raise AdapterError("Unresolved requests: " + ", ".join(gaps), "fetch")
     for rules, error in unresolved.items():
         parents = referrers.get(rules, set())
-        if (all(rules in supporting.get(parent, ()) for parent in parents)
-                and historical_rules(rules, parents, pages, prior_urls,
-                                     catalogues, supporting)):
+        try:
+            historical = (all(rules in supporting.get(parent, ())
+                              for parent in parents)
+                          and historical_rules(rules, parents, pages, prior_urls,
+                                               catalogues, supporting))
+        except AdapterError as layout:
+            if layout.stage != "parse":
+                raise
+            gaps.append(f"{urllib.parse.urlsplit(rules).path}: {layout}"[:220])
+            continue
+        if historical:
             print("Historical edition:", urllib.parse.urlsplit(rules).path,
                   file=sys.stderr)
             del candidates[rules]
@@ -1589,19 +1728,19 @@ def read_pages(previous):
         print("Verified official award overview for missing rules: " +
               overview,
               file=sys.stderr)
-    inventory_page(gaps, read, "https://erasmusplus.org.pl/dokumenty")
     if gaps:
         raise AdapterError("Unresolved requests: " + ", ".join(gaps), "fetch")
     return pages, candidates, catalogues, supporting
 
 
-def detail_content(root):
+def detail_content(root, url="", *, supporting=False):
     """Exclude navigation, related cards and decorative image captions."""
+    path = urllib.parse.urlsplit(url).path[:120]
     for name in ("financing_details", "events_details", "news_details"):
         found = nodes(root, class_name=name)
         if found:
-            return one(found, name)
-    main = one(nodes(root, "main"), "detail main")
+            return one(found, name + ": " + path)
+    main = one(nodes(root, "main"), "detail main: " + path)
     result = Node("article")
     for section in nodes(main, "section"):
         if set(section.attrs.get("class", "").split()) & {
@@ -1616,7 +1755,19 @@ def detail_content(root):
         }:
             result.children.append(section)
     if not result.children:
-        raise AdapterError("Unrecognized substantive page layout")
+        if url.startswith(SOURCE_URL + "aktualnosci/"):
+            articles = nodes(main, "article")
+            if len(articles) == 1:
+                if len(nodes(articles[0], "h2")) != 1:
+                    raise AdapterError("Missing or ambiguous news heading: " + path)
+                return articles[0]
+        if re.fullmatch(r"/konkurs-20\d{2}", path) or (
+                supporting and urllib.parse.urlsplit(url).netloc
+                == "selfieplus.frse.org.pl"):
+            content = programme_content(root, url)
+            if supporting or nodes(content, "h1"):
+                return content
+        raise AdapterError("Unrecognized substantive page layout: " + path)
     return result
 
 
@@ -1902,6 +2053,7 @@ def parse_inventory(pages, previous):
     }
     if not overview_title:
         support_roots.add(primary_overview)
+    layouts = []
     for url in sorted(candidates, key=lambda value: (value in ALIASES, value)):
         category = candidates[url]
         root = documents[url]
@@ -1913,8 +2065,12 @@ def parse_inventory(pages, previous):
                 (url, "supporting catalogue or rules, not another call"))
             continue
         if url == primary_overview and overview_title:
-            record = record_from_content(
-                url, overview_title, detail_content(root), category)
+            try:
+                content = detail_content(root, url)
+            except AdapterError as error:
+                layouts.append(str(error))
+                continue
+            record = record_from_content(url, overview_title, content, category)
             record["kind"] = "programme-overview"
             if record["status"] != "expired":
                 record["status"] = "unknown"
@@ -1945,23 +2101,33 @@ def parse_inventory(pages, previous):
             if not references:
                 raise AdapterError("No current recruitment references")
             continue
-        content = detail_content(root)
+        try:
+            content = detail_content(root, url)
+        except AdapterError as error:
+            layouts.append(str(error))
+            continue
         text = content.text()
         if _NOMINATION_ONLY.search(text):
             excluded.append((url, "publisher explicitly requires nomination"))
             continue
-        specialized = any(
-            nodes(root, class_name=name)
-            for name in ("financing_details", "events_details",
-                         "news_details"))
-        titles = nodes(content, "h2") if specialized else nodes(root, "h1")
-        if url == primary_rules:
-            titles = nodes(content, "h2")
-        if not titles:
-            raise AdapterError("Missing opportunity title: " + url)
-        title = titles[0].text()
-        if not title:
-            raise AdapterError("Empty opportunity title: " + url)
+        is_news = (url.startswith(SOURCE_URL + "aktualnosci/")
+                   or bool(nodes(root, class_name="news_details")))
+        if is_news:
+            try:
+                title = news_heading(content, url)
+            except AdapterError as error:
+                layouts.append(str(error))
+                continue
+        else:
+            specialized = any(nodes(root, class_name=name)
+                              for name in ("financing_details", "events_details"))
+            titles = (nodes(content, "h2") if specialized or url == primary_rules
+                      else nodes(root, "h1"))
+            if not titles or not titles[0].text():
+                path = urllib.parse.urlsplit(url).path[:120]
+                layouts.append("Missing title: " + path)
+                continue
+            title = titles[0].text()
         if re.search(
                 r"bieg erasmusa|gala nagród|erasmus\s*days|"
                 r"dzień autorów|europejski tydzień młodzieży",
@@ -1970,20 +2136,20 @@ def parse_inventory(pages, previous):
         ):
             excluded.append((url, "celebration, ceremony or charity activity"))
             continue
-        is_news = (url.startswith(SOURCE_URL + "aktualnosci/")
-                   or bool(nodes(root, class_name="news_details")))
-        if is_news and results_only_news(title, content):
-            excluded.append(
-                (url, "completed results article without a current call"))
-            continue
-        if is_news and not live_announcement(content, title):
+        results_only = is_news and results_only_news(title, content)
+        if is_news and (results_only or not live_announcement(content, title)):
             if url in prior_urls:
                 record = record_from_content(
                     url, title, content, news_category(title, text))
-                if record["deadline"] and record["status"] == "expired":
+                # The formatter can recover a removed deadline by prior ID.
+                if record["application_closed"] or (
+                        not results_only and record["deadline"]
+                        and record["status"] == "expired"):
                     records[record["id"]] = record
                     continue
-            excluded.append((url, "No current application evidence"))
+            reason = ("completed results article without a current call"
+                      if results_only else "No current application evidence")
+            excluded.append((url, reason))
             continue
         if is_news:
             category = news_category(title, text)
@@ -2000,7 +2166,8 @@ def parse_inventory(pages, previous):
         if any(
                 urllib.parse.urlsplit(link).fragment and
                 public_url(link) in documents and
-                anchored_offers(detail_content(documents[public_url(link)]))
+                anchored_offers(detail_content(documents[public_url(link)],
+                                               public_url(link)))
                 for link in links
                 if "https://" +
                 urllib.parse.urlsplit(link).netloc in ROBOTS_ORIGINS):
@@ -2040,10 +2207,17 @@ def parse_inventory(pages, previous):
             linked.add(SOURCE_URL + "wydawnictwo/regulamin")
         elif "nasz-projekt-etwinning" in url:
             linked.add("https://etwinning.pl/konkursy/konkursy-polskie")
-        record["details"]["supporting"] = [{
-            "url": link,
-            **factual_material(detail_content(documents[link]), link),
-        } for link in sorted(linked) if link in documents]
+        record["details"]["supporting"] = []
+        for link in sorted(linked):
+            if link not in documents:
+                continue
+            try:
+                content = detail_content(documents[link], link, supporting=True)
+            except AdapterError as error:
+                layouts.append(str(error))
+                continue
+            record["details"]["supporting"].append({
+                "url": link, **factual_material(content, link)})
         if record.get("source_conflicts"):
             index = "https://erasmusplus.org.pl/dokumenty"
             guides = [
@@ -2065,6 +2239,8 @@ def parse_inventory(pages, previous):
             ] + sorted(current)
             record["classification"]["evidence"].extend([index] +
                                                         sorted(current))
+    if layouts:
+        raise AdapterError("Unresolved layouts: " + ", ".join(layouts[:5]))
     result = list(records.values())
     print(
         json.dumps(
