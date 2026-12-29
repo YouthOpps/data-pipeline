@@ -266,16 +266,21 @@ def notice_years(sections):
     scope = set()
     notices = set()
     in_call = False
+    parent_scope = False, set()
     reopened = set()
     for tag, text, _ in sections:
         if tag == 'a':
             continue
         years = stated_years(text)
         if tag in ('h1', 'h2', 'h3'):
-            in_call = bool(re.search(
-                r'phd track|candidatur|dépôt des dossiers|calendrier', text,
-                re.I) and not re.search(r'\barchives?\b', text, re.I))
-            scope = years if in_call else set()
+            in_call, scope = parent_scope if tag == 'h3' else (False, set())
+            if re.search(r'\barchives?\b', text, re.I):
+                in_call, scope = False, set()
+            elif re.search(r'phd track|candidatur|dépôt des dossiers|'
+                           r'calendrier', text, re.I):
+                in_call, scope = True, years or scope
+            if tag != 'h3':
+                parent_scope = in_call, scope
         for pattern, target in (
                 (r'\bréouverture des candidatures|candidatures?\s+'
                  r'(?:20\d\d\s+)?réouvertes?\b', reopened),
