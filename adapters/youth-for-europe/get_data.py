@@ -159,7 +159,7 @@ class Publisher(Client):
                             and not re.search(rb"access denied|verify you are human", data, re.I)):
                         continue
                     return response.status, response.headers, data
-            except (OSError, HTTPException) as error:
+            except (OSError, HTTPException, EOFError) as error:
                 if response is not None and response.status == 429:
                     return response.status, response.headers, b""
                 if attempt or (response is not None and response.status not in (
