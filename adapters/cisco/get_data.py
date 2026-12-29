@@ -205,11 +205,19 @@ class Pagination(HTMLParser):
     def __init__(self, text):
         super().__init__()
         self.next = None
+        self.jobs = {}
         self.feed(text)
         self.close()
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == "a" and attrs.get("href"):
+            try:
+                url = urljoin(ENTRY_URL, attrs["href"])
+                key = canonical_job(url)
+            except ValueError:
+                return
+            self.jobs.setdefault(key, set()).add(url)
         if tag == "link" and attrs.get("rel") == "next":
             if self.next or not attrs.get("href"):
                 raise ValueError("Ambiguous Cisco search pagination")
@@ -221,7 +229,8 @@ def entry_pass(client):
     url = ENTRY_URL
     visited = set()
     selected = set()
-    seen = set()
+    seen = {}
+    links = {}
     rows = 0
     counts = None
     changed = False
@@ -235,7 +244,7 @@ def entry_pass(client):
             raise
         except (RuntimeError, ValueError) as error:
             print("Cisco search page", len(visited), type(error).__name__)
-            return selected, seen, counts, False
+            return selected, seen, links, False
         match = re.search(r"phApp\.ddo\s*=\s*", text)
         if not match:
             raise ValueError("Missing Cisco search data")
@@ -257,16 +266,35 @@ def entry_pass(client):
             if (not re.fullmatch(r"[1-9][0-9]*", key) or
                     str(item["jobId"]) != key):
                 raise ValueError("Invalid Cisco search identity")
-            seen.add(key)
-            if ("United States" in item["country"] or any(
-                    "United States" in place
-                    for place in item["multi_location"])):
+            country = item["country"]
+            places = item["multi_location"]
+            if (not isinstance(country, str) or not country.strip() or
+                    not isinstance(places, list) or not all(
+                        isinstance(place, str) and place.strip()
+                        for place in places)):
+                raise ValueError("Invalid Cisco search location")
+            seen[key] = country
+            if (country.upper() in {"US", "USA", "U.S.", "U.S.A."} or
+                    any(re.search(r"United States|\bUS(?:A)?\b|U\.S\.",
+                                  place, re.I) for place in [country, *places])):
                 selected.add(key)
-        next_page = Pagination(text).next
+            if isinstance(item.get("jobUrl"), str):
+                try:
+                    candidate = urljoin(ENTRY_URL, item["jobUrl"])
+                    if canonical_job(candidate) == key:
+                        links.setdefault(key, set()).add(candidate)
+                except ValueError:
+                    pass
+        page = Pagination(text)
+        for key, urls in page.jobs.items():
+            links.setdefault(key, set()).update(urls)
+        next_page = page.next
         url = urljoin(url, next_page) if next_page else None
     print("Entry-level pages", len(visited), "rows", rows, "distinct", len(seen),
           "US IDs", len(selected), "expected", counts, "changed", changed)
-    return selected, seen, counts, not changed and rows == counts[0]
+    covered = (not changed and rows == len(seen) == counts[0] and
+               len(selected) == counts[1])
+    return selected, seen, links, covered
 
 
 def candidates(jobs, entry, known):
@@ -279,10 +307,24 @@ def candidates(jobs, entry, known):
     }
 
 
-def fetch_candidates(client, jobs, required, details, attempted):
+def fetch_candidates(client, jobs, links, known, required, details, attempted):
     """Try advertised aliases independently, retaining successful details."""
-    for key in sorted(required - details.keys()):
-        for url in sorted(jobs[key] - attempted):
+    for key in sorted(required):
+        primary = jobs.get(key, set())
+        alternatives = links.get(key, set()).copy()
+        if key in known:
+            try:
+                if canonical_job(known[key]) == key:
+                    alternatives.add(known[key])
+            except ValueError:
+                print("Invalid prior Cisco URL", key)
+        if key in details:
+            if details[key][0] in primary | alternatives:
+                continue
+            del details[key]
+        for url in sorted(primary) + sorted(alternatives - primary):
+            if url in attempted:
+                continue
             attempted.add(url)
             try:
                 details[key] = (url, client.get(url)[0])
@@ -296,24 +338,28 @@ def fetch_candidates(client, jobs, required, details, attempted):
 def get_data(client, previous=()):
     """Reconcile rotating search pages and the latest complete sitemap."""
     jobs, catalog_complete = catalog(client)
-    known = {row["id"].removeprefix("cisco-") for row in previous}
+    known = {row["id"].removeprefix("cisco-"): row["url"] for row in previous}
     details = {}
     attempted = set()
     for attempt in range(1, 5):
-        selected, seen, counts, complete = entry_pass(client)
-        required = candidates(jobs, selected, known)
-        fetch_candidates(client, jobs, required, details, attempted)
-        missing = seen - jobs.keys()
-        print("Search pass", attempt, "US IDs", len(selected),
-              "missing from sitemap", sorted(missing), "details", len(details))
-        covered = complete and len(selected) == counts[1] and not missing
-        if catalog_complete and not missing and not covered:
+        selected, seen, links, covered = entry_pass(client)
+        extra = seen.keys() - jobs.keys()
+        foreign = extra - selected - known.keys()
+        for key in sorted(foreign):
+            print("Search-only foreign requisition", key, seen[key])
+        required = candidates(jobs, selected, known) | (extra - foreign)
+        fetch_candidates(client, jobs, links, known, required, details,
+                         attempted)
+        missing = required - details.keys()
+        print("Search pass", attempt, "search-only IDs", sorted(extra),
+              "unresolved details", sorted(missing), "details", len(details))
+        if catalog_complete and not covered:
             continue
         closing, valid = catalog(client)
         if not valid:
             catalog_complete = False
             continue
-        if catalog_complete and closing == jobs and covered:
+        if catalog_complete and closing == jobs and covered and not missing:
             break
         print("Cisco sitemap added", len(closing.keys() - jobs.keys()),
               "removed", len(jobs.keys() - closing.keys()))
@@ -321,17 +367,11 @@ def get_data(client, previous=()):
             continue
         jobs = closing
         catalog_complete = True
-        details = {key: value for key, value in details.items()
-                   if value[0] in jobs.get(key, ())}
-        fetch_candidates(client, jobs, candidates(jobs, set(), known),
-                         details, attempted)
+        fetch_candidates(client, jobs, links, known,
+                         candidates(jobs, set(), known), details, attempted)
     else:
         raise ValueError("Unreconciled Cisco search or sitemap coverage")
 
-    unresolved = required - details.keys()
-    if unresolved:
-        print("Unresolved Cisco detail IDs", sorted(unresolved))
-        raise ValueError(f"Unresolved Cisco details: {len(unresolved)}")
     print("Reconciled US requisitions", len(selected), "details", len(details))
-    return {key: (url, body, key in selected)
+    return {key: (url, body, key in selected, key in jobs)
             for key, (url, body) in details.items() if key in required}
