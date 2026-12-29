@@ -115,4 +115,5 @@ def publish(client, baseline, metadata, records, state, message):
         timing=timing.snapshot(client.limiter),
     )
     files['metadata.json'] = metadata
-    print('Published', data_source.commit(SOURCE, baseline, files))
+    print('Published', data_source.commit(
+        SOURCE, baseline, files, date_zone=timezone.utc))
