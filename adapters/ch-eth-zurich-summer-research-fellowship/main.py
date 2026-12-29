@@ -32,7 +32,7 @@ def collect(directory):
         message = (f'ETH cohort {facts.start.year} closed or expired'
                    if closed else f'ETH cohort {facts.start.year} collected')
         print(f'Pages 1, read 1, excluded {int(bool(closed))}, '
-              f'current {len(records)}')
+              f'current {len(records) if not closed else 0}')
         result.update(state='success', records=records, closed=closed,
                       message=message)
     except Exception as error:

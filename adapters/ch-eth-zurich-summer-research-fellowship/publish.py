@@ -23,7 +23,9 @@ def format_records(facts, old, previous, checked):
     """Retire only confirmed closures and keep the original cohort dates."""
     year = facts.start.year
     identity = f'{SOURCE}-{year}'
-    prior = old[0] if old else previous.get('closed_cohort', {})
+    # Retained cohorts follow current records, so use the latest programme year.
+    prior = max(old, key=lambda row: row['id'],
+                default=previous.get('closed_cohort', {}))
     if prior and prior['id'] != identity:
         if datetime.fromisoformat(prior['deadline']) > checked:
             raise SourceFormatError('Previous cohort may still be open')
@@ -44,15 +46,23 @@ def format_records(facts, old, previous, checked):
         if (cutoff > checked
                 or cutoff.astimezone(ZURICH).date() >= facts.opening):
             raise SourceFormatError('Undated closure conflicts with period')
+    closed = None
     if facts.closed or checked >= facts.deadline:
         if (facts.closed and prior.get('id') == identity
                 and (prior['deadline'] != deadline
                      or checked < facts.deadline)):
             raise SourceFormatError('Closure conflicts with previous cutoff')
-        return [], {'id': identity, 'deadline': deadline}
+        closed = {'id': identity, 'deadline': deadline}
+        if not old or prior['id'] != identity:
+            return [], closed
+        if facts.closed:
+            # A closure notice may omit the funding and eligibility details.
+            return [dict(prior, status='expired')], closed
 
     status = 'unknown'
-    if checked.astimezone(ZURICH).date() >= facts.opening:
+    if closed:
+        status = 'expired'
+    elif checked.astimezone(ZURICH).date() >= facts.opening:
         status = 'open'
     cutoff = f'{day_label(facts.deadline)} at {facts.deadline:%H:%M %Z}'
     record = {
@@ -87,7 +97,7 @@ def format_records(facts, old, previous, checked):
         if all(prior.get(key) == value for key, value in record.items()
                if key not in ('updated_at', 'last_seen_at', 'last_checked_at')):
             record['updated_at'] = prior['updated_at']
-    return [record], None
+    return [record], closed
 
 
 def metadata(previous, records, closed, attempt, checked, timing, state,
@@ -128,11 +138,17 @@ def publish(result):
                     datetime.fromisoformat(result['attempt']),
                     datetime.fromisoformat(result['checked']),
                     result['timing'], state, result['message'])
-    if records and old and records[0]['id'] != old[0]['id']:
-        info['closed_cohort'] = {
-            'id': old[0]['id'], 'deadline': old[0]['deadline'],
-        }
+    if state == 'success' and records and old and not closed:
+        prior = max(old, key=lambda row: row['id'])
+        if records[0]['id'] != prior['id']:
+            info['closed_cohort'] = {
+                'id': prior['id'], 'deadline': prior['deadline'],
+            }
     files = {'metadata.json': info}
     if state == 'success':
         files['data.json'] = records
-    print('Published revision', data_source.commit(SOURCE, baseline, files))
+        revision = data_source.commit(SOURCE, baseline, files, date_zone=ZURICH)
+    else:
+        revision = data_source.commit(SOURCE, baseline, files)
+    print('Published revision', revision, 'records',
+          files['metadata.json']['record_count'])

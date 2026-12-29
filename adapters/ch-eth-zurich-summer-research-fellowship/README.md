@@ -20,6 +20,9 @@ remains, the earlier cohort must have expired before the new window opens.
 Metadata retains that cutoff for later refreshes. Separate application notices
 must agree with the current dates. Ambiguous dates or competing calls fail
 the refresh. ETH provides the attribution and original application link.
+On successful refreshes the shared writer keeps previously published cohorts
+as expired for six calendar months after their closing instant. A renewed
+call takes precedence. The reported count includes retained cohorts.
 The summary uses derived facts. Nationality and enrolment restrictions in
 the FAQ remain outside the country mapping.
 
