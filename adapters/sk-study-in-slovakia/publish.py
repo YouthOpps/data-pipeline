@@ -343,7 +343,7 @@ def programme_summary(title, values, lang, categories, kind):
     return text.strip()
 
 
-def format_records(entries, pages, previous=()):
+def format_records(entries, pages, previous=(), *, withdrawn=()):
     now = utc_now()
     current = datetime.now(timezone.utc)
     old = {item["id"]: item for item in previous}
@@ -386,9 +386,10 @@ def format_records(entries, pages, previous=()):
                 continue
             fields = facts[key][1]
             windows.add(deadline(fields[10], fields[11] + " " + fields[13]))
-        if all(expired(value, current) for value in windows):
-            continue
+        elapsed = all(expired(value, current) for value in windows)
         closing = windows.pop() if len(windows) == 1 else None
+        if elapsed and (not closing or identity not in old):
+            continue
         categories, kind = classify(entry["title"], values)
         if closing and kind == "programme-overview":
             kind = "opportunity"
@@ -429,7 +430,8 @@ def format_records(entries, pages, previous=()):
             source_url=SOURCE_URL, publisher_country="SK", language=lang,
             summary_language=lang, summary=summary,
             category=categories[0], kind=kind,
-            categories=categories, status="unknown", deadline=closing,
+            categories=categories, deadline=closing,
+            status="expired" if elapsed else "unknown",
             host_countries=list(dict.fromkeys(hosts)),
             eligible_countries=[], published_at=None,
             created_at=now, updated_at=now, first_seen_at=now,
@@ -456,16 +458,19 @@ def format_records(entries, pages, previous=()):
             ):
                 record["updated_at"] = prior["updated_at"]
         records.append(record)
+    for prior in old.values():
+        if prior["url"] in withdrawn and prior.get("deadline"):
+            records.append(dict(prior, status="expired"))
     return records
 
 
 def publish():
-    from common.data_source import commit, read
+    from common import data_source
 
     folder = Path(os.environ["RUNNER_TEMP"])
     result = json.loads((folder / "result.json").read_text(encoding="utf-8"))
     head = result["head"]
-    meta = read(SOURCE, head, "metadata.json", {})
+    meta = data_source.read(SOURCE, head, "metadata.json", {})
     state = result["state"]
     meta.update(state=state, last_attempt_at=result["attempt"],
                 timing=result["timing"])
@@ -485,6 +490,10 @@ def publish():
         )
         meta.pop("failure_stage", None)
         files = {"metadata.json": meta, "data.json": records}
+        revision = data_source.commit(
+            SOURCE, head, files, date_zone=data_source.LATEST_DAY
+        )
+        print("Published records", files["metadata.json"]["record_count"])
     else:
         if not meta.get("last_success_at"):
             raise SystemExit(result["error"])
@@ -492,7 +501,7 @@ def publish():
                     failure_stage=result["failure_stage"],
                     message="Previous records retained")
         files = {"metadata.json": meta}
-    revision = commit(SOURCE, head, files)
+        revision = data_source.commit(SOURCE, head, files)
     print("Source revision", revision)
     if state != "success":
         raise SystemExit(result["error"])
