@@ -321,6 +321,8 @@ def publish(outcome):
         if outcome.get("publisher_refusal"):
             metadata["publisher_refusal"] = outcome["publisher_refusal"]
     files["metadata.json"] = metadata
-    outcome["revision"] = data_source.commit(SOURCE_ID, baseline, files)
+    outcome["revision"] = data_source.commit(
+        SOURCE_ID, baseline, files, date_zone=data_source.LATEST_DAY
+    )
     if success:
         outcome["stats"]["published"] = metadata["record_count"]
