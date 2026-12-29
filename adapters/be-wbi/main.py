@@ -18,7 +18,8 @@ from common.rate_limit import RateLimit, _retry_delay
 from common.http_access import Client, USER_AGENT
 from common.robots import Blocked
 from get_data import (
-    PublisherHTML, SOURCE_ID, WEBSITE_URL, check_route, get_data, utc_now,
+    PageError, PublisherHTML, SOURCE_ID, WEBSITE_URL, check_route, get_data,
+    utc_now,
 )
 
 BACKUP = "be-wbi-timing"
@@ -95,8 +96,12 @@ class WbiClient(Client):
                     response = error
                 except (OSError, HTTPException) as error:
                     reason = getattr(error, "reason", error)
-                    if attempt or isinstance(reason, ssl.SSLError):
+                    if isinstance(reason, ssl.SSLError):
                         raise RuntimeError(
+                            f"{path}: {type(reason).__name__}"
+                        ) from error
+                    if attempt:
+                        raise PageError(
                             f"{path}: {type(reason).__name__}"
                         ) from error
                     continue
@@ -129,9 +134,18 @@ class WbiClient(Client):
                     if not attempt and (status == 429 or 500 <= status < 600):
                         print("Transient response", status, path)
                         continue
+                    if path != "/robots.txt":
+                        if status == 410:
+                            raise PageError(f"HTTP 410 Gone at {path}")
+                        if status == 404 or 500 <= status < 600:
+                            raise PageError(f"HTTP {status} at {path}")
                     return status, headers, body
             except (OSError, HTTPException, EOFError) as error:
-                raise RuntimeError(
+                if isinstance(error, ssl.SSLError):
+                    raise RuntimeError(f"{path}: TLS failure") from error
+                if not attempt:
+                    continue
+                raise PageError(
                     f"{path}: response {type(error).__name__}"
                 ) from error
             finally:
@@ -146,7 +160,11 @@ class WbiClient(Client):
                 print("Completed", self.last_response, timing.snapshot(limit))
 
     def page(self, url, inventory=False):
-        document, _ = self.get(url, inventory)
+        try:
+            document, _ = self.get(url, inventory)
+        except UnicodeDecodeError as error:
+            path = urlsplit(url).path
+            raise PageError(f"Unreadable content at {path}") from error
         return PublisherHTML(document).root
 
     def start(self):

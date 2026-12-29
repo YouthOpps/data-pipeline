@@ -36,9 +36,11 @@ Applications require French and German by January 12, 2027.
 Only explicit application dates with a year establish deadlines.
 Yearless windows remain unknown. Date-only deadlines without a stated
 timezone use the website's conservative end-of-day UTC−12 bound.
-Closed calls and elapsed deadlines are excluded. Unchanged content
-retains its update date. All retained identities keep creation and
-first-seen dates.
+After a complete refresh, the shared writer keeps previously published
+calls with elapsed deadlines as expired through the day six calendar
+months after the deadline. A current renewal takes precedence. The
+published count includes retained expiries. Unchanged content retains
+its update date. All retained identities keep creation and first-seen dates.
 
 ## Access and publication
 
@@ -46,6 +48,11 @@ The collector checks robots before content and checks each redirect.
 The budget covers all exchanges with at least 12.2 seconds after
 completion and 30 seconds between inventory pages. Stronger publisher
 delays and cooldowns apply. Current refusals and challenges stop access.
+Transient transport and server errors get one paced retry. A failed
+listing or detail leaves other known permitted URLs available to scan.
+HTTP 410 confirms a removed page. HTTP 404 leaves its availability
+unresolved. Both leave a gap when the page is required, so the refresh
+fails without replacing the previous records.
 The Action backs up timing before requesting a publication token.
 A complete run atomically replaces the source pair. Partial runs
 preserve previous data and success time and report failure in metadata
