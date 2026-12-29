@@ -911,7 +911,7 @@ def german_programmes(pages):
     links = {
         link.attrs["href"][1:]: link.text()
         for link in nodes(root, "a")
-        if link.attrs.get("href", "").startswith("#")
+        if (link.attrs.get("href") or "").startswith("#")
     }
     for anchor, university, route, amount, closing, details in definitions:
         if anchor not in links:
@@ -1045,11 +1045,11 @@ def ambassador_programme(url, section):
         datetime.strptime(value, "%d.%m.%Y").date().isoformat()
         for value in dates.groups()
     ]
-    country_link = one([
+    country_link = one({
         link.attrs["href"] for link in nodes(section, "a")
         if "selected countries" in link.text().casefold()
         and link.attrs.get("href")
-    ], "UJOP country list")
+    }, "UJOP country list")
     country_url = urljoin(url, country_link)
     if urlsplit(country_url).scheme != "https" or (
         urlsplit(country_url).netloc != urlsplit(url).netloc
@@ -1149,13 +1149,13 @@ def parse_inventory(pages):
     records.append(ambassador_programme(*pages["ujop"]))
     cards = nodes(international_section, "div", "medailon-text")
     for key, title, summary, facts, hosts in INTERNATIONAL:
-        card = one([
-            node for node in cards
+        card_text = one({
+            node.text() for node in cards
             if all(fact.casefold() in node.text().casefold() for fact in facts)
-        ], key)
+        }, key)
         records.append(
             programme(
-                key, title, international_url, card.text(),
+                key, title, international_url, card_text,
                 facts, summary, hosts=hosts,
             )
         )

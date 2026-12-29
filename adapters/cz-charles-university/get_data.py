@@ -120,7 +120,7 @@ def nodes(node, tag=None, class_name=None):
         for n in node.walk()
         if (tag is None or n.tag == tag)
         and (
-            class_name is None or class_name in n.attrs.get("class", "").split()
+            class_name is None or class_name in (n.attrs.get("class") or "").split()
         )
     ]
 
@@ -128,7 +128,7 @@ def nodes(node, tag=None, class_name=None):
 def one(values, description):
     if len(values) != 1:
         raise ValueError("Expected one " + description)
-    return values[0]
+    return next(iter(values))
 
 
 def content(root, url):
@@ -311,7 +311,7 @@ class Publisher(Client):
             raise ValueError("Incomplete HTML")
         root = PublisherHTML(document).root
         for link in nodes(root, "link"):
-            if "alternate" in link.attrs.get("rel", ""):
+            if "alternate" in (link.attrs.get("rel") or ""):
                 print("Alternate", link.attrs.get("type"))
         section = content(root, url)
         if not section.text():
@@ -361,7 +361,11 @@ def get_data(publisher):
 
 
 def collect_details(pages, publisher, errors):
-    for key, url in detail_links(pages):
+    seen = set()
+    for key, url in detail_links(pages, errors):
+        if (key, url) in seen:
+            continue
+        seen.add((key, url))
         try:
             if key in pages:
                 raise ValueError(f"Multiple {key} application notices")
@@ -375,30 +379,33 @@ def collect_details(pages, publisher, errors):
             errors.append(error)
 
 
-def detail_links(pages):
-    if "germany" in pages:
-        url, section = pages["germany"]
+def detail_links(pages, errors):
+    for source in ("germany", "hub", "mff"):
+        if source not in pages:
+            continue
+        url, section = pages[source]
         for link in nodes(section, "a"):
-            href = link.attrs.get("href", "")
-            if href.lower().endswith(".docx") and re.search(
-                r"monthly|one.month", link.text(), re.I
+            href = link.attrs.get("href") or ""
+            if source == "germany" and not (
+                href.lower().endswith(".docx")
+                and re.search(r"monthly|one.month", link.text(), re.I)
             ):
-                yield "german-call", urllib.parse.urljoin(url, href)
-    if "hub" in pages:
-        for link in nodes(pages["hub"][1], "a"):
-            href = link.attrs.get("href", "")
-            if urllib.parse.urlsplit(href).hostname == "ujop.cuni.cz":
-                yield "ujop", href
-    if "mff" in pages:
-        seen = set()
-        url, section = pages["mff"]
-        for link in nodes(section, "a"):
-            target = urllib.parse.urljoin(url, link.attrs.get("href", ""))
-            for role, slug in MFF_DETAILS.items():
-                prefix = f"{MFF_URL}/{slug}-"
-                if target.startswith(prefix) and target not in seen:
-                    seen.add(target)
-                    yield role, target
+                continue
+            try:
+                target = urllib.parse.urljoin(url, href)
+                host = urllib.parse.urlsplit(target).hostname
+            except ValueError:
+                errors.append(ValueError(f"Invalid link on {source}"))
+                print(source, "Invalid link")
+                continue
+            if source == "germany":
+                yield "german-call", target
+            elif source == "hub" and host == "ujop.cuni.cz":
+                yield "ujop", target
+            elif source == "mff":
+                for role, slug in MFF_DETAILS.items():
+                    if target.startswith(f"{MFF_URL}/{slug}-"):
+                        yield role, target
 
 
 def german_document(publisher, target):
