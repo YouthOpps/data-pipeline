@@ -36,9 +36,8 @@ def event_dates(record):
     return dates
 
 
-def event_records(records, old, today):
+def event_records(records, prior, today):
     """Reconcile news and calendar versions by their shared registration."""
-    prior = {item["id"]: item["first_seen_at"] for item in old}
     events = {}
     for item in records:
         url = item.get("url", "")
@@ -48,12 +47,27 @@ def event_records(records, old, today):
                 or not re.search(
                     r"webinari|warsztat|konferencj|spotkanie|szkolenie|"
                     r"sieciowanie|forum|targi", item["title"], re.I)):
+            if item.get("application_closed") and not item.get("deadline"):
+                item["deadline"] = prior.get(item["id"], {}).get("deadline")
             yield item
             continue
+        # Compare versions using registration evidence only.
+        item["application_dates"] = [
+            entry for entry in item.get("application_dates", [])
+            if re.search(
+                r"rejestrac|zapis|zgłosze|przesłać|prześlij|nadsyłać",
+                entry["evidence"], re.I)
+            and not re.search(r"rezygnac|odwołan|\bo\s+dofinansowanie\b",
+                              entry["evidence"], re.I)]
+        item["deadline"] = max(
+            (entry["date"] for entry in item["application_dates"]), default=None)
+        if item.get("application_closed") and not item["deadline"]:
+            item["deadline"] = prior.get(item["id"], {}).get("deadline")
         key = (item["title"].casefold(), url.rsplit("/", 1)[-1])
         events.setdefault(key, []).append(item)
     for group in events.values():
-        group.sort(key=lambda item: prior.get(item["id"], "9999"))
+        group.sort(key=lambda item: prior.get(item["id"], {}).get(
+            "first_seen_at", "9999"))
         while group:
             item = group.pop(0)
             links = set(item["details"]["links"]) - {
@@ -69,13 +83,8 @@ def event_records(records, old, today):
                 item["classification"]["evidence"].append(other["url"])
             versions = [item, *aliases]
             dates = [date for other in versions for date in event_dates(other)]
-            registrations = [
-                entry for other in versions
-                for entry in other.get("application_dates", [])
-                if re.search(
-                    r"rejestrac|zapis|zgłosze|przesłać|prześlij|nadsyłać",
-                    entry["evidence"], re.I)
-                and not re.search(r"rezygnac|odwołan", entry["evidence"], re.I)]
+            registrations = [entry for other in versions
+                             for entry in other["application_dates"]]
             deadline = max(
                 (entry["date"] for entry in registrations), default=None)
             # A later open registration supersedes only a dated older closure.
@@ -93,6 +102,8 @@ def event_records(records, old, today):
             )
             item["application_dates"] = list(
                 {entry["date"]: entry for entry in registrations}.values())
+            if deadline is None and item["application_closed"]:
+                deadline = item.get("deadline")
             item["deadline"] = deadline
             if dates and max(dates) < today:
                 print("Completed event:", item["id"], max(dates))
@@ -129,13 +140,11 @@ def format_records(records, old, attempt, checked):
     today = now.date().isoformat()
     prior = {item["id"]: item for item in old}
     current = []
-    for record in event_records(records, old, today):
+    for record in event_records(records, prior, today):
         deadline = record.get("deadline")
         if record.get("application_closed"):
             print("Closed:", record["id"], record["title"])
-            before = prior.get(record["id"])
-            if before and (deadline or before.get("deadline")):
-                record["deadline"] = deadline or before["deadline"]
+            if record["id"] in prior and deadline:
                 record["status"] = "expired"
                 current.append(record)
             continue
