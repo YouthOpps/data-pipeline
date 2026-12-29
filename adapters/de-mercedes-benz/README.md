@@ -33,10 +33,18 @@ any outstanding cooldown.
 2. Check API robots independently. Query the official EN inventory for career
    levels 19–27 in ascending PositionID order. Read 100-row windows with
    three-row overlap until the reported total is covered. Verify the total,
-   order, overlap and variant identities. Require two complete traversals
-   with matching vacancy facts and criteria links, including for a zero total.
-   A missing page, conflicting data or access failure on this required route
-   prevents replacement. Include older open roles and reconcile removals each run.
+   order, overlap and variant identities. Retry an unreadable search window
+   once and log the offset and validation error. Continue known windows after
+   a gap. Discard incomplete passes and allow up to four traversals to obtain
+   two consecutive complete inventories with matching facts and criteria links,
+   including for a zero total. Unresolved gaps prevent replacement.
+   Include older open roles and reconcile removals each run.
+   [Run 52434826067](https://github.com/YouthOpps/data-pipeline/actions/runs/52434826067)
+   failed validation on the first HTTP 200 search response. The log cannot
+   distinguish malformed data from a descriptor change. Missing city, employer,
+   language or individual description fields can coexist with usable catalogue
+   facts. The position, variant identity, title, URL, levels and country remain
+   required.
 3. Group language variants by PositionID and retain original links, including
    linked Group conditions. Links identify references in vacancy notices and
    do not establish eligibility. Publish original English factual summaries, titles,
@@ -53,7 +61,10 @@ before selecting a title and combining locations. Retain a position while it has
 a current variant. Use explicit application deadlines only. Date-only deadlines
 without a documented timezone remain inclusive through the end of the day in
 UTC−12. Publication and employment dates are provenance only. Missing
-application deadlines stay unknown.
+application deadlines stay unknown. For a previously published position with
+no active variant and a confirmed elapsed application deadline, send the
+expired record to shared publication for six calendar months of retention.
+Conflicting deadlines require review. Closure alone supplies no deadline.
 
 ## Budget and publication
 
@@ -63,8 +74,10 @@ One budget covers both origins, robots, redirects and retries. Wait at least
 five starts per rolling minute. Respect stronger retained and publisher timing.
 A 429 stops collection, doubles both intervals and retains the longer of
 Retry-After or an exponential cooldown starting at 30 minutes. A transient
-connection failure, timeout or HTTP 503 permits one retry after at least
-30 seconds. Response read and close failures do not reopen the request.
+connection failure, timeout or HTTP 500, 502, 503 or 504 permits one retry
+after at least 30 seconds. Retry missing Group documents once and continue
+other permitted documents after an isolated 404, 410 or robots exclusion.
+Response read and close failures do not reopen the request.
 Never retry a challenge.
 
 The collection step uses a read-only snapshot. Only the separate publication
