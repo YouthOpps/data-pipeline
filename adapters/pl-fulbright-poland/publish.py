@@ -15,6 +15,7 @@ from get_data import (
 )
 
 SOURCE_ID = "pl-fulbright-poland"
+WARSAW = ZoneInfo("Europe/Warsaw")
 SOURCE_URL = "https://fulbright.edu.pl/junior-research/"
 LANGUAGE = "pl"
 PUBLISHER_COUNTRY = "PL"
@@ -141,7 +142,7 @@ def closing_date(text):
         local = date.replace(
             hour=int(clock.group(1)),
             minute=int(clock.group(2)),
-            tzinfo=ZoneInfo("Europe/Warsaw"),
+            tzinfo=WARSAW,
         )
         return (
             local.astimezone(timezone.utc)
@@ -177,7 +178,7 @@ def status_for(deadline, text):
         return "expired"
     if deadline:
         if len(deadline) == 10:
-            today = datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
+            today = datetime.now(WARSAW).date().isoformat()
             # A calendar date is not a fabricated end-of-day timestamp.
             if deadline < today:
                 return "expired"
@@ -568,7 +569,9 @@ def format_records(pages, previous):
     old = {item["id"]: item for item in previous}
     retained = []
     for key, record in sorted(candidates.items()):
-        if record["status"] == "expired":
+        if record["status"] == "expired" and (
+            key not in old or not record["deadline"]
+        ):
             reason = record["deadline"] or "closed"
             print(f"Excluded {record['url']} ({reason})")
             continue
@@ -582,7 +585,7 @@ def format_records(pages, previous):
             if record != prior:
                 record["updated_at"] = record["last_seen_at"]
         retained.append(record)
-    print(f"{len(candidates)} candidates, {len(retained)} retained")
+    print(f"{len(candidates)} candidates, {len(retained)} submitted")
     return retained
 
 

@@ -8,7 +8,7 @@ import sys
 from common import data_source, timing
 from common.robots import Blocked
 from get_data import Commission, get_data
-from publish import SOURCE_ID, format_records, metadata, utc_now
+from publish import SOURCE_ID, WARSAW, format_records, metadata, utc_now
 
 ARTIFACT = "pl-fulbright-poland-timing-v1"
 WORKFLOW = 378997972
@@ -27,7 +27,7 @@ def collect(directory):
     try:
         records = format_records(get_data(client), old)
         state = "success"
-        message = f"Complete refresh retains {len(records)} records"
+        message = "Complete refresh"
     except Exception as error:
         if isinstance(error, Blocked):
             state = "blocked"
@@ -54,8 +54,12 @@ def publish(directory):
     files = {"metadata.json": info}
     if result["records"] is not None:
         files["data.json"] = result["records"]
-    revision = data_source.commit(SOURCE_ID, result["baseline"], files)
-    print(f"{info['state']} {revision} {info['message']}")
+    revision = data_source.commit(
+        SOURCE_ID, result["baseline"], files, date_zone=WARSAW
+    )
+    info = files["metadata.json"]
+    print(f"{info['state']} {revision} {info['record_count']} records. "
+          f"{info['message']}")
     if info["state"] != "success":
         raise SystemExit(1)
 

@@ -34,6 +34,11 @@ dates, update the observation times and change the modification time only
 when content changes. Use explicit closure notices, Warsaw dates and the
 stated local closing time. Leave yearless or absent closing dates unknown.
 
+After a complete scan, the shared writer keeps previously published calls
+with elapsed deadlines as expired for six calendar months after closing,
+even if they disappear from the directory. Date-only deadlines run through
+the end of the Warsaw day. A renewal replaces the expired entry for that ID.
+
 ## Operation
 
 The ordinary Action runs daily at 21:30 UTC and serializes this publisher.
