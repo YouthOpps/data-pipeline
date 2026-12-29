@@ -33,6 +33,13 @@ application window uses its cited Gazette date and stated number of days.
 Announcements of future calls and information sessions are excluded.
 Croatian and English application clauses supply dates. A combined notice
 with two alternative closings and a shared year uses the later closing.
+Receipt by midnight on a named date includes that local day. A competition's
+stated closing date applies to participation. Faculty ranking submissions
+and early registration discounts are separate from applicant deadlines.
+Programme attendance ranges and the stated delivery year of a school can
+establish completion without adding an application deadline. The inventory
+log counts elapsed deadlines first, then other closures and active records
+including the undated subset. The final count includes retained history.
 Named editions, academic cycles and delivery periods can end an offer
 without supplying an application deadline. Undated catalogue programmes
 remain eligible. The shared writer uses Europe/Zagreb and retains previously
@@ -70,6 +77,13 @@ offer. An ended call or a notice with complete application terms may need
 no PDF. Documents with amendments are checked separately. A missing or
 unreadable required document fails collection and preserves the prior pair.
 Linked amendments are checked even when the parent period has ended.
-Unavailable resources are logged while independent requests continue.
-Changing pagination receives one full rescan of the affected archive.
-Unresolved inventory gaps fail the refresh and preserve the prior pair.
+An unavailable page leaves known sibling pages and notices in the queue.
+Changing pagination receives one full rescan if the first scan had no
+resource failures. Known documents and inventory gaps pass to the second
+job. It checks permitted documents before rejecting an incomplete refresh
+and preserving the prior pair. Publisher refusals, challenges and failed
+access checks stop collection.
+After the ordinary paced retry, interrupted archive pages get one more
+read behind known sibling pages. Interrupted notices get one more read in
+the document job after robots and timing checks. Only the original URL
+can resolve its gap. Recovered notices contribute their own document links.

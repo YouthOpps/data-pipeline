@@ -11,9 +11,10 @@ import unicodedata
 import urllib.parse
 from importlib import import_module
 
-Unavailable = import_module(
-    "adapters.hr-university-of-zagreb.access"
-).Unavailable
+from common.robots import Blocked
+
+access = import_module("adapters.hr-university-of-zagreb.access")
+Unavailable = access.Unavailable
 
 SOURCE_ID = "hr-university-of-zagreb"
 SOURCE_URL = (
@@ -131,10 +132,6 @@ def utc_now():
     )
 
 def document_root(text, complete=True):
-    if complete and not re.search(
-        r"</body\s*>\s*</html\s*>\s*(?:<!--[\s\S]*?-->\s*)*$", text, re.I
-    ):
-        raise AdapterError("Incomplete public HTML", "parse")
     root = PublisherHTML(text).root
     title = " ".join(n.text() for n in nodes(root, "title")).lower()
     if re.match(
@@ -142,7 +139,11 @@ def document_root(text, complete=True):
         r"checking your browser|verify you are human",
         title,
     ):
-        raise AdapterError("Publisher access challenge", "access")
+        raise Blocked("Publisher access challenge")
+    if complete and not re.search(
+        r"</body\s*>\s*</html\s*>\s*(?:<!--[\s\S]*?-->\s*)*$", text, re.I
+    ):
+        raise AdapterError("Incomplete public HTML", "parse")
     return root
 
 
@@ -402,6 +403,14 @@ def application_deadline(text):
         r"(?:od\s+" + opening_date + r"\s*do\s+)?"
         r"(?:zakljucno\s+(?:s|do)\s+|do\s+|istjece\s+)?"
         r"|natjecaj (?:je )?otvoren do\s+"
+        r"|natjecanje traje do\s+"
+        r"|prijave(?: za [^.!?]{1,90}?)?(?: i preporuke)?\s+"
+        r"moraju biti (?:primljene|zaprimljene)\s+(?:najkasnije\s+)?do\s+"
+        r"(?:ponoci\s+)?"
+        r"|prijavni obrazac[^.!?]{0,100}?potrebno je poslati"
+        r"[^.!?]{0,120}?\b(?:e-mail|email)\s+"
+        r"[\w+-]+(?:\.[\w+-]+)*@\s*(?:remove-this\.\s*)?"
+        r"[\w-]+(?:\.[\w-]+)+\s+do zakljucno\s+"
         r"|(?:se mogu|mogu se|mozete) prijaviti do\s+"
         r"|prijave (?:na natjecaj )?zaprimaju se zakljucno s\s+"
         r"|rok za dostavu prijava:\s*(?:kandidati|studenti|prijavitelji)"
@@ -417,7 +426,7 @@ def application_deadline(text):
         + opening_date
         + r"\s*(?:godine\s+)?(?:i traju\s+)?do\s+"
         r"|prijav(?:u|nu dokumentaciju)\b[^.!?]{0,140}?"
-        r"najkasnije\s+(?:zakljucno\s+s|do)\s+)"
+        r"najkasnije\s+(?:zakljucno\s+s|do)\s+(?:ponoci\s+)?)"
         r"(?:\d{1,2}\.\s*[a-z]+\s+(?:tj\.|odnosno|ili)\s+)?"
         + date
     )
@@ -756,39 +765,66 @@ def parse_research(root):
     return records
 
 
-def discover_calls(client, seed, category):
+def discover_calls(client, seed, category, errors):
     """Reconcile a moving archive with one complete, paced rescan."""
-    for attempt in range(2):
-        cards = scan_calls(client, seed, category)
-        if cards is not None:
-            return cards
-        print("Pagination changed", seed, "attempt", attempt + 1)
-    raise AdapterError("Incomplete listing pagination: " + seed)
+    cards, gaps, changed = scan_calls(client, seed, category)
+    if gaps or not changed:
+        errors.extend(gaps)
+        return cards
+    print("Pagination changed", seed)
+    current, gaps, changed = scan_calls(client, seed, category)
+    if not gaps and not changed:
+        return current
+    errors.extend(gaps or [seed])
+    cards.update(current)
+    return cards
 
 
 def scan_calls(client, seed, category):
     pending, seen, cards = [seed], set(), {}
     listed_urls = set()
     advertised_total = None
-    while pending:
-        url = pending.pop(0)
-        if url in seen:
-            continue
-        seen.add(url)
+    changed = False
+    gaps = []
+    delayed = []
+    while pending or delayed:
+        if pending:
+            url = pending.pop(0)
+            if url in seen:
+                continue
+            seen.add(url)
+        else:
+            url = delayed.pop(0)
+            client.delayed.add(url)
+            print("Rechecking listing", url)
         try:
             root = read_html(client, url)
-        except Unavailable as error:
+        except (Unavailable, AdapterError, UnicodeError) as error:
             print("Unavailable listing", url, error)
-            return None
+            if isinstance(error, access.Interrupted) and url not in client.delayed:
+                delayed.append(url)
+                continue
+            gaps.append(url)
+            continue
         items = nodes(root, class_name="news-list-item")
         if not items:
-            raise AdapterError("Missing call listing: " + url, "parse")
+            print("Missing call listing", url)
+            gaps.append(url)
         for item in items:
             links = [
                 n for n in nodes(item, "a") if n.text() and n.text() != "više"
             ]
-            link = one(links, "call title link")
-            target = public_url(urllib.parse.urljoin(url, link.attrs["href"]))
+            try:
+                link = one(links, "call title link")
+                if not link.attrs.get("href"):
+                    raise AdapterError("Missing card URL")
+                target = public_url(
+                    urllib.parse.urljoin(url, link.attrs["href"])
+                )
+            except AdapterError as error:
+                print("Incomplete card", url, error)
+                gaps.append(url)
+                continue
             listed_urls.add(target)
             title = link.text()
             if re.search(
@@ -805,12 +841,17 @@ def scan_calls(client, seed, category):
                 if advertised_total is not None and advertised_total != int(
                     total[1]
                 ):
-                    return None
+                    changed = True
                 advertised_total = int(total[1])
             for link in nodes(box, "a"):
-                target = public_url(
-                    urllib.parse.urljoin(url, link.attrs.get("href", ""))
-                )
+                try:
+                    target = public_url(
+                        urllib.parse.urljoin(url, link.attrs.get("href", ""))
+                    )
+                except AdapterError as error:
+                    print("Incomplete pagination link", url, error)
+                    gaps.append(url)
+                    continue
                 if (
                     target.startswith(seed)
                     and target not in seen
@@ -818,12 +859,12 @@ def scan_calls(client, seed, category):
                 ):
                     pending.append(target)
     if advertised_total is not None and len(listed_urls) != advertised_total:
-        return None
+        changed = True
     print(
         f"Listing {seed}: {len(seen)} pages, {len(listed_urls)} identities",
         file=sys.stderr,
     )
-    return cards
+    return cards, gaps, changed
 
 
 def notice_blocks(content):
@@ -1266,9 +1307,13 @@ def course_end(text, title=""):
             direct = direct or bool(re.fullmatch(
                 r"\s*(?:[a-z]+[- ]?){1,6}\s*\([a-z]+\)\s*", intro
             ))
+        # A range can consume "od" as part of its opening date.
+        period = r"\bu razdoblju(?:\s+od)?\s*$"
         delivery = re.search(
             r"(?:odrzav|odrzat|odrzati|organizir|termin|datumi|"
             r"pohadan|izvod|odvij|trajanju|ostvariti se|"
+            r"(?:sudjelov\w*|organizir\w*|edukacij\w*)"
+            r"[^.!?]{0,65}" + period + r"|"
             r"ljetn[a-z]* skol[a-z]*|summer school|summer program|"
             r"winter school|tecaj|radionic|course dates|attendance|"
             r"programi|program traje|u ciklusima|"
@@ -1287,12 +1332,17 @@ def course_end(text, title=""):
                 r"organizir\w*[^.!?]{0,40}\b(?:skol\w*|tecaj\w*|course))"
                 r"[^.!?]{0,60}$", lead
             )
-            if not delivery or re.search(
+            if not delivery:
+                continue
+        if match["end_day"] or re.search(period, lead):
+            clause = re.split(r"[.!?]", lead)[-1]
+            if re.search(
                 r"prijav|registrac|upis|rok|deadline|application|registration",
-                re.split(r"[.!?]", lead)[-1],
+                clause,
             ):
                 continue
         if not (delivery or direct or re.match(
+            r"\.?\s*odrzat ce se\b|"
             r"\.?\s*organizir[a-z]*\s+(?:ljetn|zimsk|tecaj|"
             r"[“\"]?kosovo international summer academy)", following
         )):
@@ -1334,6 +1384,12 @@ def course_end(text, title=""):
             end = (end.replace(day=28) + timedelta(days=4)).replace(day=1)
             end -= timedelta(days=1)
         dates.append(end)
+    # A year alone bounds delivery only when it dates the actual schools.
+    for year in re.findall(
+        r"\borganizir\w*\s+(?:\w+\s+)?(?:ljetn\w*|zimsk\w*)\s+"
+        r"skol\w*\s+u\s+(20\d{2})\.\s*godini\b", normalized
+    ):
+        dates.append(datetime(int(year), 12, 31).date())
     return max(dates, default=None)
 
 
@@ -1748,14 +1804,21 @@ def get_data(client):
             errors.append(url)
     calls = {}
     for seed, category in LISTINGS.items():
-        try:
-            cards = discover_calls(client, seed, category)
-        except (Unavailable, AdapterError, UnicodeError) as error:
-            print("Incomplete archive", seed, error)
-            errors.append(seed)
-            continue
+        cards = discover_calls(client, seed, category, errors)
         for url, item in cards.items():
             calls.setdefault(url, item)
+    delayed = collect_notices(client, calls, records, documents, errors)
+    print(f"Queued {len(documents)} document references")
+    print(
+        f"Discovered {len(faculties)} faculty pages and {len(calls)} notices",
+        file=sys.stderr,
+    )
+    return parse_inventory(records), documents, errors, delayed
+
+
+def collect_notices(client, calls, records, documents, errors):
+    """Keep transient misses for one paced read in the document job."""
+    delayed = {}
     for url, (_, category) in sorted(calls.items()):
         try:
             root = read_html(client, url, False)
@@ -1773,8 +1836,12 @@ def get_data(client):
             ended = ended_mobility(body)
             edition_ended = ended_cycle(heading)
             if category in ("training", "internships") or re.search(
-                r"(?:odrz\w*|odvij\w*|izvod\w*|pohad\w*|organizir\w*)"
-                r"[^.!?]{0,60}\bod \d{1,2}\.", folded(body)
+                r"(?:odrz\w*|odvij\w*|izvod\w*|pohad\w*|organizir\w*|"
+                r"tecaj\w*)[^.!?]{0,60}\bod \d{1,2}\."
+                r"|(?:sudjelov\w*|organizir\w*|edukacij\w*)"
+                r"[^.!?]{0,65}\bu razdoblju od \d{1,2}\."
+                r"|\bod \d{1,2}\.\s*do \d{1,2}\.\s*[a-z]+\s*"
+                r"20\d{2}\.\s*odrzat ce se\b", folded(body)
             ):
                 end = course_end(body, heading)
                 for offer in offers:
@@ -1801,15 +1868,11 @@ def get_data(client):
             records.extend(offers)
         except (Unavailable, AdapterError, UnicodeError) as error:
             print("Incomplete notice", url, error)
-            errors.append(url)
-    print(f"Queued {len(documents)} document references")
-    if errors:
-        raise AdapterError(f"{len(errors)} incomplete resources: {errors[0]}")
-    print(
-        f"Discovered {len(faculties)} faculty pages and {len(calls)} notices",
-        file=sys.stderr,
-    )
-    return parse_inventory(records), documents
+            if isinstance(error, access.Interrupted) and url not in client.delayed:
+                delayed[url] = calls[url]
+            else:
+                errors.append(url)
+    return delayed
 
 
 def parse_inventory(records):
