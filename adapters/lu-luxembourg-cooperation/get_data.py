@@ -9,6 +9,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.request import Request
+import zlib
 
 from common import rate_limit, timing
 from common.http_access import Client, USER_AGENT
@@ -96,7 +97,12 @@ class Publisher(Client):
                         raise Blocked(f"Publisher challenge at {path}")
                     body = response.read()
                     if body.startswith(b"\x1f\x8b"):
-                        body = gzip.decompress(body)
+                        try:
+                            body = gzip.decompress(body)
+                        except (EOFError, zlib.error) as error:
+                            raise RuntimeError(
+                                f"{path} invalid gzip response"
+                            ) from error
                     if re.search(
                         rb"cf-chl-|verify (?:that )?you are human|"
                         rb"access denied|request (?:has been )?blocked|"
@@ -199,71 +205,105 @@ def one(nodes, description):
     return nodes[0]
 
 
-def page(client, url):
+def page(client, url, failures):
     document, _ = client.get(url, inventory=True)
     if not re.search(r"</body\s*>\s*</html\s*>\s*$", document, re.I):
         raise ValueError(f"Incomplete HTML at {urlsplit(url).path}")
     parsed = PublicHTML(document)
     root = one([n for n in parsed.root.walk() if n.tag == "main"], "main")
-    root.application_links = set(links(root, url))
+    root.application_links = set(links(root, url, failures))
     for node in parsed.root.walk():
         if node.tag == "ul" and node.attrs.get("id") == "localnav":
-            root.application_links.update(links(node, url, native=True))
+            root.application_links.update(
+                links(node, url, failures, native=True)
+            )
     root.application_links.discard(url)
-    root.next_pages = list(pagination(parsed.root, url))
+    root.next_pages = list(pagination(parsed.root, url, failures))
     return root
 
 
-def links(root, parent, native=False):
+def resolve(parent, href, failures, next_page=False):
+    """Keep a broken reference local to its link and omit queries from errors."""
+    path = urlsplit(parent).path
+    if not href or not href.strip():
+        failures.append(f"Missing link at {path}")
+        return None
+    try:
+        url = urldefrag(urljoin(parent, href)).url
+    except ValueError:
+        failures.append(f"Invalid link at {path}")
+        return None
+    if next_page and url == parent:
+        failures.append(f"Repeated pagination target at {path}")
+        return None
+    return url
+
+
+def links(root, parent, failures, native=False):
     """Follow native application links, including permitted query strings."""
     base = urlsplit(CALLS).path
     for node in root.walk():
         if node.tag != "a" or not node.attrs.get("href"):
             continue
-        url = urldefrag(urljoin(parent, node.attrs["href"])).url
+        url = resolve(parent, node.attrs["href"], failures)
+        if url is None:
+            continue
         path = urlsplit(url).path
         if path == base or path.startswith(base.removesuffix(".html") + "/"):
             yield url
         elif native and parent != HUB and url != HUB:
-            raise ValueError("Unrecognised application subsection")
+            failures.append(
+                f"Unrecognised subsection at {urlsplit(parent).path}"
+            )
 
 
-def pagination(root, parent):
+def disabled(node):
+    return (node.attrs.get("aria-disabled") or "").lower() == "true"
+
+
+def pagination(root, parent, failures):
     """Use rel=next and numbered page links inside native pagers."""
     for node in root.walk():
-        rel = node.attrs.get("rel", "").split()
-        if node.tag in ("a", "link") and "next" in rel:
-            if not node.attrs.get("href"):
-                raise ValueError("Missing next page URL")
-            yield urldefrag(urljoin(parent, node.attrs["href"])).url
-        classes = node.attrs.get("class", "")
+        rel = (node.attrs.get("rel") or "").split()
+        if node.tag in ("a", "link") and "next" in rel and not disabled(node):
+            url = resolve(
+                parent, node.attrs.get("href"), failures, next_page=True
+            )
+            if url:
+                yield url
+        classes = node.attrs.get("class") or ""
         if not re.search("pagination|pager", classes, re.I):
             continue
         for link in node.walk():
-            if link.tag != "a" or not link.attrs.get("href"):
+            if link.tag != "a" or disabled(link):
                 continue
-            if link.text().isdigit() or re.search(
-                r"\bnext\b", link.text(), re.I
-            ):
-                yield urldefrag(urljoin(parent, link.attrs["href"])).url
+            if "next" in (link.attrs.get("rel") or "").split():
+                continue
+            label = link.text()
+            is_next = bool(re.search(r"\bnext\b", label, re.I))
+            href = link.attrs.get("href")
+            if is_next or (label.isdigit() and href):
+                url = resolve(parent, href, failures, next_page=is_next)
+                if url and url != parent:
+                    yield url
 
 
 def get_data(client):
     """Read the permitted programme and application inventory."""
-    hub = page(client, HUB)
+    failures = []
+    hub = page(client, HUB, failures)
     if CALLS not in hub.application_links:
-        raise ValueError("Missing application navigation")
+        failures.append("Missing application navigation")
     pending = sorted(hub.application_links) + hub.next_pages
     pages = {}
-    failures = []
-    visited = set()
+    visited = {HUB}
     while pending:
         url = pending.pop(0)
         if url in visited:
             continue
         visited.add(url)
         try:
-            root = page(client, url)
+            root = page(client, url, failures)
         except Blocked:
             raise
         except (OSError, HTTPException, RuntimeError, ValueError) as error:
@@ -274,9 +314,9 @@ def get_data(client):
             continue
         pages[url] = root
         pending.extend(sorted(root.application_links))
-        if url in root.next_pages:
-            raise ValueError("Repeated pagination target")
         pending.extend(root.next_pages)
     if failures:
-        raise RuntimeError("Incomplete inventory: " + ", ".join(failures))
+        raise RuntimeError(
+            "Incomplete inventory: " + ", ".join(dict.fromkeys(failures))
+        )
     return hub, pages
