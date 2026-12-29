@@ -21,9 +21,13 @@ The eligibility page excludes 4U Alliance and international dual degrees.
 The two public HTML pages supply the dates and criteria.
 
 The cutoff year identifies each cycle. Date-only deadlines run through
-23:59:59 in Europe/Madrid. The formatter excludes elapsed deadlines,
-retains discovery timestamps and advances the change timestamp only when
-content changes. Missing essential evidence fails the refresh.
+23:59:59 in Europe/Madrid. After a complete scan, the shared writer keeps
+previously published cycles as expired for six calendar months after their
+deadline, even if they disappear from the calendar. A revised deadline
+for the same cycle takes precedence. The published count includes retained
+cycles. The formatter skips unseen past cycles, preserves discovery times
+and advances the change timestamp only when content changes. Missing
+essential evidence fails the refresh.
 
 The shared budget uses a 12.2-second completion gap and a 30-second
 inventory gap, with stronger publisher limits taking priority. The Action

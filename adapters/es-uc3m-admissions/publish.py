@@ -128,7 +128,10 @@ def _windows(calendar):
 
 def _record(start, deadline, checked):
     closing = datetime.combine(deadline, clock_time(23, 59, 59), MADRID)
-    status = "open" if start <= checked.date() <= deadline else "unknown"
+    if deadline < checked.date():
+        status = "expired"
+    else:
+        status = "open" if start <= checked.date() else "unknown"
     return {
         "id": f"{SOURCE}-early-admission-{deadline.year}",
         "title": "UC3M international undergraduate early admission",
@@ -183,10 +186,12 @@ def format_records(pages, previous, observed_at):
     records = []
     windows, closed = _windows(calendar)
     for year, (start, deadline) in windows.items():
-        if year in closed or deadline < checked.date():
+        if year in closed and deadline >= checked.date():
             continue
         record = _record(start, deadline, checked)
         prior = old.get(record["id"], {})
+        if record["status"] == "expired" and not prior:
+            continue
         content = {k: v for k, v in prior.items() if k not in timestamps}
         changed = content != record
         record.update(
@@ -198,7 +203,7 @@ def format_records(pages, previous, observed_at):
         )
         records.append(record)
     print(f"Windows {len(windows)}, excluded {len(windows) - len(records)}, "
-          f"current {len(records)}")
+          f"submitted {len(records)}")
     return records
 
 
@@ -223,4 +228,7 @@ def publish(baseline, previous, records, state, message, attempt, timing):
     files = {"metadata.json": metadata}
     if success:
         files["data.json"] = records
-    print("Published", data_source.commit(SOURCE, baseline, files))
+        revision = data_source.commit(SOURCE, baseline, files, date_zone=MADRID)
+        print(f"Published {revision}, records {files['metadata.json']['record_count']}")
+    else:
+        print("Published metadata", data_source.commit(SOURCE, baseline, files))
