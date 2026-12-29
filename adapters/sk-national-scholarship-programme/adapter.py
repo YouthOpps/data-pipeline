@@ -198,7 +198,7 @@ def check_legal_restrictions(article):
         r"|automatizovaný zber|ďalšie šírenie)"
     )
     subject = (
-        r"(?: of (?:this |the |our |saia |website |public )*"
+        r"(?: of (?:any |this |the |our |saia |website |public )*"
         r"(?:data|content|information|pages|materials|website)"
         r"| (?:údajov|informácií|obsahu))?"
     )
@@ -206,10 +206,11 @@ def check_legal_restrictions(article):
         r"(?:strictly |expressly )?"
         r"(?:prohibited|forbidden|not (?:allowed|permitted)|zakázan[ýéá])"
     )
+    ban = r"(?:prohibit(?:s|ed)?|forbid(?:s)?|zakazuje sa|je zakázané)"
     restriction = re.compile(
         rf"\b{activity}{subject}(?: (?:and|or|a|alebo) {activity}{subject})? "
         rf"(?:is |are |je |sú ){prohibition}\b"
-        rf"|\b(?:prohibit(?:s|ed)?|forbid(?:s)?|zakazuje sa|je zakázané) "
+        rf"|\b{ban} "
         rf"(?:any |all )?{activity}\b"
         r"|\b(?:must not|may not|do not|cannot|are not permitted to) "
         r"(?:scrape|redistribute|automatically collect|"
@@ -217,7 +218,11 @@ def check_legal_restrictions(article):
     )
     for clause in re.split(r"[.!?;]+", article.text().casefold()):
         clause = clause.strip()
-        if not restriction.search(clause):
+        # An unfamiliar qualifier can obscure the scope of an explicit ban.
+        if not restriction.search(clause) and not (
+            re.search(rf"\b{activity}\b", clause)
+            and re.search(rf"\b(?:{prohibition}|{ban})\b", clause)
+        ):
             continue
         # Clause 5 permits attributed, timestamped noncommercial distribution.
         if re.fullmatch(
@@ -1563,7 +1568,17 @@ def check_robots(url):
     parsed = urllib.parse.urlsplit(url)
     origin = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
     if origin not in _ROBOTS:
-        _ROBOTS[origin] = fetch_source(origin + "/robots.txt", robots=True)
+        try:
+            _ROBOTS[origin] = fetch_source(origin + "/robots.txt", robots=True)
+        except AdapterError as error:
+            # An unresolved policy cannot be treated as a missing listing.
+            if error.stage != "fetch":
+                raise
+            raise AdapterError(
+                f"Cannot verify robots.txt for {origin}: {safe_error(error)}",
+                "access",
+                error.status,
+            ) from error
     text = _ROBOTS[origin]
     groups, group = [], {"agents": [], "rules": [], "delay": 0}
     for line in text.splitlines():
