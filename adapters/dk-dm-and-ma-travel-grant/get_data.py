@@ -8,6 +8,7 @@ import re
 import urllib.parse
 
 from common.robots import Blocked
+from .access import PublisherDeferred
 
 SOURCE_ID = "dk-dm-and-ma-travel-grant"
 SOURCE_URL = "https://dm.dk/students/membership/travel-grant/"
@@ -92,7 +93,8 @@ def nodes(node, tag=None, class_name=None):
         for n in node.walk()
         if (tag is None or n.tag == tag)
         and (
-            class_name is None or class_name in n.attrs.get("class", "").split()
+            class_name is None
+            or class_name in (n.attrs.get("class") or "").split()
         )
     ]
 
@@ -182,7 +184,7 @@ def content_blocks(root):
             "button",
         ) or node.attrs.get("role") == "complementary":
             return
-        if node.attrs.get("id", "").startswith(
+        if (node.attrs.get("id") or "").startswith(
             ("accordion--tulemused", "warning-modal")
         ):
             return
@@ -250,6 +252,8 @@ LEGACY_ROUTES = {
 
 
 def own_url(value, base):
+    if re.search(r"[\s\x00-\x1f\x7f]|%(?![\da-fA-F]{2})", value):
+        raise ValueError("Malformed link")
     parsed = urllib.parse.urlsplit(urllib.parse.urljoin(base, value))
     if (
         parsed.scheme != "https"
@@ -269,19 +273,32 @@ def own_url(value, base):
     )
 
 
-def discovery_links(root, url):
+MEMBERSHIP_PATHS = ("/students/membership/", "/studerende/medlemskab/")
+
+
+def discovery_links(root, url, failures):
     """Follow both languages' member hubs and their programme detail links."""
     for link in nodes(root, "a"):
-        target = own_url(link.attrs.get("href", ""), url)
+        href = (link.attrs.get("href") or "").strip()
+        if not href:
+            continue
+        try:
+            target = own_url(href, url)
+        except ValueError:
+            try:
+                path = urllib.parse.urlsplit(urllib.parse.urljoin(url, href)).path
+            except ValueError:
+                path = href
+            if path.startswith(MEMBERSHIP_PATHS):
+                failures.append(f"Invalid programme link at {url}")
+            continue
         if not target:
             continue
         path = urllib.parse.urlsplit(target).path
         if path == "/students/membership/":
             # This is the membership signup redirect, not a programme hub.
             continue
-        membership = path.startswith(
-            ("/students/membership/", "/studerende/medlemskab/")
-        )
+        membership = path.startswith(MEMBERSHIP_PATHS)
         excluded = re.search(
             r"insurance|forsikring|membership-dues|kontingent|kontante|"
             r"financial|bank|meld-dig|join|mentorliste|studiekunde|"
@@ -326,30 +343,43 @@ def read_pages(client):
                 raise ValueError("Incomplete HTML")
             root = PublisherHTML(document).root
             check_access(root)
-            main = main_content(root)
-            if not main.text():
-                raise ValueError("Empty programme page")
-        except Blocked:
+        except (Blocked, PublisherDeferred):
             raise
-        except (RuntimeError, ValueError) as error:
+        except (RuntimeError, ValueError, LookupError) as error:
             failures.append(f"{url}: {error}")
             continue
         pages[url] = root
+        try:
+            main = main_content(root)
+            if not main.text():
+                raise ValueError("Empty programme page")
+        except ValueError as error:
+            failures.append(f"{url}: {error}")
+            main = root
         for link in nodes(main, "a") + nodes(root, "link"):
-            if "next" not in link.attrs.get("rel", "").split():
+            if "next" not in (link.attrs.get("rel") or "").lower().split():
                 continue
-            href = link.attrs.get("href", "").strip()
-            target = own_url(href, url) if href else None
-            if not target:
-                raise ValueError(f"Invalid continuation at {url}")
+            href = (link.attrs.get("href") or "").strip()
+            disabled = "disabled" in link.attrs or (
+                (link.attrs.get("aria-disabled") or "").lower() == "true"
+            )
+            if disabled and href in ("", "#"):
+                continue
+            try:
+                target = own_url(href, url) if href else None
+            except ValueError:
+                target = None
+            if not target or target == url:
+                failures.append(f"Invalid continuation at {url}")
+                continue
             continuations.add(url, target)
             if target not in pages and target not in pending:
                 pending.append(target)
-        for target in discovery_links(root, url):
+        for target in discovery_links(root, url, failures):
             if target not in pages and target not in pending:
                 pending.append(target)
     if failures:
-        raise RuntimeError("Incomplete scan: " + "; ".join(failures))
+        raise RuntimeError("Incomplete scan: " + "; ".join(dict.fromkeys(failures)))
     try:
         continuations.prepare()
     except CycleError as error:
@@ -441,9 +471,7 @@ def parse_inventory(pages):
     groups = {}
     for url, root in pages.items():
         path = urllib.parse.urlsplit(url).path
-        if not path.startswith(
-            ("/students/membership/", "/studerende/medlemskab/")
-        ):
+        if not path.startswith(MEMBERSHIP_PATHS):
             continue
         blocks = programme_blocks(root)
         title = next(text for tag, text in blocks if tag == "h1")
