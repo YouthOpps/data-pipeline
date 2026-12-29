@@ -9,7 +9,7 @@ import sys
 from common import data_source, timing
 from common.robots import Blocked
 from get_data import AdmissionsClient, get_data
-from publish import format_records, metadata, SOURCE_ID
+from publish import CLOSING_ZONE, format_records, metadata, SOURCE_ID
 
 ARTIFACT = 'gr-auth-msen-admissions-timing'
 
@@ -68,8 +68,12 @@ def publish(folder):
     if success:
         files['data.json'] = result['records']
     if success or (baseline['files'] and details.get('last_success_at')):
-        revision = data_source.commit(SOURCE_ID, baseline, files)
-        print(f'{details["state"]}: {revision}')
+        revision = data_source.commit(
+            SOURCE_ID, baseline, files,
+            date_zone=CLOSING_ZONE if success else None,
+        )
+        print(f'{details["state"]}: {revision}, '
+              f'records {files["metadata.json"]["record_count"]}')
     if not success:
         raise SystemExit(details['message'])
 
