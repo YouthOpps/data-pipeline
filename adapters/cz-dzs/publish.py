@@ -1,4 +1,4 @@
-"""Filter expired offers and preserve publication history."""
+"""Format DZS offers and preserve publication history."""
 
 from datetime import datetime
 import re
@@ -12,9 +12,14 @@ def format_records(records, old, attempt, checked):
     result = []
     seen = set()
     for record in records:
-        if record["status"] == "expired":
-            continue
         key = record["id"]
+        before = prior.get(key, {})
+        if record["status"] == "expired":
+            if not before:
+                continue
+            record["deadline"] = record["deadline"] or before.get("deadline")
+            if not record["deadline"]:
+                continue
         if not key or key in seen:
             raise ValueError("Missing or duplicate DZS identity")
         seen.add(key)
@@ -32,7 +37,6 @@ def format_records(records, old, attempt, checked):
             value = datetime.fromisoformat(deadline)
             if value.tzinfo is None and deadline != value.date().isoformat():
                 raise ValueError("Ambiguous opportunity deadline")
-        before = prior.get(key, {})
         same = {k: v for k, v in before.items() if k not in temporal} == {
             k: v for k, v in record.items() if k not in temporal
         }

@@ -40,3 +40,15 @@ The inventory_at field is the last inventory completion in Unix seconds.
 The retry_at field covers physical pacing, cooldowns and quotas. Save
 timing before token creation. Only a complete scan replaces the source
 pair. Failures preserve the previous records and success timestamp.
+
+Retry transient fetch failures once under the same pacing rules. Continue
+scanning known permitted URLs after a local failure. Missing inventory pages
+and unresolved advertised details, including HTTP 404 or 410, prevent
+publication. Refusals, challenges and exhausted waits stop requests.
+
+On a complete scan, the shared writer retains previously published offers
+as expired for six calendar months after their deadline. Date-only deadlines
+use Europe/Prague and explicit timestamps keep their stated offset. A
+closed offer uses its last verified deadline if the current page omits it.
+A renewed offer replaces its earlier record. The published count includes
+retained history.
