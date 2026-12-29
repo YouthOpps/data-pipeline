@@ -29,7 +29,7 @@ class AccessRestriction(Blocked):
 
 
 class UnavailableResource(RuntimeError):
-    """A permitted document or search window exhausted its paced retry."""
+    """A permitted document or search window could not be read completely."""
 
 
 class Node:
@@ -265,7 +265,7 @@ def _parse_page(result, first):
             or result["SearchResultCount"] != len(items)
         ):
             raise ValueError()
-        ids, positions, descriptors = set(), [], []
+        positions, descriptors = [], []
         for offset, item in enumerate(items, first):
             field = "variant identity"
             descriptor = item["MatchedObjectDescriptor"]
@@ -273,14 +273,12 @@ def _parse_page(result, first):
             position = descriptor["PositionID"]
             if (
                 str(item["MatchedObjectId"]) != identity
-                or identity in ids
                 or not identity.strip()
                 or type(descriptor["ID"]) not in (int, str)
                 or type(item["MatchedObjectId"]) not in (int, str)
                 or not re.fullmatch(r"[a-z0-9]+", position)
             ):
                 raise ValueError()
-            ids.add(identity)
             positions.append(position)
             for key in ["PositionTitle", "PositionURI"]:
                 field = key
@@ -356,7 +354,8 @@ def _parse_page(result, first):
                 value = descriptor.get(key)
                 if value not in (None, ""):
                     datetime.fromisoformat(value.replace("Z", "+00:00"))
-            descriptors.append(descriptor)
+            field = "description links"
+            descriptors.append((descriptor, material(descriptor)))
         field = "PositionID order"
         if positions != sorted(positions):
             raise ValueError()
@@ -420,67 +419,73 @@ def _page(client, stats, first):
     return total, None
 
 
-def _frontier(client, stats):
+def _frontier(client, stats, known_total):
     """Scan all reachable windows and reject gaps or movement within a pass."""
     seen = {}
     total = None
+    scanned = 0
     first = 1
     overlap = []
     last_position = ""
     issue = None
     missing = []
-    while total is None or first <= total:
+    while True:
         count, descriptors = _page(client, stats, first)
         if count is not None:
             if total is None:
                 print(f"API inventory: {count} variants", flush=True)
+                total = count
             elif count != total:
                 issue = f"Job total changed at FirstItem={first}"
-            total = count
+                total = max(total, count)
+            known_total = total
         if descriptors is None:
             missing.append(first)
-            if total is None:
+            if known_total is None or first + 100 > known_total:
                 break
             overlap = []
             first += 97
             continue
-        boundary = [material(d) for d in descriptors[:len(overlap)]]
+        boundary = [facts for _, facts in descriptors[:len(overlap)]]
         if boundary != overlap:
             issue = f"Job overlap changed at FirstItem={first}"
-        for descriptor in descriptors[len(overlap):]:
+        for descriptor, facts in descriptors[len(overlap):]:
             identity = str(descriptor["ID"])
             position = descriptor["PositionID"]
-            if identity in seen or position < last_position:
-                issue = f"Repeated variant or unstable order at FirstItem={first}"
-            seen[identity] = descriptor
+            if position < last_position:
+                issue = f"Unstable order at FirstItem={first}"
+            if identity in seen and seen[identity][1] != facts:
+                issue = f"Conflicting variant at FirstItem={first}"
+            seen.setdefault(identity, (descriptor, facts))
+            scanned += 1
             stats["records_read"] += 1
             last_position = position
-        if first + len(descriptors) > total:
+        if first + 100 > total:
             break
-        overlap = [material(d) for d in descriptors[-3:]]
+        overlap = [facts for _, facts in descriptors[-3:]]
         first += 97
     if missing:
-        raise ValueError(f"Unresolved /search FirstItem offsets: {missing}")
-    if issue or len(seen) != total:
-        raise ValueError(issue or "Incomplete youth vacancy inventory")
-    return seen
+        issue = f"Unresolved /search FirstItem offsets: {missing}"
+    elif not issue and scanned != total:
+        issue = "Incomplete youth vacancy inventory"
+    return known_total, seen, issue
 
 
 def get_data(api, stats):
     """Require two consecutive complete, matching inventories after rotation."""
     previous = None
+    known_total = None
     for attempt in range(4):
-        try:
-            confirmed = _frontier(api, stats)
-        except ValueError as error:
-            print(f"Traversal {attempt + 1}: {error}", flush=True)
+        known_total, confirmed, issue = _frontier(api, stats, known_total)
+        if issue:
+            print(f"Traversal {attempt + 1}: {issue}", flush=True)
             if attempt == 3:
-                raise
+                raise ValueError(issue)
             previous = None
             continue
         if previous is not None and previous.keys() == confirmed.keys() and all(
-            material(row) == material(confirmed[key])
-            for key, row in previous.items()
+            facts == confirmed[key][1]
+            for key, (_, facts) in previous.items()
         ):
             break
         if previous is not None:
@@ -489,7 +494,7 @@ def get_data(api, stats):
     else:
         raise ValueError("No matching complete job inventories")
     by_position = {}
-    for descriptor in confirmed.values():
+    for descriptor, _ in confirmed.values():
         by_position.setdefault(descriptor["PositionID"], []).append(descriptor)
     return [
         sorted(variants, key=lambda row: str(row["ID"]))

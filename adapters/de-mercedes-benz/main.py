@@ -1,6 +1,6 @@
 """Run Mercedes-Benz access, robots, collection and publication in Actions."""
 
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 import json
 import math
 import os
@@ -177,9 +177,13 @@ class PublisherClient(Client):
                     encoding = headers.get("Content-Encoding", "identity")
                     if encoding != "identity":
                         raise ValueError("Unsupported publisher response")
-                    body = response.read()
-                    if length is not None and len(body) != int(length):
-                        raise ValueError("Incomplete publisher response")
+                    try:
+                        body = response.read()
+                    except IncompleteRead as error:
+                        body = error.partial
+                        incomplete = True
+                    else:
+                        incomplete = length is not None and len(body) != int(length)
                     # Check even missing-policy and transient error bodies.
                     # Job description HTML inside normal JSON is not a gate.
                     text = body.decode("utf-8-sig", "replace")
@@ -188,6 +192,8 @@ class PublisherClient(Client):
                         text = _plain_robots(text)
                         body = text.encode("utf-8")
                     _check_response(text, inventory)
+                    if incomplete:
+                        raise IncompleteRead(body)
                     server_error = status in (500, 502, 503, 504)
                     transient = server_error
                     if not inventory and self.rules is not None:
@@ -215,6 +221,15 @@ class PublisherClient(Client):
                     raise Blocked(f"HTTP {status} at {route}") from None
                 if status == 429:
                     raise RuntimeError(f"HTTP 429 at {route}") from None
+                if (
+                    status == 200
+                    and self.rules is not None
+                    and isinstance(error, (TimeoutError, ConnectionError,
+                                           IncompleteRead))
+                ):
+                    raise UnavailableResource(
+                        f"{route} response failure: {type(error).__name__}"
+                    ) from None
                 if response is not None:
                     raise RuntimeError(
                         f"{route} response failure: {type(error).__name__}"
@@ -282,7 +297,10 @@ def _collect(result, timer):
                     raise
                 result["group_restriction"] = str(error)
                 print(f"Group path skipped: {error}", flush=True)
-            except (ValueError, RuntimeError) as error:
+            except ValueError as error:
+                gaps.append(urlsplit(url).path)
+                print(f"Invalid Group document: {error}", flush=True)
+            except RuntimeError as error:
                 if not re.match(r"HTTP (404|410) at ", str(error)):
                     raise
                 result["group_restriction"] = str(error)
