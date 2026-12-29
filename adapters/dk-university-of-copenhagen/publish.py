@@ -1,6 +1,7 @@
 """Format Copenhagen records and publish one atomic source update."""
 
 import json
+from zoneinfo import ZoneInfo
 
 from common import data_source
 from get_data import (
@@ -20,9 +21,9 @@ def format_records(records, previous):
     old = {item["id"]: item for item in previous}
     current = {}
     for record in records:
-        if record["status"] == "expired":
-            continue
         key = record["id"]
+        if record["status"] == "expired" and key not in old:
+            continue
         if key in current:
             raise ValueError("Duplicate opportunity identity")
         prior = old.get(key)
@@ -34,9 +35,7 @@ def format_records(records, previous):
                    for field in record.keys() - timestamps):
                 record["updated_at"] = prior["updated_at"]
         current[key] = record
-    print(f"Excluded {len(records) - len(current)} closed or expired")
-    removed = len(old.keys() - current.keys())
-    print(f"Retained {len(current)} records, removed {removed}")
+    print(f"Excluded {len(records) - len(current)} previously unseen expiries")
     return [current[key] for key in sorted(current)]
 
 
@@ -75,7 +74,7 @@ def publish(directory):
         records = result["records"]
         count = len(records)
         files["data.json"] = records
-        message = f"Complete refresh retains {count} records"
+        message = "Complete refresh"
     elif previous.get("last_success_at"):
         count = previous["record_count"]
         message = result["message"]
@@ -84,7 +83,11 @@ def publish(directory):
     files["metadata.json"] = metadata(
         previous, state, count, message, result["timing"]
     )
-    revision = data_source.commit(SOURCE_ID, baseline, files)
+    revision = data_source.commit(
+        SOURCE_ID, baseline, files,
+        date_zone=ZoneInfo("Europe/Copenhagen") if state == "success" else None,
+    )
+    count = files["metadata.json"]["record_count"]
     print(f"{state}: {count} records at {revision}")
     if state != "success":
         raise SystemExit(1)
