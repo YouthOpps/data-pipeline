@@ -38,14 +38,20 @@ def closing(post):
     return datetime.fromtimestamp(int(epoch), timezone.utc)
 
 
-def inventory(client, endpoint):
+def inventory(client, endpoint, missing):
     posts = {}
+    gaps = []
     page = pages = 1
     total = None
     while page <= pages:
-        body, headers = client.get(
-            f"{endpoint}?per_page=100&page={page}", inventory=True
-        )
+        try:
+            body, headers = client.get(
+                f"{endpoint}?per_page=100&page={page}", inventory=True
+            )
+        except Unavailable as error:
+            gaps.append(f"page {page}: {error}")
+            page += 1
+            continue
         batch = json.loads(body)
         count = int(headers["X-WP-Total"])
         last = int(headers["X-WP-TotalPages"])
@@ -62,13 +68,16 @@ def inventory(client, endpoint):
             posts[native_id] = post
         print(f"{endpoint}: {page}/{pages}, {len(batch)} entries", flush=True)
         page += 1
-    if len(posts) != total:
+    if len(posts) != total and not gaps:
         raise ValueError("Incomplete WordPress archive")
+    missing.extend(gaps)
     return posts
 
 
-def add_categories(client, rows):
-    taxonomy = inventory(client, API + "categories")
+def add_categories(client, rows, missing):
+    taxonomy = inventory(client, API + "categories", missing)
+    if missing:
+        return
     for row in rows:
         row["category_names"] = [
             text(taxonomy[key]["name"]) for key in row["categories"]
@@ -93,7 +102,8 @@ def detail(client, post):
 
 
 def get_data(client):
-    posts = inventory(client, POSTS)
+    missing = []
+    posts = inventory(client, POSTS, missing)
     now = datetime.now(timezone.utc)
     candidates = []
     elapsed = {}
@@ -106,7 +116,6 @@ def get_data(client):
     print(f"Archive: {len(posts)} posts, {len(elapsed)} expired, "
           f"{len(candidates)} candidates", flush=True)
     rows = []
-    missing = []
     for index, post in enumerate(candidates, 1):
         try:
             rows.append(detail(client, post))
@@ -115,8 +124,8 @@ def get_data(client):
         except Unavailable as error:
             missing.append(str(error))
         print(f"Article {index}/{len(candidates)}", flush=True)
-    if missing:
-        raise RuntimeError(f"{len(missing)} incomplete articles: {missing[0]}")
     if rows:
-        add_categories(client, rows)
+        add_categories(client, rows, missing)
+    if missing:
+        raise RuntimeError(f"{len(missing)} unresolved URLs: {missing[0]}")
     return rows, elapsed

@@ -23,8 +23,8 @@ root on PYTHONPATH.
    require public per-ID details, including canonical links, status, content,
    publication date, locations and category IDs. The category endpoint
    resolves all assigned labels. A direct HTTP 410 marks a removed post.
-   After an article 404, unresolved server error or repeated header timeout,
-   collection continues with later articles. Any unresolved gap or conflicting
+   After an isolated HTTP or transport failure, collection continues with
+   known pages and readable articles. Any unresolved gap or conflicting
    deadline prevents replacement of the last good snapshot.
 4. [Formatting](publish.py) checks article evidence for closed applications,
    elapsed windows and invitations. Explicit application cycles, academic

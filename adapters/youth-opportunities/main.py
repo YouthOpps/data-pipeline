@@ -81,43 +81,50 @@ class PublisherClient(Client):
             self.limiter.wait(inventory)
             print(f"GET {path} (attempt {attempt + 1})", flush=True)
             phase = "headers"
+            refusal = None
             try:
                 try:
                     response = self.opener.open(request, timeout=90)
                 except HTTPError as error:
                     response = error
                 with response:
-                    self.limiter.observe(response.status, response.headers)
                     phase = "body"
                     if response.status in (401, 403, 451):
-                        return response.status, response.headers, b""
-                    body = response.read()
-                    if body.startswith(b"\x1f\x8b"):
-                        body = gzip.decompress(body)
-                if (response.headers.get("cf-mitigated") == "challenge"
-                        or CHALLENGE.search(body)):
-                    raise Blocked(f"Publisher challenge at {path}")
+                        refusal = f"HTTP {response.status} at {path}"
+                    elif response.headers.get("cf-mitigated") == "challenge":
+                        refusal = f"Publisher challenge at {path}"
+                    self.limiter.observe(response.status, response.headers)
+                    if not refusal:
+                        body = response.read()
+                        if body.startswith(b"\x1f\x8b"):
+                            body = gzip.decompress(body)
+                        if CHALLENGE.search(body):
+                            refusal = f"Publisher challenge at {path}"
+                if refusal:
+                    raise Blocked(refusal)
                 if not attempt and response.status in (429, 500, 502, 503, 504):
                     print(f"HTTP {response.status} {path}, paced retry",
                           flush=True)
                     continue
                 if response.status == 410 and re.fullmatch(POSTS + r"/\d+", url):
                     raise Gone(f"HTTP 410 at {path}")
-                if (self.rules is not None and not inventory
+                if (self.rules is not None
                         and (response.status in (404, 410)
                              or 500 <= response.status < 600)):
                     raise Unavailable(f"HTTP {response.status} at {path}")
                 return response.status, response.headers, body
             except (OSError, HTTPException) as error:
+                # Cleanup errors must not downgrade an observed refusal.
+                if refusal:
+                    raise Blocked(refusal) from error
                 reason = error.reason if isinstance(error, URLError) else error
                 message = f"{path} {phase}: {type(reason).__name__}"
                 print(message, flush=True)
-                if (phase == "headers" and attempt
-                        and isinstance(reason, TimeoutError)):
-                    raise Unavailable(message) from error
-                if (phase == "body" or attempt
-                        or isinstance(reason, ssl.SSLError)):
+                if isinstance(reason, ssl.SSLError) or (
+                        phase == "body" and response.status == 429):
                     raise RuntimeError(message) from error
+                if phase == "body" or attempt:
+                    raise Unavailable(message) from error
             finally:
                 self.limiter.complete(
                     inventory, transport_error=phase == "headers"
