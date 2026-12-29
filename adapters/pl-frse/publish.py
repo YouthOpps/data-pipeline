@@ -131,6 +131,14 @@ def format_records(records, old, attempt, checked):
     current = []
     for record in event_records(records, old, today):
         deadline = record.get("deadline")
+        if record.get("application_closed"):
+            print("Closed:", record["id"], record["title"])
+            before = prior.get(record["id"])
+            if before and (deadline or before.get("deadline")):
+                record["deadline"] = deadline or before["deadline"]
+                record["status"] = "expired"
+                current.append(record)
+            continue
         if deadline:
             if re.fullmatch(r"\d{4}-\d{2}-\d{2}", deadline):
                 expired = deadline < today
@@ -143,9 +151,6 @@ def format_records(records, old, attempt, checked):
                     record["status"] = "expired"
                     current.append(record)
                 continue
-        if record.get("application_closed"):
-            print("Closed:", record["id"], record["title"])
-            continue
         current.append(record)
     fresh_records(current, old, attempt, checked)
     return current
