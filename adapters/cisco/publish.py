@@ -172,6 +172,33 @@ def closed(card, deadline, reason):
     return record, reason
 
 
+def us_locations(job):
+    locations = job.get("jobLocation")
+    locations = locations if isinstance(locations, list) else [locations]
+    if not locations:
+        raise ValueError("Cisco job country is unassessed")
+    result = []
+    for location in locations:
+        if not isinstance(location, dict) or not isinstance(
+                location.get("address"), dict):
+            raise ValueError("Cisco job address missing")
+        address = location["address"]
+        country = address.get("addressCountry")
+        if isinstance(country, dict):
+            country = country.get("name")
+        if not isinstance(country, str) or not country.strip():
+            raise ValueError("Cisco job country is unassessed")
+        if country not in {
+                "United States of America", "United States", "US", "USA"
+        }:
+            continue
+        parts = [address.get(k) for k in ("addressLocality", "addressRegion")]
+        if any(v is not None and not isinstance(v, str) for v in parts):
+            raise ValueError("Cisco job locality is malformed")
+        result.append(", ".join([v for v in parts if v] + ["United States"]))
+    return result
+
+
 def parse_detail(text, card, now):
     root = Document(text).root
     job = None
@@ -198,6 +225,8 @@ def parse_detail(text, card, now):
             != "CISCISGLOBAL" + card["id"] + "EXTERNALENGLOBAL"):
         raise ValueError(f"Missing application identity for {card['id']}")
     if job is None:
+        if card["pending"]:
+            raise ValueError("Unresolved Cisco search location")
         if current.get("postingStatus") == "CLOSED":
             return closed(card, None, "closed")
         raise ValueError(f"Missing JobPosting for {card['id']}")
@@ -218,6 +247,8 @@ def parse_detail(text, card, now):
             detail.get("totalHits") != 1 or
             current.get("title") != title):
         raise ValueError("Cisco current application identity differs")
+    if card["pending"]:
+        card["locations"] = us_locations(job)
     deadline = timestamp(job.get("validThrough"), "closing date")
     if expired(deadline, now):
         if card["prior"]:
@@ -256,29 +287,8 @@ def parse_detail(text, card, now):
         raise ValueError(
             "Cisco application action missing or identity changed")
     # Inspect the advertised action only; no request is made to Workday.
-    locations = job.get("jobLocation")
-    locations = locations if isinstance(locations, list) else [locations]
-    us_locations = []
-    for location in locations:
-        if not isinstance(location, dict) or not isinstance(
-                location.get("address"), dict):
-            raise ValueError("Cisco job address missing")
-        address = location["address"]
-        country = address.get("addressCountry")
-        if isinstance(country, dict):
-            country = country.get("name")
-        if not isinstance(country, str) or not country.strip():
-            raise ValueError("Cisco job country is unassessed")
-        if country not in {
-                "United States of America", "United States", "US", "USA"
-        }:
-            continue
-        parts = [address.get(k) for k in ("addressLocality", "addressRegion")]
-        if any(v is not None and not isinstance(v, str) for v in parts):
-            raise ValueError("Cisco job locality is malformed")
-        us_locations.append(", ".join([v for v in parts if v] +
-                                      ["United States"]))
-    if not us_locations:
+    locations = card["locations"] if card["pending"] else us_locations(job)
+    if not locations:
         return excluded(card, deadline, "outside-united-states")
     posted = timestamp(job.get("datePosted"), "posting date")
     category = "internships" if re.search(r"\b(intern|internship|co[ -]op)\b",
@@ -300,7 +310,7 @@ def parse_detail(text, card, now):
         "published_at": posted,
         "host_countries": ["US"],
         "eligible_countries": [],
-        "location": "; ".join(sorted(set(us_locations))),
+        "location": "; ".join(sorted(set(locations))),
         "employer": "Cisco",
         "publisher_country": "US",
         "attribution": ATTRIBUTION,
@@ -340,8 +350,10 @@ def expired(value, now):
     return cutoff < now
 
 
-def format_records(details, previous):
+def format_records(inventory, previous):
     """Use one cutoff and keep original discovery and content change times."""
+    details, pending, missing_us = inventory
+    recovered = set()
     checked = utc_now()
     now = datetime.fromisoformat(checked.replace("Z", "+00:00"))
     old = {row["id"]: row for row in previous}
@@ -351,13 +363,15 @@ def format_records(details, previous):
     for key, (url, text, entry, sitemap) in sorted(details.items()):
         prior = old.get("cisco-" + key, {})
         card = {"id": key, "url": url, "entry": entry, "prior": prior,
-                "sitemap": sitemap}
+                "sitemap": sitemap, "pending": key in pending}
         try:
             record, reason = parse_detail(text, card, now)
         except (ValueError, KeyError, TypeError, AttributeError) as error:
             print("Cisco classification", key, type(error).__name__, flush=True)
             errors.append(key)
             continue
+        if key in pending and card["locations"]:
+            recovered.add(key)
         counts[reason] += 1
         if not record:
             continue
@@ -373,6 +387,9 @@ def format_records(details, previous):
     print("Classified", len(details), dict(counts), "retained", len(records))
     if errors:
         raise ValueError(f"Unresolved Cisco classifications: {len(errors)}")
+    if len(recovered) != missing_us:
+        print("Cisco US location checks", sorted(recovered), "expected", missing_us)
+        raise ValueError("Unreconciled Cisco US location coverage")
     return records
 
 
