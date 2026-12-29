@@ -12,6 +12,7 @@ import time
 import urllib.parse
 from urllib.error import HTTPError
 from urllib.request import Request
+import zlib
 
 from common import http_access, timing
 from common.rate_limit import _retry_delay
@@ -162,7 +163,7 @@ class Client(http_access.Client):
                         data = response.read()
                         if data.startswith(b"\x1f\x8b"):
                             data = gzip.decompress(data)
-                    except (OSError, HTTPException, EOFError) as error:
+                    except (OSError, HTTPException, EOFError, zlib.error) as error:
                         if status == 429:
                             # Preserve the cooldown even with an unreadable body.
                             data = b""
@@ -232,7 +233,7 @@ class Publisher:
                 client.check_robots(response)
             except (Blocked, ssl.SSLError):
                 raise
-            except (RuntimeError, OSError, HTTPException, EOFError,
+            except (RuntimeError, OSError, HTTPException, EOFError, zlib.error,
                     ValueError, LookupError) as error:
                 if isinstance(error, RuntimeError) and not re.match(
                     r"HTTP (?!429 )\d{3} at |Publisher redirect limit exceeded",
@@ -379,8 +380,8 @@ def archive(publisher, origin, kind, failures):
                 raise AdapterError("Empty archive page")
         except (Blocked, ssl.SSLError):
             raise
-        except (RuntimeError, OSError, HTTPException, EOFError, ValueError,
-                TypeError, LookupError) as error:
+        except (RuntimeError, OSError, HTTPException, EOFError, zlib.error,
+                ValueError, TypeError, LookupError) as error:
             if isinstance(error, RuntimeError) and str(error).startswith(
                 ("HTTP 429 ", "Publisher requests deferred ")
             ):
