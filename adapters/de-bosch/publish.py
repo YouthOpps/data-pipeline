@@ -46,7 +46,7 @@ def utc_now():
 
 
 def _date_zone(record):
-    """Resolve the closing day for current and previously published programmes."""
+    """Resolve the closing zone for current and historical programmes."""
     if "ZA" in record["host_countries"]:
         return ZoneInfo("Africa/Johannesburg")
     market = MARKETS.get(urlsplit(record["url"]).hostname)
@@ -266,19 +266,25 @@ def _summary(title, key, market, text):
     return " ".join(retained + [notice])
 
 
-def _records(rows, previous, checked):
+def _records(rows, previous, checked, gone):
     existing = {item["id"]: item for item in previous}
+    unresolved = {item["id"] for item in previous
+                  if item["url"] in gone and item["status"] != "expired"}
     records = []
     for row in rows:
         key, deadline = row["key"], row["deadline"]
-        if row["closed"] and not deadline:
-            continue
+        record_id = hashlib.sha256(f"{SOURCE}|{key}".encode()).hexdigest()[:24]
+        unresolved.discard(record_id)
+        old = existing.get(record_id, {})
+        if row["closed"]:
+            deadline = deadline or old.get("deadline")
+            if not deadline:
+                continue
         title = TITLES.get(key) or "Bosch " + row["name"]
         categories = _categories(key, title)
         hosts = HOSTS.get(row["market"], []) if key in TITLES and key != "students-bosch" else []
         if key == "za-learnership":
             hosts = ["ZA"]
-        record_id = hashlib.sha256(f"{SOURCE}|{key}".encode()).hexdigest()[:24]
         record = {
             "id": record_id, "title": title, "url": row["url"],
             "source": SOURCE, "source_url": ENTRY, "publisher_country": "DE",
@@ -286,19 +292,23 @@ def _records(rows, previous, checked):
             "summary": _summary(title, key, row["market"], row["context"]), "summary_language": "en",
             "category": categories[0], "categories": categories, "kind": "programme-overview",
             "host_countries": hosts, "eligible_countries": [], "deadline": deadline,
-            "status": "expired" if row["closed"] else "open" if row["open"] else "unknown",
+            "status": ("expired" if row["closed"]
+                       else "open" if row["open"] else "unknown"),
             "classification": {
                 "method": "bosch-programme-section", "status": "classified",
                 "evidence": [row["url"]],
             },
         }
-        old = existing.get(record_id, {})
         same = record == {key: value for key, value in old.items() if key not in TIMES}
         record.update(created_at=old.get("created_at", checked),
                       first_seen_at=old.get("first_seen_at", checked),
                       updated_at=old.get("updated_at", checked) if same else checked,
                       last_checked_at=checked, last_seen_at=checked)
         records.append(record)
+    if unresolved:
+        raise ValueError(
+            f"Missing pages left {len(unresolved)} programmes unresolved"
+        )
     return sorted(records, key=lambda item: item["id"])
 
 
@@ -309,7 +319,9 @@ def publish(outcome):
     if outcome["state"] == "success":
         try:
             previous = data_source.read(SOURCE, baseline, "data.json", [])
-            files["data.json"] = _records(outcome["rows"], previous, checked)
+            files["data.json"] = _records(
+                outcome["rows"], previous, checked, set(outcome["gone"])
+            )
         except Exception as error:
             outcome.update(state="failed", stage="format", error=str(error)[:250])
     success = outcome["state"] == "success"

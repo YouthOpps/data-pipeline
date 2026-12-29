@@ -9,7 +9,7 @@ import time
 from common import data_source
 from common.http_access import Blocked, Client
 from common.rate_limit import RateLimit
-from get_data import HUBS, SOURCE, get_data
+from get_data import HUBS, SOURCE, IncompleteMarket, get_data
 from publish import publish, utc_now
 
 
@@ -19,6 +19,8 @@ def collect():
     timer = RateLimit(previous.get("retry_at"), previous.get("rate_limit_strikes", 0))
     timer.collect_until = time.monotonic() + 50 * 60
     rows = []
+    gone = []
+    gaps = []
     scanned = 0
     result = {"baseline": baseline, "previous": previous, "attempt": utc_now()}
     stage = "http"
@@ -44,11 +46,19 @@ def collect():
                 client.rules.check(hub)
             print(f"robots.txt permits programme hubs at {client.host}", flush=True)
             stage = "get_data"
-            programmes, pages = get_data(client, market)
+            try:
+                programmes, pages, missing_urls = get_data(client, market)
+            except IncompleteMarket as error:
+                print(f"Incomplete inventory: {error}", flush=True)
+                gaps.append(str(error))
+                continue
             rows.extend(programmes)
+            gone.extend(missing_urls)
             scanned += pages
+        if gaps:
+            raise IncompleteMarket("; ".join(gaps))
         print(f"Scanned {scanned} pages, identified {len(rows)} programmes", flush=True)
-        result.update(rows=rows, state="success")
+        result.update(rows=rows, gone=gone, state="success")
     except Exception as error:
         result.update(state="blocked" if isinstance(error, Blocked) else "failed",
                       stage=stage, error=" ".join(str(error).split())[:250])
