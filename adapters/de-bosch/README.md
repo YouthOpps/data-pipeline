@@ -43,6 +43,12 @@ navigation, legal text or presentation do not by themselves reject a run.
    country site or vacancy portal is used to work around restrictions.
 3. [get_data](get_data.py) reads the directories, known public detail routes,
    relevant linked student or graduate pages and same-origin pagination.
+   A timeout response (408) or server error gets one paced retry. Local
+   page failures leave other permitted URLs scannable. A 404 or 410 can
+   remove an optional link from the scan. Publication requires independent
+   evidence for each previously current programme from that link. Missing
+   required pages and unresolved failures prevent publication. Refusals, challenges and
+   throttling stop collection immediately.
    The main content or document must reach its end. Each directory must have
    readable programme evidence, lead to such evidence within its own scope or
    explicitly list no programmes. A link alone cannot satisfy that requirement.
@@ -92,7 +98,10 @@ navigation, legal text or presentation do not by themselves reject a run.
    degree, grades, sponsorship, academic, experience and institute requirements over
    generic programme descriptions. Only explicit application availability
    establishes open status. A future deadline alone leaves status unknown.
-   Explicitly closed calls and expired application deadlines are excluded.
+   Closed calls and elapsed deadlines leave the current inventory. Previously
+   published calls with a confirmed deadline remain marked `expired` through
+   six calendar months after that deadline. An explicit closure without a
+   new deadline uses the previous verified deadline. Renewals take precedence.
    Date-only deadlines remain valid through the publisher's calendar day in
    India, Singapore and South Africa. For country-wide US and Canadian
    descriptions without a specified zone, use the latest ordinary country
@@ -111,6 +120,7 @@ the fallback starts at 30 minutes and doubles on repeated throttling.
 Collection has 50 minutes within a 60-minute job. The App token is created
 only after collection. The [writer](../../common/data_source.py) atomically
 commits the source's data.json and metadata.json on a complete refresh.
+The Actions summary reports the stored count, including retained expiries.
 Failures retain the last successful data and timestamp. Metadata distinguishes
 `success`, `failed` and `blocked` with website-compatible `success` or `fail`
 status. No past workflow receipts or page hashes are needed to start.

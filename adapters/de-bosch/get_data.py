@@ -561,6 +561,32 @@ def _row(key, market, page, context, name=None):
             "name": name, "deadline": deadline, "closed": closed, "open": accepting}
 
 
+class IncompleteMarket(ValueError):
+    """A coverage gap prevents publication but permits other markets to run."""
+
+
+def _read_page(client, url, inventory):
+    for attempt in range(2):
+        try:
+            body, _ = client.get(url, inventory=inventory)
+            return _Page(body, url)
+        except Blocked:
+            raise
+        except RuntimeError as error:
+            message = str(error)
+            if not attempt and re.match(r"HTTP (?:408|5\d\d) at ", message):
+                print(f"Retrying {message}", flush=True)
+                continue
+            # The client already retries transport errors. Leave cooldowns,
+            # exhausted budgets and other publisher-wide failures untouched.
+            if (re.match(r"HTTP (?!429)\d{3} at ", message)
+                    or (error.__cause__ is not None
+                        and " failed with " in message)
+                    or message == "Publisher redirect limit exceeded"):
+                raise IncompleteMarket(message) from error
+            raise
+
+
 def get_data(client, market):
     """Read one origin completely before the publisher budget moves to another."""
     hubs = HUBS[market]
@@ -573,6 +599,7 @@ def get_data(client, market):
     directories, expected_titles, navigation = {}, {}, {}
     reviewed = set(hubs) | set(paths)
     required = reviewed.copy()
+    gaps, gone = [], {}
     while pending:
         url, inventory = pending.popleft()
         if url in seen:
@@ -586,7 +613,7 @@ def get_data(client, market):
             continue
         print(f"Reading {market} {urlsplit(url).path}", flush=True)
         try:
-            body, _ = client.get(url, inventory=inventory)
+            page = _read_page(client, url, inventory)
         except Blocked as error:
             # Only a robots refusal on an optional linked redirect can be
             # skipped. An HTTP refusal or challenge must remain blocked.
@@ -594,11 +621,20 @@ def get_data(client, market):
                 raise
             print(f"Skipping optional redirect: {error}", flush=True)
             continue
+        except (ValueError, LookupError) as error:
+            seen.add(url)
+            path = urlsplit(url).path
+            print(f"Could not read {path}: {error}", flush=True)
+            if str(error) in (f"HTTP 404 at {path}", f"HTTP 410 at {path}"):
+                gone[url] = str(error)
+            else:
+                gaps.append(f"{path}: {error}")
+            continue
         seen.add(url)
-        page = _Page(body, url)
         text = " ".join(line for _, line in page.blocks)
         if not text:
-            raise ValueError(f"No readable programme information on {urlsplit(url).path}")
+            gaps.append(f"No readable programme data at {urlsplit(url).path}")
+            continue
         reviewed_navigation = _reviewed_navigation(page, reviewed)
         links = [
             (target, listing, mandatory, title)
@@ -623,14 +659,19 @@ def get_data(client, market):
                 expected_titles.setdefault(target, set()).add(title)
             accessible.append(target)
             pending.append((target, listing))
-        found, headings = _sections(page, market)
+        try:
+            found, headings = _sections(page, market)
+        except ValueError as error:
+            gaps.append(f"{urlsplit(url).path}: {error}")
+            continue
         advertised.update(headings)
         if (market == "africa" and url in hubs and "za-learnership" in headings
                 and "za-learnership" not in found):
             _log_learnership_scope(page)
         if url in paths and paths[url] not in found and not EMPTY.search(text):
             _log_missing_programme(page, market, paths[url])
-            raise ValueError(f"No programme-specific evidence for {paths[url]}")
+            gaps.append(f"No programme-specific evidence for {paths[url]}")
+            continue
         page_records[url] = found
         for key, (name, context) in found.items():
             row = _row(key, market, page, context, name)
@@ -655,6 +696,12 @@ def get_data(client, market):
                                 if urlsplit(target).path.startswith(urlsplit(url).path)}
             navigation[url] = reviewed_navigation
 
+    # A later link can promote a previously optional URL to required.
+    gaps.extend(reason for url, reason in gone.items() if url in required)
+    if gaps:
+        raise IncompleteMarket(
+            f"{market}: {len(gaps)} unresolved pages, {gaps[0]}"
+        )
     empty_keys = {paths[url] for url in empty if url in paths}
     missing = [key for key, name in advertised.items()
                if (name and _title(name) not in named_records)
@@ -705,4 +752,4 @@ def get_data(client, market):
                      else "discovered page")
             label = "Global" if market == "global" else "Canada"
             print(f"  {label} programme: {name!r} at {route}", flush=True)
-    return list(records.values()), len(seen)
+    return list(records.values()), len(seen), list(gone)

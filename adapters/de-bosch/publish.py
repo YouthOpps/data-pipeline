@@ -1,13 +1,14 @@
 """Publish public Bosch programme information without inferring job vacancies."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
 import re
 import time
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from common import data_source
-from get_data import ENTRY, SOURCE
+from get_data import ENTRY, HUBS, SOURCE
 
 TIMES = {"created_at", "updated_at", "first_seen_at", "last_seen_at", "last_checked_at"}
 TITLES = {
@@ -37,20 +38,20 @@ REGION_ZONES = {
     "in": "Asia/Kolkata", "sg": "Asia/Singapore", "us": "Pacific/Honolulu",
     "ca": "America/Vancouver",
 }
+MARKETS = {urlsplit(hubs[0]).hostname: market for market, hubs in HUBS.items()}
 
 
 def utc_now():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _expired(deadline, now, market, key):
-    if not deadline:
-        return False
-    if "T" in deadline:
-        return datetime.fromisoformat(deadline) < now
-    zone = "Africa/Johannesburg" if key == "za-learnership" else REGION_ZONES.get(market)
-    publisher_zone = ZoneInfo(zone) if zone else timezone(-timedelta(hours=12))
-    return deadline < now.astimezone(publisher_zone).date().isoformat()
+def _date_zone(record):
+    """Resolve the closing zone for current and historical programmes."""
+    if "ZA" in record["host_countries"]:
+        return ZoneInfo("Africa/Johannesburg")
+    market = MARKETS.get(urlsplit(record["url"]).hostname)
+    zone = REGION_ZONES.get(market)
+    return ZoneInfo(zone) if zone else data_source.LATEST_DAY
 
 
 def _categories(key, title):
@@ -265,20 +266,25 @@ def _summary(title, key, market, text):
     return " ".join(retained + [notice])
 
 
-def _records(rows, previous, checked):
+def _records(rows, previous, checked, gone):
     existing = {item["id"]: item for item in previous}
-    now = datetime.fromisoformat(checked)
+    unresolved = {item["id"] for item in previous
+                  if item["url"] in gone and item["status"] != "expired"}
     records = []
     for row in rows:
         key, deadline = row["key"], row["deadline"]
-        if row["closed"] or _expired(deadline, now, row["market"], key):
-            continue
+        record_id = hashlib.sha256(f"{SOURCE}|{key}".encode()).hexdigest()[:24]
+        unresolved.discard(record_id)
+        old = existing.get(record_id, {})
+        if row["closed"]:
+            deadline = deadline or old.get("deadline")
+            if not deadline:
+                continue
         title = TITLES.get(key) or "Bosch " + row["name"]
         categories = _categories(key, title)
         hosts = HOSTS.get(row["market"], []) if key in TITLES and key != "students-bosch" else []
         if key == "za-learnership":
             hosts = ["ZA"]
-        record_id = hashlib.sha256(f"{SOURCE}|{key}".encode()).hexdigest()[:24]
         record = {
             "id": record_id, "title": title, "url": row["url"],
             "source": SOURCE, "source_url": ENTRY, "publisher_country": "DE",
@@ -286,19 +292,23 @@ def _records(rows, previous, checked):
             "summary": _summary(title, key, row["market"], row["context"]), "summary_language": "en",
             "category": categories[0], "categories": categories, "kind": "programme-overview",
             "host_countries": hosts, "eligible_countries": [], "deadline": deadline,
-            "status": "open" if row["open"] else "unknown",
+            "status": ("expired" if row["closed"]
+                       else "open" if row["open"] else "unknown"),
             "classification": {
                 "method": "bosch-programme-section", "status": "classified",
                 "evidence": [row["url"]],
             },
         }
-        old = existing.get(record_id, {})
         same = record == {key: value for key, value in old.items() if key not in TIMES}
         record.update(created_at=old.get("created_at", checked),
                       first_seen_at=old.get("first_seen_at", checked),
                       updated_at=old.get("updated_at", checked) if same else checked,
                       last_checked_at=checked, last_seen_at=checked)
         records.append(record)
+    if unresolved:
+        raise ValueError(
+            f"Missing pages left {len(unresolved)} programmes unresolved"
+        )
     return sorted(records, key=lambda item: item["id"])
 
 
@@ -309,13 +319,9 @@ def publish(outcome):
     if outcome["state"] == "success":
         try:
             previous = data_source.read(SOURCE, baseline, "data.json", [])
-            files["data.json"] = _records(outcome["rows"], previous, checked)
-            scanned = len(outcome["rows"])
-            print(f"Scanned {scanned} programmes before publication, "
-                  f"excluded {scanned - len(files['data.json'])} closed or expired.")
-            retained = {item["id"] for item in files["data.json"]}
-            print(f"Retained {sum(item['id'] in retained for item in previous)} "
-                  f"of {len(previous)} previous IDs")
+            files["data.json"] = _records(
+                outcome["rows"], previous, checked, set(outcome["gone"])
+            )
         except Exception as error:
             outcome.update(state="failed", stage="format", error=str(error)[:250])
     success = outcome["state"] == "success"
@@ -344,8 +350,15 @@ def publish(outcome):
     if outcome["retry_at"] > time.time():
         metadata["retry_at"] = outcome["retry_at"]
     files["metadata.json"] = metadata
-    revision = data_source.commit(SOURCE, baseline, files)
+    revision = data_source.commit(
+        SOURCE, baseline, files, date_zone=_date_zone if success else None
+    )
+    count = files["metadata.json"]["record_count"]
     if success:
+        outcome["record_count"] = count
+        retained = {item["id"] for item in files["data.json"]}
+        print(f"Retained {sum(item['id'] in retained for item in previous)} "
+              f"of {len(previous)} previous IDs")
         print(f"Published {count} records at data-source revision {revision}")
     else:
         print(f"Published {outcome['state']} metadata at {revision}, retained {count} records")
