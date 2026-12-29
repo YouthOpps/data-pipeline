@@ -35,6 +35,11 @@ deadlines and future windows use unknown status. Applicant groups are reported
 in the summary. Citizenship remains unspecified. Records link to ONEK and
 attribute the publisher. No open licence is claimed.
 
+Previously published calls with a deadline remain marked expired after closure
+until six calendar months after that deadline. Date-only deadlines use
+`Asia/Nicosia`. A renewed call takes precedence. The published count includes
+retained records.
+
 ## Refresh
 
 The ordinary Action runs at 20:34 UTC, on scoped main pushes and by manual

@@ -39,7 +39,7 @@ def collect(folder):
         print("4. Format and publish")
         records = format_records(data, old, attempt, utc_now())
         state = "success"
-        message = f"Complete inventory: {len(records)} current opportunities"
+        message = "Complete inventory"
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
         message = f"{step}: {type(error).__name__}"
