@@ -439,12 +439,19 @@ def _categories(tags, text):
     return categories or ["other"]
 
 
+def _recoverable(error):
+    return bool(re.match(r"^HTTP (?:404|410|5[0-9]{2}) at ", str(error))) or (
+        " failed with " in str(error)
+    )
+
+
 def _post_facts(client, entries, taxonomy):
     """Keep the current page private until every article is resolved."""
     from publish import application_facts
 
     rows = []
     exclusions = {}
+    pending = None
     last_id = 0
     for entry in entries:
         if type(entry["id"]) is not int or entry["id"] <= last_id:
@@ -466,9 +473,22 @@ def _post_facts(client, entries, taxonomy):
         ):
             raise ValueError("Invalid WordPress category references")
         tags = [taxonomy[value] for value in ids]
-        content = _article(client, entry)
+        try:
+            content = _article(client, entry)
+        except Blocked:
+            raise
+        except RuntimeError as error:
+            if not _recoverable(error):
+                raise
+            path = urllib.parse.urlsplit(entry["link"]).path
+            if str(error) == f"HTTP 410 at {path}":
+                exclusions[last_id] = "gone-article"
+                continue
+            print(f"Post {last_id} pending recovery: {error}", flush=True)
+            pending = error
+            continue
         reason = exclusion_reason(title, content)
-        if reason:
+        if reason and reason != "explicitly-closed":
             exclusions[last_id] = reason
             continue
         rows.append(
@@ -479,9 +499,12 @@ def _post_facts(client, entries, taxonomy):
                 "date_gmt": entry["date_gmt"],
                 "tags": tags,
                 "categories": _categories(tags, content.text),
+                "explicitly_closed": reason == "explicitly-closed",
                 **application_facts(title + " " + content.text),
             }
         )
+    if pending:
+        raise pending
     return rows, exclusions
 
 
@@ -493,7 +516,15 @@ def get_data(client, scan):
     pages = (scan["total"] + PAGE_SIZE - 1) // PAGE_SIZE
     while scan["next_page"] <= max(pages, 1) or scan["gaps"]:
         recovering = scan["next_page"] > max(pages, 1)
-        page = scan["gaps"][0] if recovering else scan["next_page"]
+        if recovering:
+            # Keep exhausted gaps visible across handoffs while trying later ones.
+            index = scan["failed_gaps"]
+            if index == len(scan["gaps"]):
+                raise RuntimeError(f"Unresolved WordPress pages: {scan['gaps']}")
+            page = scan["gaps"][index]
+        else:
+            page = scan["next_page"]
+        total = scan["total"]
         try:
             entries, total, pages = _page(
                 client, POSTS, page, scan["total"],
@@ -504,14 +535,17 @@ def get_data(client, scan):
         except Blocked:
             raise
         except RuntimeError as error:
-            if recovering or page == 1 or not re.search(
-                r"failed with |^HTTP 5[0-9]{2} at ", str(error)
-            ):
+            if not total or not _recoverable(error):
                 raise
+            if recovering:
+                print(f"Page {page} unresolved: {error}", flush=True)
+                scan["failed_gaps"] += 1
+                continue
             print(f"Page {page} pending recovery: {error}", flush=True)
+            scan["total"] = total
             scan["gaps"].append(page)
             scan["ids"].extend(
-                [None] * min(PAGE_SIZE, scan["total"] - (page - 1) * PAGE_SIZE)
+                [None] * min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE)
             )
             scan["next_page"] += 1
             continue
@@ -519,7 +553,7 @@ def get_data(client, scan):
         offset = (page - 1) * PAGE_SIZE
         ids = [entry["id"] for entry in entries]
         if recovering:
-            scan["gaps"].pop(0)
+            scan["gaps"].pop(index)
             scan["ids"][offset : offset + len(ids)] = ids
         else:
             scan["ids"].extend(ids)

@@ -53,9 +53,12 @@ class PublisherLimit(RateLimit):
             self.retry_at, time.time() + (self.last + gap - time.monotonic())
         )
 
+    def remaining_seconds(self):
+        return self.collect_until - time.monotonic() - HANDOFF_SECONDS
+
     def wait(self, inventory):
         # A wait-only worker must carry the original absolute deadline.
-        remaining = self.collect_until - time.monotonic() - HANDOFF_SECONDS
+        remaining = self.remaining_seconds()
         delay = max(self.startup, self.next_request()) - time.time()
         if delay >= remaining:
             capacity = remaining + self.workers_left * (
@@ -232,6 +235,7 @@ def initial_state():
         "excluded": {},
         "ids": [],
         "gaps": [],
+        "failed_gaps": 0,
         "next_page": 1,
         "total": 0,
         "last_id": 0,
@@ -249,6 +253,7 @@ def verify_inventory(scan, complete=False):
     covered = [r["native"] for r in rows] + [int(i) for i in excluded]
     known = [native for native in ids if native is not None]
     gaps = scan["gaps"]
+    failed_gaps = scan["failed_gaps"]
     covered_pages = max(1, (len(ids) + PAGE_SIZE - 1) // PAGE_SIZE)
     if (
         page < 1
@@ -257,7 +262,9 @@ def verify_inventory(scan, complete=False):
         or any(type(i) is not int or i <= 0 for i in known)
         or scan["last_id"] != (known[-1] if known else 0)
         or gaps != sorted(set(gaps))
-        or any(type(gap) is not int or not 1 < gap < page for gap in gaps)
+        or type(failed_gaps) is not int
+        or not 0 <= failed_gaps <= len(gaps)
+        or any(type(gap) is not int or not 1 <= gap < page for gap in gaps)
         or any(
             (native is None) != (index // PAGE_SIZE + 1 in gaps)
             for index, native in enumerate(ids)
@@ -273,8 +280,9 @@ def verify_inventory(scan, complete=False):
         or any(
             set(r) != {
                 "native", "title", "url", "date_gmt", "tags", "categories",
-                "deadlines", "open_evidence",
+                "deadlines", "open_evidence", "explicitly_closed",
             }
+            or type(r["explicitly_closed"]) is not bool
             for r in rows
         )
         or (complete and (gaps or len(ids) != total or page == 1))
@@ -308,9 +316,20 @@ def collect(result=None, part=1):
         )
         return result
 
+    timer = PublisherLimit(retry_at, strikes, gap, WORKERS - part)
+    if part == 1 and retry_at - time.time() >= timer.remaining_seconds():
+        # A fresh scan has no verified pages to transfer. Preserve the
+        # published hold exactly and let the next scheduled run reassess it.
+        result.update(
+            state="failed",
+            stage="http",
+            error="Persisted publisher cooldown exceeds the first job's remaining time",
+        )
+        if refusal:
+            result["publisher_refusal"] = refusal
+        return result
     client = PublisherClient(WEBSITE)
     client.opener = PublisherOpener(client.opener)
-    timer = PublisherLimit(retry_at, strikes, gap, WORKERS - part)
     client.limiter = timer
     stage = "http"
     try:
