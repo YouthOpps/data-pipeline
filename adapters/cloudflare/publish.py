@@ -65,15 +65,25 @@ def _classify(rows, now, previous):
                        r"expression of interest|talent network)\b",
                        title, re.I):
             counts["registration"] += 1
-        elif job.get("closed_at") or job.get("status") in (
-                "closed", "archived"):
-            counts["closed"] += 1
-        elif _expired(job["application_deadline"], now):
-            counts["expired"] += 1
-            if f"{SOURCE}-{number}" in previous:
-                expired[number] = (job, us, published)
         else:
-            selected[number] = (job, us, published)
+            prior = previous.get(f"{SOURCE}-{number}")
+            closed = job.get("closed_at") or job.get("status") in (
+                "closed", "archived")
+            if closed:
+                counts["closed"] += 1
+                if not prior:
+                    continue
+                if job.get("application_deadline") is None:
+                    job = dict(job, application_deadline=prior.get("deadline"))
+            deadline = job["application_deadline"]
+            elapsed = _expired(deadline, now)
+            if closed or elapsed:
+                if not closed:
+                    counts["expired"] += 1
+                if prior and deadline is not None:
+                    expired[number] = (job, us, published)
+            else:
+                selected[number] = (job, us, published)
     early = len(rows) - counts["other department"]
     print(f"Early Talent {early}; excluded {dict(counts)}; "
           f"eligible {len(selected)}")
