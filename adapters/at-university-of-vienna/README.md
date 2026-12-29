@@ -12,6 +12,10 @@ allocations. The HTML tables include the partner, field, teaching language,
 place counts and application indicators. DataTables paginates locally.
 The collector follows the regional links, checks every advertised year
 and reconciles the complete table against the form's count for that year.
+If a year, row or detail fails, the collector finishes other known years
+and readable Ottawa agreements before reporting incomplete coverage.
+Repeated links to the same agreement count once. Refusals, challenges
+and publisher delays beyond the run budget stop collection immediately.
 
 The 28 December 2026 host check matched the following counts.
 
