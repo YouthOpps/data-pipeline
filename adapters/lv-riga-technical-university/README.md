@@ -75,13 +75,13 @@ original summaries, without reproducing images or entire publisher prose.
 Research evidence is cached outside the repository in
 `/tmp/youthopps-source-triage/16`; that cache is not a runtime dependency.
 
-Requests, redirects and bounded transient retries share a source-specific
-cross-process lock and durable pacing state outside the repository: at least
-twelve seconds between physical starts and at most five starts per rolling
-minute. A conservative completion-to-next-start guard prevents reservation
-timing drift. Robots
-and Retry-After requirements can impose longer waits. Parser or policy changes
-fail the collection rather than publish a partial result.
+Requests, redirects and bounded transient retries share a cross-process lock
+and durable publisher budget across both RTU hostnames. Each start waits at
+least 12.2 seconds after the preceding response completes, with at most five
+starts per rolling minute. Older intervals below 12.2 seconds are raised on
+load. Longer intervals, robots delays, Retry-After deadlines and refusal holds
+remain in force. Parser or policy changes fail collection rather than publish
+a partial result.
 
 ## Run and publication
 
