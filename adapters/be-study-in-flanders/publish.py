@@ -89,7 +89,12 @@ def closure(programme_id, url, deadline):
     )
 
 
-RENEWAL = re.compile(r"\b(?:(?<!no longer )open|reopen\w*)\b", re.I)
+# "Open to applications" describes intake. "Open to citizens" is eligibility.
+OPEN_STATUS = (
+    r"(?<!no longer )(?<!not )open\b"
+    r"(?=\s+to\s+applications?\b|(?!\s+to\b))"
+)
+RENEWAL = re.compile(rf"\b(?:{OPEN_STATUS}|reopen\w*)\b", re.I)
 
 
 def closed(text, *, joint=False, qualifier=None):
@@ -104,7 +109,8 @@ def closed(text, *, joint=False, qualifier=None):
         r"(?!\s+(?:until|from|on|to|for|in|by)\b)", text, re.I,
     )
     if match and not joint and not match.groups() and re.search(
-        r"\b(?:(?:is|are) (?:now |currently )?open|reopened)\b", text, re.I,
+        rf"\b(?:(?:is|are) (?:now |currently )?{OPEN_STATUS}|reopened)\b",
+        text, re.I,
     ):
         raise ValueError("Conflicting programme status")
     return match
@@ -127,7 +133,7 @@ def master_mind(articles):
     if notice and notice[1] and notice.groups() != editions[0]:
         renewed = re.search(
             rf"\b(?:call|applications?) for (?:the )?{year_pair} "
-            r"(?:(?:is|are) (?:now )?open|(?:has|have) reopened)\b",
+            rf"(?:(?:is|are) (?:now )?{OPEN_STATUS}|(?:has|have) reopened)\b",
             text, re.I,
         )
         if not renewed or renewed.groups() != editions[0]:
@@ -154,7 +160,7 @@ def master_mind(articles):
         raise ValueError("Incomplete Master Mind instructions")
     status = "open" if notice or re.search(
         r"\b(?:call|applications?)\b[^.]{0,80}\b"
-        r"(?:is|are)\s+(?:now\s+)?open\b", text, re.I,
+        rf"(?:is|are)\s+(?:now\s+)?{OPEN_STATUS}", text, re.I,
     ) else "unknown"
     grant = re.search(
         r"grant of €([\d. ]+?) or €([\d. ]+?) per academic year", text, re.I
