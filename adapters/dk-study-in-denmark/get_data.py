@@ -1,5 +1,6 @@
 """Discover Danish ministry funding articles and their named programmes."""
 
+from collections import deque
 from html.parser import HTMLParser
 import json
 import re
@@ -127,15 +128,18 @@ def _sections(body):
 def _funding_window(context):
     """Only award application windows attached to one programme are relevant."""
     award = r"(?:scholarship|grant|fellowship|stipend)"
+    window = {}
     if re.search(rf"\b{award} applications (?:are|have) (?:now )?closed\b",
                  context, re.I):
-        return {"closed": True}
+        window["closed"] = True
     dates = re.findall(
         rf"\b{award} application deadline\s*(?::|is)\s*"
         r"(\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d)?(?:Z|[+-]\d\d:\d\d))?"
         r"|\d{1,2}\s+[A-Za-z]+\s+\d{4})(?![T\d]|\s+\d\d?:)",
         context, re.I)
-    return {"deadline": dates[0]} if len(set(dates)) == 1 else {}
+    if len(set(dates)) == 1:
+        window["deadline"] = dates[0]
+    return window
 
 
 def _matches(value):
@@ -207,9 +211,29 @@ def _programmes(url, sections):
 def get_data(client):
     records = {}
     pages = _article_urls(client)
-    for url in pages:
-        body, _ = client.get(url)
+    pending = deque(pages)
+    deferred = set()
+    gaps = []
+    scanned = 0
+    while pending:
+        url = pending.popleft()
+        try:
+            body, _ = client.get(url)
+        except RuntimeError as error:
+            # Only article-specific HTTP responses can wait. Blocks, cooldowns
+            # and exhausted request budgets must stop the scan immediately.
+            if not re.match(r"HTTP (?:404|410|5\d\d) at /", str(error)):
+                raise
+            if url not in deferred:
+                deferred.add(url)
+                pending.append(url)
+            else:
+                gaps.append(str(error))
+            continue
         for candidate in _programmes(url, _sections(body)).values():
             _prefer(records, candidate)
-    print(f"Scanned {len(pages)} articles and found {len(records)} named programmes")
+        scanned += 1
+    if gaps:
+        raise RuntimeError(f"Unresolved article failures ({len(gaps)}): {gaps[0]}")
+    print(f"Scanned {scanned} articles and found {len(records)} named programmes")
     return list(records.values())
