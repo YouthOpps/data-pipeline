@@ -5,7 +5,7 @@ from hashlib import sha256
 import json
 
 from common import data_source, timing
-from .get_data import SOURCE, URL, Pacing, expired
+from .get_data import BERLIN, SOURCE, URL, Pacing, expired
 
 
 def format_records(calls, previous, now, identity_dates=None):
@@ -13,8 +13,7 @@ def format_records(calls, previous, now, identity_dates=None):
     checked = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     records = []
     for call in calls:
-        if expired(call["deadline"], now):
-            continue
+        status = "expired" if expired(call["deadline"], now) else call["status"]
         identity = sha256(f"{SOURCE}|{URL}".encode()).hexdigest()[:24]
         old = next((r for r in previous if r["id"] == identity),
                    identity_dates or {})
@@ -26,7 +25,7 @@ def format_records(calls, previous, now, identity_dates=None):
             category="scholarships", categories=["scholarships"],
             kind="programme-overview", host_countries=["US"],
             eligible_countries=["DE"], publisher_country="DE",
-            status=call["status"],
+            status=status,
             classification=dict(method="editorial-review",
                                 status="classified", evidence=[URL]))
         unchanged = all(old.get(key) == value
@@ -63,8 +62,7 @@ def publish(directory):
                     dates = {key: record[key] for key in
                              ("first_seen_at", "created_at")}
             files["data.json"] = records
-            message = (f"Read one programme, excluded {1 - len(records)}, "
-                       f"retained {len(records)}")
+            message = "Read one programme"
         except Exception as error:
             state = "failed"
             message = f"Format: {type(error).__name__}"
@@ -87,5 +85,9 @@ def publish(directory):
                         programme_dates=dates,
                         last_checked_at=checked, record_count=len(records))
     files["metadata.json"] = metadata
-    print("Published", data_source.commit(SOURCE, baseline, files))
+    if state == "success":
+        revision = data_source.commit(SOURCE, baseline, files, date_zone=BERLIN)
+        print("Published", revision, "records", metadata["record_count"])
+    else:
+        print("Published", data_source.commit(SOURCE, baseline, files))
     return state == "success"

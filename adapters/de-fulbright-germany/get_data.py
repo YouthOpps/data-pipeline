@@ -194,7 +194,7 @@ def _programme(page, now):
           "window", start, end, "open", opened, "closed", bool(closed))
     if closed and opened:
         raise ValueError("Conflicting application status")
-    if closed:
+    if closed and not end:
         return []
     if start:
         first_day = datetime.strptime(start, "%d.%m.%Y").date()
@@ -213,10 +213,13 @@ def _programme(page, now):
             deadline = day.replace(
                 hour=int(clock[1]), minute=int(clock[2]),
                 tzinfo=BERLIN).isoformat()
-        if opened == expired(deadline, now):
+        if not closed and opened == expired(deadline, now):
             raise ValueError("Application flag conflicts with deadline")
+    status = "open" if opened else "unknown"
+    if closed:
+        status = "expired"
     return [dict(title=title, summary=summary, deadline=deadline,
-                 status="open" if opened else "unknown")]
+                 status=status)]
 
 
 def get_data(client):
