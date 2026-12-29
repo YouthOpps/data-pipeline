@@ -76,12 +76,10 @@ def _records(rows, previous, checked):
         deadline, end, cautious_end = _cutoff(row)
         record_id = _record_id(row)
         expired = instant > end or ("T" not in deadline and instant == end)
-        if expired:
+        if expired or row["closed"]:
             if record_id not in existing:
                 continue
             status = "expired"
-        elif row["closed"]:
-            continue
         else:
             status = "open" if today >= opening and instant < cautious_end else "unknown"
         if group == "general":
