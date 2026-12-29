@@ -164,14 +164,16 @@ language duplicates. These do not establish independent NSP funding awards.
 Every required article and actual home-to-call link must match reviewed
 conditions fingerprints; HTML must be complete and all real category anchors
 present. The funding table must have all 69 distinct country rows and three
-correct amount columns. A missing page, denied policy, changed facts, incomplete
+correct amount columns. A missing required page, denied policy, changed facts, incomplete
 markup or changed binding terms fails the whole collection. Navigation, footer
 and homepage personal testimonials are outside factual fingerprints. This
 source fails closed for review rather than silently publishing stale amounts,
-partial directions or a newly inferred year.
+partial directions or a newly inferred year. Only HTTP 404 or 410 on the
+supplementary English outgoing summary may be skipped. The Slovak conditions,
+rate table, both dated notices and both home links remain required.
 
 ```sh
-python -B adapters/sk-national-scholarship-programme/adapter.py
+PYTHONPATH=. python -B adapters/sk-national-scholarship-programme/adapter.py
 ```
 
 The sole live test retrieves genuine records and emits one complete JSON
@@ -193,8 +195,8 @@ Publication writes only
 `datas/sk-national-scholarship-programme/{data,metadata}.json` atomically.
 First failure creates no source folder. Later failure preserves last-good data
 and success timestamp, recording failure metadata when safe. Sibling-source
-changes may rebase; newer own-source changes cannot be overwritten. Only valid
-nonempty successfully published records advance durable success. Test/static
+changes may rebase; newer own-source changes cannot be overwritten. Only a
+complete validated refresh advances durable success. Test/static
 publication mocks are not production publication; maintainers verify after
 merge and coordinate the shared SAIA request allowance.
 
@@ -206,15 +208,13 @@ received HTTP 403 from `https://www.scholarships.sk/robots.txt`, before any
 programme collection or source publication. These observations establish an
 access difference; they do not identify its cause.
 
-Under the reviewed [workspace access policy](https://github.com/YouthOpps/ai-workspace/issues/18),
-HTTP 4xx except 429 from a verified robots retrieval, including its reviewed
-same-host redirects, means unavailable REP rules. This does not imply content
-permission or invent a sitewide Disallow. The robots request retains
-`Accept: text/plain, */*;q=0.1`, the exact bot identity, verified TLS and shared
-pacing. Actual content 401/403, a clear access challenge or applicable explicit
-Disallow remains a retained refusal. Robots/content 429 stops this job and
-retains a timed embargo, rather than becoming a permanent permission denial.
-TLS/network/5xx failures are never treated as absent robots.
+Only HTTP 404 or 410 indicates a missing robots file. HTTP 401, 403 or 451,
+a genuine challenge or an applicable disallow stops collection and retains
+the family refusal. HTTP 429 retains the timed embargo. The workflow stays
+paused under [#17](https://github.com/YouthOpps/data-pipeline/issues/17)
+following separate December 28 refusals on both programme origins.
+The [rate table restriction](https://github.com/YouthOpps/data-pipeline/issues/724)
+also applies to redirects.
 
 ### Durable family state and narrowly reviewed recovery
 
@@ -234,10 +234,9 @@ restored that refusal and made no content request. Its real
 `ba99101b643c8c6f298bab6d19b8e091ed5ec5c6f9747d5ddf0176505fbcfdf4`)
 contains the known starts, interval, embargo and that robots-only blocked flag.
 
-Only this exact reviewed artifact may reclassify the incoming blocked flag:
-both source histories must match all five pinned attempts and revisions, and
-the old sibling workflow must still be manually disabled. Unknown local holds
-are OR-retained and never cleared. Every known timing constraint from the real
+The pinned artifact still requires all five attempts and revisions to match
+and the sibling workflow to be manually disabled. Restoration preserves its
+refusal and all local holds. Every known timing constraint from the real
 artifact, both local inodes and the complete successful native journal
 (`_REVIEWED_MIGRATION_NATIVE`, schema 1, native SHA-256
 `2711ed565eddd1d9d4e7900797c76a55d99422e79558a092e42e108beaa10088`)
@@ -282,26 +281,19 @@ The current NSP call closes on 31 October 2026 at 16:00 CET, normalized to
 2026-10-31T15:00:00Z. The fixed stated CET offset is preserved; original document
 delivery and scholarship start/end dates never replace the application cutoff.
 
-The complete fresh inventory is fetched and validated before cleanup. The next
-source-scoped atomic data/metadata publication replaces the prior dataset rather
-than merging its rows, so expired previously published records cannot survive
-that successful replacement. Current records and records with missing or
-ambiguous deadlines remain eligible; status alone does not determine expiry.
+After complete validation and ID reconciliation, publication calls
+`common.data_source.retain_expired` once with the previous snapshot and UTC
+check time. Current deadlines take precedence, including extensions.
+Previously published expired records remain for six calendar months after
+actual expiry, even when absent from the fresh inventory. The October cutoff
+reaches that boundary on 30 April 2027 at 15:00 UTC. Date-only deadlines use
+the shared UTC-12 default. Unseen historical calls are excluded.
 
-Offset-aware deadlines expire only after the stated instant. A date-only
-deadline with no documented publisher timezone remains eligible through that
-date in every civil timezone: cleanup uses the conservative UTC-12 calendar
-boundary, without guessing a publisher timezone or an unstated closing hour.
-The source recipes and their original deadline fields remain unchanged.
-
-A valid nonempty fresh inventory may produce an empty cleaned dataset; that
-empty result is published atomically with success metadata. An empty upstream
-collection still fails validation. Fetch, parsing, validation and publication
-failures preserve the last-good dataset (including a prior empty success) and
-success timestamp; cleanup never performs a separate deletion or writes another source.
-The sole live test validates the complete nonpublishing inventory, including
-closed records needed to verify source completeness; publication alone applies
-the deadline filter after that validation.
+The final list determines the metadata count and is published atomically.
+A complete inventory may yield zero retained records. An empty upstream
+inventory or any failed collection preserves the previous data and success
+time. The Action adds the repository root to `PYTHONPATH` for the shared
+helper from [#846](https://github.com/YouthOpps/data-pipeline/issues/846).
 
 ## Bot identity
 

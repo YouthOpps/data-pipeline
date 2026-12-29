@@ -36,6 +36,7 @@ jobs:
           permission-contents: write
       - name: Collect and publish this source
         env:
+          PYTHONPATH: ${{ github.workspace }}
           DATA_SOURCE_TOKEN: ${{ steps.data-token.outputs.token }}
           GITHUB_TOKEN: ${{ github.token }}
           SAIA_PACING_ARTIFACT_PATH: ${{ runner.temp }}/pacing-state.json
