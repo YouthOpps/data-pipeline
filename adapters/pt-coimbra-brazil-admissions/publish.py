@@ -24,6 +24,17 @@ def day_label(day):
     return day.strftime('%d %B %Y').lstrip('0')
 
 
+def verified_deadline(value):
+    """Accept an ISO calendar date or an instant with an explicit offset."""
+    if not isinstance(value, str):
+        return False
+    try:
+        closing = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return closing.tzinfo is not None or value == closing.date().isoformat()
+
+
 def format_records(windows, previous, checked_at):
     """Keep the original round identities and Lisbon deadline semantics."""
     local = checked_at.astimezone(LISBON)
@@ -31,20 +42,27 @@ def format_records(windows, previous, checked_at):
         '+00:00', 'Z')
     prior = {row['id']: row for row in previous}
     records = []
-    for (year, phase), window in windows.items():
+    for (year, phase), (closed, window) in windows.items():
+        record_id = f'{SOURCE}-{year}-{phase}'
+        old = prior.get(record_id, {})
         if window is None:
+            if closed and verified_deadline(old.get('deadline')):
+                record = dict(old, status='expired', last_seen_at=stamp,
+                              last_checked_at=stamp)
+                if old.get('status') != 'expired':
+                    record['updated_at'] = stamp
+                records.append(record)
             continue
         opening, deadline, cutoff = window
-        record_id = f'{SOURCE}-{year}-{phase}'
         if cutoff:
             cutoff = cutoff.replace(tzinfo=LISBON)
         elapsed = local >= cutoff if cutoff else local.date() > deadline
-        if elapsed and record_id not in prior:
+        if (closed or elapsed) and not old:
             continue
         name = phase.removeprefix('round-')
         label = LABELS.get(phase, f'round {name.replace("-", " ")}')
         status = 'unknown'
-        if elapsed:
+        if closed or elapsed:
             status = 'expired'
         elif opening <= local.date() and name.isdecimal():
             status = 'open'
@@ -87,7 +105,6 @@ def format_records(windows, previous, checked_at):
                 ],
             },
         }
-        old = prior.get(record['id'], {})
         unchanged = record == {key: value for key, value in old.items()
                                if key not in TIMESTAMPS}
         record.update(dict.fromkeys(TIMESTAMPS, stamp))

@@ -28,8 +28,12 @@ An explicit local time ends the round at
 that instant. Publication retains previously published rounds as expired
 for six calendar months after their deadline, including revised deadlines
 and elapsed rounds that disappear from the calendar. Renewed rounds use
-the current window. Closed rounds and previously unseen elapsed rounds
-are excluded from collection. A refresh preserves creation and first-seen
+the current window. An explicit closure applies only to the matching
+published year and round. The calendar's dated window takes precedence.
+If the dates disappear, publication uses the prior verified deadline.
+Conflicting round entries fail collection. Unseen closures, unseen elapsed
+rounds and withdrawals without a verified deadline are excluded.
+A refresh preserves creation and first-seen
 dates and changes the update time only when content changes.
 
 ## Workflow
