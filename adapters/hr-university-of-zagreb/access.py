@@ -19,6 +19,10 @@ class Unavailable(RuntimeError):
     """A single resource failed without a publisher-wide restriction."""
 
 
+class Interrupted(Unavailable):
+    """A transient transport failure exhausted the immediate retry."""
+
+
 class Budget(RateLimit):
     physical_gap = 12.2
     inventory_gap = 30
@@ -101,10 +105,20 @@ class University(Client):
     def __init__(self, website):
         super().__init__(website)
         self.limiter = Budget()
+        self.delayed = set()
+        self.rechecking = False
         # Only defer waits that cannot fit in the hosted job.
         self.limiter.collect_until = float("inf")
         if os.environ.get("GITHUB_ACTIONS"):
             self.limiter.collect_until = time.monotonic() + 6 * 3600 - 300
+
+    def get(self, url, inventory=False):
+        # A delayed read has one attempt, including any permitted redirect.
+        self.rechecking = url in self.delayed
+        try:
+            return super().get(url, inventory)
+        finally:
+            self.rechecking = False
 
     def pdf(self, url):
         for _ in range(6):
@@ -138,7 +152,7 @@ class University(Client):
                 with response:
                     status, headers = response.status, response.headers
                     self.limiter.observe(status, headers)
-                    if status in (401, 403, 451):
+                    if status in (401, 403, 407, 451, 511):
                         raise Blocked(f"HTTP {status} at {path}")
                     if headers.get("cf-mitigated", "").lower() == "challenge":
                         raise Blocked(f"Publisher challenge at {path}")
@@ -164,22 +178,32 @@ class University(Client):
                     body, re.I,
                 ):
                     raise Blocked(f"Publisher challenge at {path}")
-                if not attempt and (status == 429 or 500 <= status < 600):
+                if not attempt and not self.rechecking and (
+                    status == 429 or 500 <= status < 600
+                ):
                     print(f"HTTP {status} at {path}, paced retry")
                     continue
                 if status in (404, 410) and self.rules is not None:
                     raise Unavailable(f"HTTP {status} at {path}")
-                if status >= 500 or status in (408, 400, 422):
+                if status >= 400 and status not in (404, 410, 429):
                     raise Unavailable(f"HTTP {status} at {path}")
                 return status, headers, body
             except (OSError, IncompleteRead) as error:
                 # An unreadable quota or challenge response cannot be cleared.
-                if attempt or status in (429, 503) or not transient(error):
-                    failure = (
-                        RuntimeError if status in (429, 503) else Unavailable
-                    )
-                    raise failure(
-                        f"{path}: {type(error).__name__}"
+                reason = error.reason if isinstance(error, URLError) else error
+                if status in (429, 503) or (
+                    isinstance(reason, ssl.SSLError) and not transient(error)
+                ):
+                    raise RuntimeError(
+                        f"{path}: {type(reason).__name__}"
+                    ) from error
+                if not transient(error):
+                    raise Unavailable(
+                        f"{path}: {type(reason).__name__}"
+                    ) from error
+                if attempt or self.rechecking:
+                    raise Interrupted(
+                        f"{path}: {type(reason).__name__}"
                     ) from error
                 print(f"{path}: interrupted transport, paced retry")
             finally:

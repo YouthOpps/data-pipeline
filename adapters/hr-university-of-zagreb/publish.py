@@ -134,8 +134,10 @@ def format_records(records, old, attempt, checked):
             last_seen_at=attempt,
             last_checked_at=checked,
         )
+    undated = sum(not r.get("deadline") for r in active)
     print(f"Read {len(records)}, closed {closed}, past deadline {expired}, "
-          f"expired updates {len(eligible) - len(active)}, active {len(active)}")
+          f"expired updates {len(eligible) - len(active)}, active {len(active)} "
+          f"({undated} undated)")
     return sorted(eligible, key=lambda record: record["id"])
 
 
