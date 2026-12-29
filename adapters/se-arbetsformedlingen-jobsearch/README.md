@@ -11,9 +11,11 @@ The adapter searches `trainee=true` and `larling=true` separately for Sweden
 It checks each total, deduplicates by agency ID and repeats the complete
 scan to reconcile changes. Both searches must confirm zero hits for an
 empty inventory. Missing pages, inconsistent facts and results beyond
-offset 2,000 fail the refresh. After a page failure the adapter checks
-remaining offsets from the known total and the other search within the
-publisher limits. Refusals and challenges stop the scan. A missing search
+offset 2,000 fail the refresh. Identical ads apart from search relevance
+share one record and retain all supplying pages. Each search must still
+account for its total in unique IDs. After a page failure, malformed ad
+or conflict the adapter checks remaining known offsets and the other
+search within publisher limits. Refusals and challenges stop the scan. A missing search
 page, including HTTP 404 or 410, leaves coverage incomplete. Full ads come
 from the search response without separate detail requests.
 

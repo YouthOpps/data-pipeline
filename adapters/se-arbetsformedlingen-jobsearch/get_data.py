@@ -20,6 +20,10 @@ QUERY_KINDS = ("trainee", "larling")
 PAGE_SIZE = 100
 
 
+class CollectionDeferred(RuntimeError):
+    """The shared publisher budget cannot accommodate another request."""
+
+
 class JobSearch(Client):
     """Apply JobTech's physical and inventory floors even with rate headers."""
 
@@ -53,7 +57,10 @@ class JobSearch(Client):
                 limit.retry_at = max(
                     limit.retry_at, limit.inventory_at + limit.inventory_gap
                 )
-            limit.wait(inventory)
+            try:
+                limit.wait(inventory)
+            except RuntimeError as error:
+                raise CollectionDeferred(str(error)) from error
             print(f"GET {path} attempt {attempt + 1}")
             try:
                 try:
@@ -165,7 +172,7 @@ def search_url(kind, offset):
          ("offset", str(offset)), ("sort", "id"), ("resdet", "full")])
 
 
-def parse_page(text, offset, expected_total=None):
+def parse_page(text):
     try:
         page = json.loads(text)
     except (ValueError, TypeError) as error:
@@ -173,37 +180,27 @@ def parse_page(text, offset, expected_total=None):
     total = page.get("total") if isinstance(page, dict) else None
     hits = page.get("hits") if isinstance(page, dict) else None
     if (not isinstance(total, dict) or type(total.get("value")) is not int or
-            total["value"] < 0 or not isinstance(hits, list) or
+            total["value"] < 0 or
             any(key in page
                 for key in ("error", "errors", "message", "detail", "cause"))):
         raise ValueError("JobSearch count/hit envelope changed")
-    total = total["value"]
-    if expected_total is not None and total != expected_total:
-        raise ValueError("JobSearch count changed within the complete scan")
-    if total > 2000 + PAGE_SIZE:
-        raise ValueError(
-            "Complete query exceeds the documented offset window; no truncation"
-        )
-    if len(hits) != min(PAGE_SIZE, max(0, total - offset)):
-        raise ValueError("Incomplete JobSearch inventory page")
-    seen = set()
-    for hit in hits:
-        if (not isinstance(hit, dict) or not isinstance(hit.get("id"), str) or
-                not re.fullmatch(r"[1-9][0-9]*", hit.get("id", "")) or
-                hit["id"] in seen or not isinstance(hit.get("headline"), str) or
-                not hit["headline"].strip() or
-                not isinstance(hit.get("description"), dict) or
-                not isinstance(hit["description"].get("text"), str) or
-                not isinstance(hit.get("employer"), dict) or
-                hit["employer"].get("name") is not None and
-                not isinstance(hit["employer"]["name"], str) or
-                hit.get("removed") is not None and
-                type(hit["removed"]) is not bool or
-                canonical_ad(hit.get("webpage_url"))[0] != hit["id"]):
-            raise ValueError(
-                "Malformed or duplicate full JobSearch advertisement")
-        seen.add(hit["id"])
-    return total, hits
+    return total["value"], hits
+
+
+def validate_ad(hit):
+    if (not isinstance(hit, dict) or not isinstance(hit.get("id"), str) or
+            not re.fullmatch(r"[1-9][0-9]*", hit["id"]) or
+            not isinstance(hit.get("headline"), str) or
+            not hit["headline"].strip() or
+            not isinstance(hit.get("description"), dict) or
+            not isinstance(hit["description"].get("text"), str) or
+            not isinstance(hit.get("employer"), dict) or
+            hit["employer"].get("name") is not None and
+            not isinstance(hit["employer"]["name"], str) or
+            hit.get("removed") is not None and
+            type(hit["removed"]) is not bool or
+            canonical_ad(hit.get("webpage_url"))[0] != hit["id"]):
+        raise ValueError("Malformed full JobSearch advertisement")
 
 
 def advertisement_facts(ad):
@@ -215,14 +212,13 @@ def _scan(client):
     candidates = {}
     gaps = []
     for kind in QUERY_KINDS:
-        initial_gaps = len(gaps)
         offset, total, seen = 0, None, set()
-        while total is None or offset < total:
+        while offset <= 2000 and (total is None or offset < total):
             url = search_url(kind, offset)
             try:
                 text, _ = client.get(url, inventory=True)
-                total, hits = parse_page(text, offset, total)
-            except Blocked:
+                count, hits = parse_page(text)
+            except (Blocked, CollectionDeferred):
                 raise
             except (RuntimeError, ValueError, OSError, HTTPException,
                     LookupError) as error:
@@ -236,33 +232,45 @@ def _scan(client):
                     break
                 offset += PAGE_SIZE
                 continue
-            print(kind, offset, len(hits), total)
+            page = f"{kind} offset {offset}"
+            if total is None:
+                total = count
+            elif count != total:
+                gaps.append(f"{page} changed total")
+                total = max(total, count)
+            if not isinstance(hits, list) or len(hits) != min(
+                    PAGE_SIZE, max(0, count - offset)):
+                gaps.append(f"{page} incomplete hits")
+                offset += PAGE_SIZE
+                continue
+            print(kind, offset, len(hits), count)
             for ad in hits:
+                try:
+                    validate_ad(ad)
+                except ValueError:
+                    gaps.append(f"{page} malformed advertisement")
+                    continue
                 identity = ad["id"]
-                if identity in seen:
-                    raise ValueError(
-                        "JobSearch pages overlap; complete coverage unproven")
                 seen.add(identity)
                 facts = advertisement_facts(ad)
-                if identity in candidates and candidates[identity][
-                        "facts"] != facts:
-                    raise ValueError(
-                        "Conflicting advertisement across searches"
-                    )
                 item = candidates.setdefault(identity, {
                     "facts": facts,
                     "documents": set(),
                     "queries": set()
                 })
+                if item["facts"] != facts:
+                    gaps.append(f"{page} conflicting advertisement {identity}")
+                    continue
                 item["documents"].add(url)
                 item["queries"].add(kind)
             offset += PAGE_SIZE
-        if len(gaps) == initial_gaps and len(seen) != total:
-            raise ValueError(
-                "JobSearch advertised total was not completely retrieved")
+        if total is not None and total > 2000 + PAGE_SIZE:
+            gaps.append(f"{kind} exceeds the documented offset window")
+        if total is not None and len(seen) != total:
+            gaps.append(f"{kind} retrieved {len(seen)} unique ads of {total}")
     if gaps:
         raise RuntimeError(
-            f"{len(gaps)} failed JobSearch pages, first {gaps[0]}"
+            f"{len(gaps)} JobSearch coverage issues, first {gaps[0]}"
         )
     return candidates
 
