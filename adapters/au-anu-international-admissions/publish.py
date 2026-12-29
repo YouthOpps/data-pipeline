@@ -24,12 +24,14 @@ def format_records(intakes, previous, checked):
             print(f"Closed: {uid}")
             continue
         if isinstance(deadline, datetime):
-            expired = checked > deadline
+            expired = checked >= deadline
         else:
             expired = today > deadline
         if expired:
             print(f"Expired: {uid}")
-            continue
+            if uid not in prior:
+                continue
+            status = "expired"
         record = {
             "id": uid,
             "title": (
@@ -74,7 +76,7 @@ def format_records(intakes, previous, checked):
             last_checked_at=stamp,
         )
         records.append(record)
-    print(f"Excluded: {len(intakes) - len(records)}, current: {len(records)}")
+    print(f"Excluded: {len(intakes) - len(records)}, submitted: {len(records)}")
     return records
 
 
@@ -85,5 +87,11 @@ def publish(result):
     files = {"metadata.json": result["metadata"]}
     if result["metadata"]["state"] == "success":
         files["data.json"] = result["records"]
-    revision = data_source.commit(SOURCE, result["baseline"], files)
-    print(f"Published {SOURCE} at {revision}")
+        revision = data_source.commit(
+            SOURCE, result["baseline"], files, date_zone=CANBERRA
+        )
+        result["records"] = files["data.json"]
+    else:
+        revision = data_source.commit(SOURCE, result["baseline"], files)
+    count = files["metadata.json"]["record_count"]
+    print(f"Published {SOURCE} at {revision} with {count} records")
