@@ -7,6 +7,9 @@ or standalone data file covers the financial menu and its applicant tracks.
 The public catalogue is a single menu. Read its financial leaves, excluding
 publicity and parent links, and union repeated links across tracks. Follow
 only listed programme pages on the same origin. Check robots for each request.
+Record malformed leaves and continue reading independently identified pages.
+Repeated identical evidence counts once. Conflicting programme IDs or
+unresolved catalogue errors prevent publication after the remaining reads.
 Read the entire menu again after the details and reject changes or missing
 pages. Require identifiable programme families and leaves in each financial
 branch. Cross-check programme links in the introduction and any financial

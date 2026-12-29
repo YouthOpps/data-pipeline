@@ -13,6 +13,7 @@ import unicodedata
 import urllib.parse
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.rate_limit import _integer, _retry_delay
@@ -238,27 +239,15 @@ def family(label):
 
 def programme_menus(root):
     return [node for node in root.nodes("nav")
-            if "ypot-mn" in node.attrs.get("class", "").split()]
+            if "ypot-mn" in (node.attrs.get("class") or "").split()]
 
 
-def parse_catalogue(body):
+def parse_branches(menu, errors):
     """Read the financial-programme branches, excluding publicity."""
-    parser = HtmlTree()
-    parser.feed(body)
-    parser.close()
-    menus = programme_menus(parser.root)
-    if len(menus) != 1:
-        raise ValueError("Expected unique programme catalogue")
-    lists = [
-        part for part in menus[0].parts
-        if isinstance(part, HtmlNode) and part.tag == "ul"
-    ]
-    if len(lists) != 1:
-        raise ValueError("Programme menu structure changed")
     groups = [
-        part for part in lists[0].parts
+        part for part in menu.parts
         if isinstance(part, HtmlNode) and part.tag == "li"
-        and "w-nav-close" not in part.attrs.get("class", "").split()
+        and "w-nav-close" not in (part.attrs.get("class") or "").split()
     ]
     inventory = {}
     for group in groups:
@@ -266,51 +255,91 @@ def parse_catalogue(body):
             part for part in group.parts
             if isinstance(part, HtmlNode) and part.tag == "a"
         ]
-        if len(anchors) != 1 or not clean(anchors[0].text()):
-            raise ValueError("Missing programme branch")
-        label = clean(anchors[0].text())
+        labels = {clean(anchor.text()) for anchor in anchors}
+        if len(labels) != 1 or "" in labels:
+            errors.append("Missing or ambiguous programme branch")
+            continue
+        label = labels.pop()
         if "Δημοσιότητα" in label:
             continue
         category = ("grants" if re.search("συνεργασ|βραβ|ενισχύ", label, re.I)
                     else "scholarships")
         leaves = set()
         for item in group.nodes("li"):
-            if "menu-item-has-children" in item.attrs.get("class", "").split():
+            classes = (item.attrs.get("class") or "").split()
+            if "menu-item-has-children" in classes:
                 continue
-            links = list(item.nodes("a"))
+            links = {(link.attrs.get("href"), clean(link.text()))
+                     for link in item.nodes("a")}
             if len(links) != 1:
-                raise ValueError("Invalid financial programme leaf")
-            link = links[0]
-            url = urllib.parse.urljoin(SOURCE_URL, link.attrs.get("href", ""))
-            check_path(url)
-            if url == SOURCE_URL or not clean(link.text()):
-                raise ValueError("Invalid programme identity")
+                errors.append(f"Invalid financial programme leaf in {label}")
+                continue
+            href, title = links.pop()
+            try:
+                url = urllib.parse.urljoin(SOURCE_URL, href or "")
+                check_path(url)
+            except ValueError:
+                errors.append(f"Invalid programme link in {label}")
+                continue
+            if url == SOURCE_URL:
+                errors.append(f"Missing programme URL in {label}")
+                continue
+            if not title:
+                errors.append(f"Missing programme label at {url}")
             leaves.add(url)
             titles, branches, categories = inventory.get(url, ((), (), ()))
             inventory[url] = (
-                tuple(sorted(set(titles) | {clean(link.text())})),
+                tuple(sorted(set(titles) | {title})),
                 tuple(sorted(set(branches) | {label})),
                 tuple(sorted(set(categories) | {category})),
             )
         if not leaves:
-            raise ValueError(f"No programme leaves for {label}")
+            errors.append(f"No programme leaves for {label}")
         print(label, len(leaves))
+    return inventory
+
+
+def parse_catalogue(body, errors):
+    parser = HtmlTree()
+    parser.feed(body)
+    parser.close()
+    inventory = {}
+    for menu in programme_menus(parser.root):
+        lists = [
+            part for part in menu.parts
+            if isinstance(part, HtmlNode) and part.tag == "ul"
+        ]
+        if not lists:
+            errors.append("Programme menu structure changed")
+        for root in lists:
+            branches = parse_branches(root, errors)
+            if not branches:
+                errors.append("Empty financial programme menu")
+            elif inventory and inventory != branches:
+                errors.append("Conflicting programme menus")
+            for url, facts in branches.items():
+                inventory.setdefault(url, facts)
     # The catalogue introduction also links selected programmes. These
     # references independently corroborate a subset of the menu.
     for link in parser.root.nodes("a"):
         href = link.attrs.get("href") or ""
-        url = urllib.parse.urljoin(SOURCE_URL, href)
+        try:
+            url = urllib.parse.urljoin(SOURCE_URL, href)
+        except ValueError:
+            if not link.attrs.get("class"):
+                errors.append("Invalid catalogue reference")
+            continue
         if (url.startswith(SOURCE_URL) and url != SOURCE_URL
                 and not link.attrs.get("class")
                 and url not in inventory):
-            raise ValueError(f"Catalogue references missing programme: {url}")
+            errors.append(f"Catalogue references missing programme: {url}")
     if not inventory:
         raise ValueError("Empty financial programme catalogue")
     families = {family(label) for _, groups, _ in inventory.values()
                 for label in groups}
     families.discard(None)
     if len(families) < 2:
-        raise ValueError("Insufficient independent programme families")
+        errors.append("Insufficient independent programme families")
     print("Families", sorted(families))
     return inventory
 
@@ -325,23 +354,23 @@ def parse_programme(body, url, groups, categories, inventory=None):
             for link in menu.nodes("a"):
                 href = link.attrs.get("href") or ""
                 target = urllib.parse.urljoin(url, href)
-                classes = link.attrs.get("class", "").split()
+                classes = (link.attrs.get("class") or "").split()
                 if (target.startswith(SOURCE_URL) and target != SOURCE_URL
                         and target not in inventory
                         and "level_1" not in classes):
                     raise ValueError(f"Menu references missing page: {target}")
-    headings = [clean(node.text()) for node in parser.root.nodes("h1")]
+    headings = {clean(node.text()) for node in parser.root.nodes("h1")}
     bodies = list(parser.root.nodes("body"))
-    canonical = [
+    canonical = {
         node.attrs.get("href") for node in parser.root.nodes("link")
-        if node.attrs.get("rel", "").lower() == "canonical"
-    ]
-    if len(headings) != 1 or not headings[0] or len(bodies) != 1:
+        if (node.attrs.get("rel") or "").lower() == "canonical"
+    }
+    if len(headings) != 1 or "" in headings or len(bodies) != 1:
         raise ValueError("Expected unique native programme heading")
-    ids = re.findall(
-        r"\bpage-id-([1-9][0-9]*)\b", bodies[0].attrs.get("class", "")
-    )
-    if len(ids) != 1 or canonical != [url]:
+    ids = set(re.findall(
+        r"\bpage-id-([1-9][0-9]*)\b", bodies[0].attrs.get("class") or ""
+    ))
+    if len(ids) != 1 or canonical != {url}:
         raise ValueError("Native programme ID/canonical mismatch")
     dates = set()
     for node in parser.root.nodes("script"):
@@ -355,6 +384,8 @@ def parse_programme(body, url, groups, categories, inventory=None):
                 "Invalid native structured facts"
             ) from None
         graph = data.get("@graph", []) if isinstance(data, dict) else []
+        if not isinstance(graph, list):
+            raise ValueError("Invalid native structured graph")
         for item in graph:
             if not isinstance(item, dict):
                 raise ValueError("Invalid native structured node")
@@ -371,42 +402,44 @@ def parse_programme(body, url, groups, categories, inventory=None):
                             date.astimezone(timezone.utc).isoformat()
                             .replace("+00:00", "Z")
                         )
-                    except (ValueError, TypeError, AttributeError):
+                    except (ValueError, TypeError, AttributeError,
+                            OverflowError):
                         raise ValueError(
                             "Invalid native publication date"
                         ) from None
     if len(dates) > 1:
         raise ValueError("Conflicting native publication dates")
-    return (ids[0], headings[0], url, next(iter(dates), None),
+    return (ids.pop(), headings.pop(), url, next(iter(dates), None),
             groups, categories)
 
 
 def get_data(client):
     policy = client.check_access()
     client.check_robots(policy)
-    first = parse_catalogue(client.get(SOURCE_URL, inventory=True)[0])
+    errors = []
+    first = parse_catalogue(client.get(SOURCE_URL, inventory=True)[0], errors)
     client.programmes = set(first)
     print("Catalogue", len(first))
     records = {}
-    errors = []
     for url, (_, groups, categories) in sorted(first.items()):
         try:
             row = parse_programme(
                 client.get(url)[0], url, groups, categories, first
             )
-            if row[0] in records:
-                raise ValueError("Duplicate programme ID")
+            if row[0] in records and records[row[0]] != row:
+                raise ValueError("Conflicting programme ID")
             records[row[0]] = row
             print(row[0], row[1])
         except Blocked:
             raise
-        except (ValueError, RuntimeError, OSError, HTTPException) as error:
+        except (ValueError, RuntimeError, OSError, HTTPException,
+                LookupError, EOFError, zlib.error) as error:
             errors.append(f"{url}: {error}")
             if client.limiter.retry_at + 90 > (
                 time.time() + client.limiter.collect_until - time.monotonic()
             ):
                 raise
-    last = parse_catalogue(client.get(SOURCE_URL, inventory=True)[0])
+    last = parse_catalogue(client.get(SOURCE_URL, inventory=True)[0], errors)
     print("Closing catalogue", len(last), "HTTP responses", client.pages)
     if errors:
         raise RuntimeError(f"Incomplete programme scan: {errors[0]}")
