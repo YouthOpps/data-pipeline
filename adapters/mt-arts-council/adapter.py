@@ -2386,23 +2386,27 @@ def serialize(value):
     return json.dumps(value, ensure_ascii=False, indent=2) + "\n"
 
 
+_SIGHTING_FIELDS = {
+    "created_at",
+    "updated_at",
+    "first_seen_at",
+    "last_seen_at",
+    "last_checked_at",
+}
+
+
+def record_facts(record):
+    return {k: v for k, v in record.items() if k not in _SIGHTING_FIELDS}
+
+
 def fresh_records(records, old, attempt, checked):
     prior = {record["id"]: record for record in old}
-    temporal = {
-        "created_at",
-        "updated_at",
-        "first_seen_at",
-        "last_seen_at",
-        "last_checked_at",
-    }
     for record in records:
         before = prior.get(record["id"], {})
         # Only an explicit closure may inherit the verified deadline for this ID.
         if record["status"] == "expired" and not record["deadline"]:
             record["deadline"] = before.get("deadline")
-        same = {k: v for k, v in before.items() if k not in temporal} == {
-            k: v for k, v in record.items() if k not in temporal
-        }
+        same = record_facts(before) == record_facts(record)
         record.update(
             created_at=before.get("created_at", attempt),
             first_seen_at=before.get("first_seen_at", attempt),
@@ -2623,7 +2627,12 @@ def request_bytes(url, **kwargs):
 
 def canonical_url(value):
     """Validate a literal official programme/call link without fetching it."""
-    parsed = urllib.parse.urlsplit(value)
+    try:
+        parsed = urllib.parse.urlsplit(value)
+    except ValueError:
+        raise AdapterError(
+            "Malformed opportunity listing link", "validate"
+        ) from None
     if (
         parsed.scheme != "https"
         or parsed.netloc != "artscouncilmalta.gov.mt"
@@ -2718,6 +2727,11 @@ _EXCLUSIONS = {
 }
 
 
+def card_link(card, description):
+    links = {n.attrs["href"] for n in nodes(card, "a") if n.attrs.get("href")}
+    return one(list(links), description)
+
+
 def funding_cards(root, listing):
     cards = [
         n
@@ -2738,10 +2752,7 @@ def funding_cards(root, listing):
         ):
             raise AdapterError("Funding card native identity changed", "parse")
         title = one(nodes(card, "h1"), "funding card title").text()
-        url = one(
-            [n.attrs["href"] for n in nodes(card, "a") if n.attrs.get("href")],
-            "funding canonical",
-        )
+        url = card_link(card, "funding canonical")
         canonical_url(url)
         if title in _EXCLUSIONS:
             excluded.append(
@@ -2816,10 +2827,7 @@ def opportunity_cards(root):
             ],
             "opportunity card title",
         ).text()
-        url = one(
-            [n.attrs["href"] for n in nodes(card, "a") if n.attrs.get("href")],
-            "opportunity canonical",
-        )
+        url = card_link(card, "opportunity canonical")
         canonical_url(url)
         if title in _EXCLUSIONS:
             excluded.append(
@@ -2840,13 +2848,18 @@ def opportunity_cards(root):
 
 def loader_script(root):
     """Follow the exact observed own loader asset, never a guessed API."""
-    scripts = [
-        n.attrs["src"]
-        for n in nodes(root, "script")
-        if n.attrs.get("src")
-        and urllib.parse.urlsplit(n.attrs["src"]).path == SCRIPT_PATH
-    ]
-    return public_url(one(scripts, "own opportunity loader script"))
+    scripts = set()
+    for node in nodes(root, "script"):
+        src = node.attrs.get("src")
+        if not src:
+            continue
+        try:
+            path = urllib.parse.urlsplit(src).path
+        except ValueError:
+            continue
+        if path == SCRIPT_PATH:
+            scripts.add(src)
+    return public_url(one(list(scripts), "own opportunity loader script"))
 
 
 def verify_client_loader(script):
@@ -2984,6 +2997,12 @@ def collect_listings():
         raise funding_error
     records.extend(rows)
     exclusions.extend(dropped)
+    by_id = {}
+    for record in records:
+        previous = by_id.setdefault(record["id"], record)
+        if record_facts(previous) != record_facts(record):
+            raise AdapterError("Conflicting duplicate listing", "validate")
+    records = list(by_id.values())
     # These exact publisher crossposts identify the same listed Artivisti call.
     alias = "https://artscouncilmalta.gov.mt/en/opportunitie/artivisti/"
     canonical = (
