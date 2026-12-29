@@ -32,8 +32,11 @@ reviewed [publisher notice](https://mathinfo.unistra.fr/en/legal-notice/).
 
 After a complete scan, the shared writer keeps previously published records
 with elapsed deadlines as expired for six calendar months after the deadline.
-Date-only deadlines use Europe/Paris. A renewed intake replaces its expired
-record, and unseen expired calls are excluded. The Action reports the stored
+Date-only deadlines use Europe/Paris. For an explicit early closure, the
+current cutoff takes precedence. If omitted, the adapter uses the published
+deadline for the same programme and intake. Undated withdrawals and unseen
+expiries are excluded. Open admissions use the current deadline even when
+it is missing. The Action reports the stored
 count from the confirmed publication metadata.
 
 The four stages run daily at 07:21 UTC in the existing serialized workflow.

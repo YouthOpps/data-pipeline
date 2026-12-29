@@ -27,7 +27,11 @@ def _records(rows, previous, checked):
         name = row["name"]
         if not re.fullmatch(r"ME\d+", native) or not 2000 <= year < 2100 or not name:
             raise ValueError("Invalid native programme identity")
+        record_id = f"{SOURCE}-{native}-{year}"
+        old = existing.get(record_id, {})
         deadline = row["deadline"]
+        if row["closed"] and deadline is None:
+            deadline = old.get("deadline")
         expired = False
         if deadline is not None:
             if "T" in deadline:
@@ -35,8 +39,7 @@ def _records(rows, previous, checked):
                 expired = instant > cutoff
             else:
                 expired = date.fromisoformat(deadline) < today
-        record_id = f"{SOURCE}-{native}-{year}"
-        if (row["closed"] or expired) and (record_id not in existing or not deadline):
+        if (row["closed"] or expired) and (not old or not deadline):
             continue
         record = {
             "id": record_id,
@@ -58,7 +61,6 @@ def _records(rows, previous, checked):
                 "method": "editorial-review", "status": "unknown", "evidence": [ENTRY],
             },
         }
-        old = existing.get(record_id, {})
         same = record == {key: value for key, value in old.items() if key not in TIMES}
         record.update(created_at=old.get("created_at", checked),
                       first_seen_at=old.get("first_seen_at", checked),
