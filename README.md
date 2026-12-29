@@ -33,6 +33,10 @@ Use the source's [GitHub Action](https://github.com/YouthOpps/data-pipeline/acti
 
 Production updates only the source's own data.json and metadata.json together in one Git commit. Preserve the last successful data on error. Migrated adapters also report state as success, failed or blocked, maintaining the compatible status field. A blocked or failed collection is never reported as successful. A complete valid collection can publish an empty list when no opportunities remain.
 
+Each source adopts retention by passing `date_zone` to the shared writer. During migration, callers that omit it keep their existing publication behavior. Use the publisher's timezone for date-only deadlines, a function returning the timezone for each record on mixed sources, or `data_source.LATEST_DAY` (UTC−12) when the zone is unknown.
+
+On successful refreshes, the source's Action keeps previously published calls as `expired` for six calendar months after the application deadline. Date-only deadlines include the full closing day. A confirmed early closure keeps the original deadline. The next successful refresh after the retention window removes the record. Current records take precedence by ID, including extensions and reopened calls. Undated withdrawals and unseen expired calls are excluded. The metadata count includes retained history.
+
 ## Contribute
 
 Use the [AI workspace](https://github.com/YouthOpps/ai-workspace) and its adapter rules. Open an issue-linked pull request in this repository. Independent review precedes the maintainer's release decision; verify the normal production Action and the resulting source data after release. Each source is migrated and checked individually.
