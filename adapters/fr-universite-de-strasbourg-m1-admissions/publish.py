@@ -3,12 +3,10 @@
 from datetime import date, datetime, timezone
 import re
 import time
-from zoneinfo import ZoneInfo
 
 from common import data_source
-from get_data import ATTRIBUTION, ENTRY, PUBLISHER, SOURCE, WEBSITE
+from get_data import ATTRIBUTION, ENTRY, PARIS, PUBLISHER, SOURCE, WEBSITE
 
-PARIS = ZoneInfo("Europe/Paris")
 TIMES = {"created_at", "updated_at", "first_seen_at", "last_seen_at", "last_checked_at"}
 
 
@@ -37,9 +35,9 @@ def _records(rows, previous, checked):
                 expired = instant > cutoff
             else:
                 expired = date.fromisoformat(deadline) < today
-        if row["closed"] or expired:
-            continue
         record_id = f"{SOURCE}-{native}-{year}"
+        if (row["closed"] or expired) and (record_id not in existing or not deadline):
+            continue
         record = {
             "id": record_id,
             "title": f"Université de Strasbourg · {name} M1 ({year}–{year + 1})",
@@ -54,7 +52,8 @@ def _records(rows, previous, checked):
             "category": "training", "categories": ["training"], "kind": "opportunity",
             "location": "Strasbourg, France", "language": "en", "summary_language": "en",
             "host_countries": ["FR"], "eligible_countries": [], "publisher_country": "FR",
-            "attribution": ATTRIBUTION, "deadline": deadline, "status": "unknown",
+            "attribution": ATTRIBUTION, "deadline": deadline,
+            "status": "expired" if row["closed"] or expired else "unknown",
             "classification": {
                 "method": "editorial-review", "status": "unknown", "evidence": [ENTRY],
             },
@@ -83,11 +82,7 @@ def publish(outcome):
                 raise ValueError("The previous Strasbourg source pair disagrees")
             files["data.json"] = _records(outcome["rows"], previous, checked)
             scanned = len(outcome["rows"])
-            retained = {record["id"] for record in files["data.json"]}
-            print(f"Read {scanned} programme records, excluded {scanned - len(retained)} "
-                  f"closed or expired; retained "
-                  f"{sum(record['id'] in retained for record in previous)} previous IDs.",
-                  flush=True)
+            submitted = {record["id"] for record in files["data.json"]}
         except Exception as error:
             files.clear()
             outcome.update(state="failed", stage="format", error=str(error)[:250])
@@ -115,7 +110,18 @@ def publish(outcome):
     if outcome["retry_at"] > time.time():
         metadata["retry_at"] = outcome["retry_at"]
     files["metadata.json"] = metadata
-    revision = data_source.commit(SOURCE, baseline, files)
-    print(f"Published {count} records at data-source revision {revision}" if success
-          else f"Published {outcome['state']} metadata at {revision}; retained {count} records",
-          flush=True)
+    revision = data_source.commit(
+        SOURCE, baseline, files, date_zone=PARIS if success else None
+    )
+    count = files["metadata.json"]["record_count"]
+    if success:
+        stored = {record["id"] for record in files["data.json"]}
+        excluded = scanned - len(submitted & stored)
+        retained = sum(record["id"] in stored for record in previous)
+        outcome["publication"] = (
+            f"Read {scanned} programme records, excluded {excluded}, "
+            f"retained {retained} previous IDs and stored {count} records at {revision}"
+        )
+    else:
+        print(f"Published {outcome['state']} metadata at {revision}; retained {count} records",
+              flush=True)
