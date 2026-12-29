@@ -79,9 +79,11 @@ def _records(rows, previous, checked):
                 continue
             # Multi-window programmes have no single deadline while current.
             windows = row["application_windows"]
-            if not deadline and windows and all(
-                    _expired(window["deadline"], now) for window in windows):
-                deadline = windows[-1]["deadline"]
+            if not deadline:
+                deadline = (
+                    windows[-1]["deadline"] if windows
+                    else existing[record_id].get("deadline")
+                )
         if record_id in records or not re.fullmatch(r"[a-f0-9]{24}", record_id):
             raise ValueError("Invalid or duplicate Harno ID")
         if (not row["title"].strip()

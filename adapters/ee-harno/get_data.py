@@ -98,7 +98,7 @@ def nodes(node, tag=None, class_name=None):
         if (tag is None or n.tag == tag)
         and (
             class_name is None
-            or class_name in n.attrs.get("class", "").split()
+            or class_name in (n.attrs.get("class") or "").split()
         )
     ]
 
@@ -192,7 +192,7 @@ def content_blocks(root):
             "button",
         ):
             return
-        if node.attrs.get("id", "").startswith(
+        if (node.attrs.get("id") or "").startswith(
             ("accordion--tulemused", "warning-modal")
         ):
             return
@@ -210,12 +210,12 @@ def content_blocks(root):
                 if text:
                     result.append((node.tag, text))
                 for link in nodes(node, "a"):
-                    href = link.attrs.get("href", "")
+                    href = link.attrs.get("href") or ""
                     if re.search(r"\.pdf(?:$|\?)", href, re.I):
                         result.append(("pdf", href))
                 return
         if node.tag == "a" and re.search(
-            r"\.pdf(?:$|\?)", node.attrs.get("href", ""), re.I
+            r"\.pdf(?:$|\?)", node.attrs.get("href") or "", re.I
         ):
             result.append(("pdf", node.attrs["href"]))
         for child in node.children:
@@ -926,24 +926,37 @@ def article(root):
     return one(nodes(root, "main"), "Harno main content")
 
 
-def discovery_links(root, url, advertised):
+def discovery_links(root, url, advertised, failures):
     """Follow current funding navigation, detail links and HTML pagination."""
     for link in nodes(root, "a"):
-        href = link.attrs.get("href", "")
+        href = link.attrs.get("href") or ""
         label = link.text()
-        absolute = urllib.parse.urljoin(url, href)
-        if urllib.parse.urlsplit(absolute).hostname not in (
-            "www.harno.ee", "harno.ee"
-        ):
-            continue
-        path = normalized_path(absolute)
         if page_identity(url) == "agur" and label == "EST":
+            continue
+        path = href
+        try:
+            absolute = urllib.parse.urljoin(url, href)
+            parsed = urllib.parse.urlsplit(absolute)
+            path = parsed.path
+            if parsed.hostname not in ("www.harno.ee", "harno.ee"):
+                continue
+            path = normalized_path(absolute)
+            target = own_url(href, url)
+        except ValueError:
+            if (
+                FUNDING_WORDS.search(label)
+                or label in ("EST", "ENG")
+                or "/scholarships-and-grants/" in path
+                or "page=" in href
+            ):
+                failures.append(
+                    f"Bad funding link at {urllib.parse.urlsplit(url).path}"
+                )
             continue
         if path == REFUSED_PATH or re.search(r"ustus\s+agur", label, re.I):
             advertised.add("agur")
             if not path.startswith("/en/") or "/node/" in path:
                 continue
-        target = own_url(href, url)
         if not target:
             continue
         path = urllib.parse.urlsplit(target).path
@@ -964,14 +977,14 @@ def discovery_links(root, url, advertised):
 
 
 def canonical_url(root, fallback):
-    canonical = [
-        n.attrs.get("href")
+    canonical = {
+        own_url(n.attrs["href"], fallback) if n.attrs.get("href") else None
         for n in nodes(root, "link")
         if n.attrs.get("rel") == "canonical"
-    ]
+    }
     if not canonical:
         return fallback
-    target = own_url(one(canonical, "canonical URL"), fallback)
+    target = one(list(canonical), "canonical URL")
     if not target:
         raise ValueError("Invalid Harno canonical URL")
     # Drupal may point all pages to the unpaginated canonical URL.
@@ -981,21 +994,29 @@ def canonical_url(root, fallback):
     return target
 
 
-def next_page(root, url):
+def next_pages(root, url, failures):
     """Recognize rel=next and the Drupal pager, including query-only links."""
+    path = urllib.parse.urlsplit(url).path
     links = [
         link for link in nodes(root, "a") + nodes(root, "link")
-        if "next" in link.attrs.get("rel", "").split()
+        if "next" in (link.attrs.get("rel") or "").split()
     ]
     for item in nodes(root, class_name="pager__item--next"):
-        links.append(one(nodes(item, "a"), "next-page link"))
-    if not links:
-        return None
-    targets = {own_url(link.attrs.get("href", ""), url) for link in links}
-    target = one(targets, "next page")
-    if not target or target == url:
-        raise ValueError("Invalid Harno pagination target")
-    return target
+        anchors = nodes(item, "a")
+        if not anchors:
+            failures.append(f"{path}: missing pager link")
+        links.extend(anchors)
+    targets = set()
+    for link in links:
+        try:
+            target = own_url(link.attrs.get("href") or "", url)
+        except ValueError:
+            target = None
+        if not target or target == url:
+            failures.append(f"{path}: invalid continuation")
+        else:
+            targets.add(target)
+    return sorted(targets)
 
 
 def read_pages(client, stats):
@@ -1006,55 +1027,72 @@ def read_pages(client, stats):
     continuations = {}
     cursors = set()
     failures = []
+    disallowed = None
     advertised = set()
     while pending:
         url = pending.popleft()
         if url in visited:
             continue
         inventory = is_inventory_url(url) or url in cursors
+        path = urllib.parse.urlsplit(url).path
+        visited.add(url)
         try:
             document, _ = client.get(url, inventory=inventory)
-        except Blocked:
-            raise
+        except Blocked as error:
+            if not str(error).startswith("robots.txt disallows "):
+                raise
+            disallowed = error
+            continue
+        except (ValueError, LookupError) as error:
+            failures.append(f"{path}: invalid response: {type(error).__name__}")
+            continue
         except RuntimeError as error:
             if str(error).startswith(
                 ("HTTP 429", "Publisher requests deferred")
             ):
                 raise
-            failures.append(str(error))
-            visited.add(url)
+            failures.append(f"{path}: {error}")
             continue
         stats["pages"] += 1
         root = PublisherHTML(document).root
         check_access(root)
-        if not re.search(r"</body\s*>\s*</html\s*>\s*$", document, re.I):
-            raise ValueError("Incomplete Harno HTML document")
-        check_policy(root)
-        main = article(root)
-        if not main.text():
-            raise ValueError("Empty Harno page")
-        canonical = canonical_url(root, url)
-        if canonical != url and (
-            canonical in cursors
-            or (url in cursors and canonical in visited)
-        ):
-            raise ValueError("Aliased Harno pagination cursor")
-        visited.update((url, canonical))
-        if (canonical in pages
-                and main.text() != article(pages[canonical]).text()):
-            raise ValueError("Conflicting Harno canonical pages")
-        pages[canonical] = root
+        try:
+            check_policy(root)
+            if not re.search(r"</body\s*>\s*</html\s*>\s*$", document, re.I):
+                raise ValueError("Incomplete Harno HTML document")
+            main = article(root)
+            if not main.text():
+                raise ValueError("Empty Harno page")
+            canonical = canonical_url(root, url)
+            if canonical != url and (
+                canonical in cursors
+                or (url in cursors and canonical in visited)
+            ):
+                raise ValueError("Aliased Harno pagination cursor")
+            if (
+                canonical in pages
+                and main.text() != article(pages[canonical]).text()
+            ):
+                raise ValueError("Conflicting Harno canonical pages")
+            visited.add(canonical)
+            pages[canonical] = root
+        except ValueError as error:
+            failures.append(f"{path}: {error}")
+            canonical = url
 
-        links = list(discovery_links(root, url, advertised))
-        following = next_page(root, url)
-        if following:
-            if following in visited or following in cursors:
-                raise ValueError("Repeated Harno pagination cursor")
+        links = list(discovery_links(root, url, advertised, failures))
+        following = next_pages(root, url, failures)
+        for target in following:
+            if continuations.get(canonical) == target:
+                continue
+            if target in visited or target in cursors:
+                failures.append(f"{path}: repeated Harno pagination cursor")
+                continue
             if canonical in continuations:
-                raise ValueError("Repeated Harno continuation owner")
-            continuations[url] = continuations[canonical] = following
-            cursors.add(following)
-            links.insert(0, following)
+                failures.append(f"{path}: conflicting Harno continuation")
+            continuations[url] = continuations[canonical] = target
+            cursors.add(target)
+            links.insert(0, target)
         if following or any(urllib.parse.urlsplit(link).query
                             for link in links):
             # A previously unclassified page can introduce a new inventory.
@@ -1062,6 +1100,8 @@ def read_pages(client, stats):
         for target in links:
             if target not in visited and target not in pending:
                 pending.append(target)
+    if disallowed:
+        raise disallowed
     if failures:
         raise RuntimeError(f"Incomplete Harno inventory: {failures[0]}")
     if "agur" in advertised and not any(
@@ -1139,7 +1179,7 @@ def programme_sections(root, identity):
         panels = [
             n
             for n in article(root).walk()
-            if n.attrs.get("id", "").startswith("accordion--nordplus")
+            if (n.attrs.get("id") or "").startswith("accordion--nordplus")
         ]
         if not panels:
             raise ValueError("Missing Nordplus subprogrammes")
@@ -1278,7 +1318,7 @@ def foreign_sections(root):
             "Käimasolevad taotlusvoorud", "Lõppenud taotlusvoorud"
         ):
             closed = node.text() == "Lõppenud taotlusvoorud"
-        anchor = node.attrs.get("id", "")
+        anchor = node.attrs.get("id") or ""
         if not anchor.startswith("accordion--"):
             continue
         if not node.attrs.get("aria-labelledby"):
