@@ -12,10 +12,10 @@ established the [global English sitemap](https://careers.cisco.com/global/en/sit
 as the complete official inventory for this scope. No public API or RSS/Atom
 feed with equivalent archive coverage and current application details was
 established. Each run reads every advertised partition, checks the selected
-details and repeats the inventory. It compares all requisition IDs and URLs
-and logs changes to unrelated pages. Repeated URLs across partitions count
-once. Conflicting identities, missing pages or unresolved candidates fail
-the refresh.
+details and repeats the inventory. It groups advertised URLs by requisition
+and tries alternate slugs for failed requests. Slugless URLs require a
+detail check. A changed job inventory triggers a fresh search and checks
+for added or renamed candidates.
 
 Candidates have internship, graduate, new grad, apprenticeship or co-op
 signals in the job URL. The hub also links to [entry-level jobs](https://careers.cisco.com/global/en/entry-level-jobs).
@@ -24,9 +24,14 @@ and co-ops, including US roles with generic titles. Follow each advertised
 next link and match the search IDs to the sitemap. Require the total row
 count and distinct US IDs to match the advertised counts. Cisco can change
 the order of results between pages, repeating identical requisitions and
-locations. If the US count falls short, read the advertised pages once more.
-Combine distinct IDs only when both passes agree on totals. An unresolved
-gap fails the refresh.
+locations. [Run 52412832344](https://github.com/YouthOpps/data-pipeline/actions/runs/52412832344)
+fell short twice. Up to four traversals independently check the row and
+US counts. One complete traversal must account for every advertised US ID
+because membership can change between passes even with identical totals.
+The collector checks available details between passes and retries a missing
+content URL once. Persistent gaps in pages, search coverage, sitemap matches
+or required details fail the refresh. Logs report counts and requisition IDs
+without search parameters.
 Previously published IDs still in the sitemap are also checked. The
 separate French Canadian index is outside the scope.
 
@@ -43,9 +48,13 @@ official Cisco link. Citizenship and work authorization remain unspecified.
 
 Explicit `validThrough` instants retain their offsets. Calendar dates
 remain open through the end of the day in Cisco's home timezone
-(America/Los_Angeles). Missing deadlines remain unknown. The native number
-determines `cisco-<id>`. Refreshes preserve first discovery and creation
-times, update the content timestamp only on changes and advance both
+(America/Los_Angeles). Missing deadlines remain unknown. For a previously
+published role with a newly confirmed elapsed deadline, the collector passes
+the corrected date and expired status to shared publication. Shared retention
+keeps expired records for six calendar months after their deadline using
+the same timezone for calendar dates. The native number determines
+`cisco-<id>`. Refreshes preserve first discovery and creation times,
+update the content timestamp only on changes and advance both
 observation times.
 
 ## Access and publication

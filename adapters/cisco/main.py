@@ -35,12 +35,19 @@ def collect(directory):
         step = "format"
         records = format_records(details, old)
         state = "success"
-        message = f"Complete Cisco inventory retains {len(records)} vacancies"
+        active = sum(row["status"] == "open" for row in records)
+        message = f"Complete Cisco inventory retains {active} open vacancies"
     except Exception as error:
         if isinstance(error, Blocked):
             state = "blocked"
         message = f"{step}: {type(error).__name__}"
         if isinstance(error, (Blocked, RuntimeError)):
+            message += f" {error}"
+        elif isinstance(error, ValueError) and str(error).startswith((
+                "Unreconciled Cisco ", "Unresolved Cisco ",
+                "Incomplete Cisco ",
+                "Unexpected Cisco search ", "Invalid Cisco search ",
+                "Missing Cisco search ")):
             message += f" {error}"
         print(message, flush=True)
     finally:
