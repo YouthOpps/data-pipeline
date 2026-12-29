@@ -22,8 +22,12 @@ historical panels are excluded. Partner identities use the university and year
 with the panel URL as a spelling alias. Programme identities use the link set
 and year. Course identities use the course URL. Upcoming applications retain
 unknown status and month-only announcements have no exact deadline. Date-only
-deadlines include the closing day in Europe/Tallinn. Records retain University
-of Tartu attribution, audience, support, first observation and creation dates.
+deadlines include the closing day in Europe/Tallinn. After a complete refresh,
+previously published calls with elapsed deadlines remain marked as expired
+through the day six calendar months after their deadline. Renewed calls use
+the current listing. The published count includes retained calls.
+Records retain University of Tartu attribution, audience, support, first
+observation and creation dates.
 Unchanged records advance only their check and observation times.
 
 Every physical request uses YouthOppsBot and the same HTTPS publisher budget.
