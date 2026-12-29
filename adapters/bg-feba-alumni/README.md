@@ -14,9 +14,10 @@ calls and edits without separate article requests. Each run checks
 WordPress totals, page sizes and unique IDs throughout the archive.
 Once the API establishes the page count, a local page failure leaves
 later known pages eligible for scanning. Every page is required, so an
-unresolved gap fails the refresh. Transport failures before a response
-and server errors get one paced retry. A failed response read ends
-that page without replay.
+unresolved gap fails the refresh. Identical posts count once toward
+the WordPress total. Conflicting copies fail the refresh. Transport
+failures before a response, HTTP 408 and server errors get one paced
+retry. A failed response read ends that page without replay.
 
 The collector checks robots before content and redirects. A missing
 robots file permits access. The bot waits at least 12.2 seconds between

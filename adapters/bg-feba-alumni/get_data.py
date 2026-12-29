@@ -128,9 +128,11 @@ class Publisher(Client):
                 ) from error
             finally:
                 self.limiter.complete(inventory)
-            if inventory and status in (404, 410):
-                raise PageError(f"HTTP {status}")
-            if status != 429 and not 500 <= status < 600:
+            if status not in (408, 429) and not 500 <= status < 600:
+                if inventory and status != 200 and not (
+                    status in (301, 302, 303, 307, 308) and headers.get("Location")
+                ):
+                    raise PageError(f"HTTP {status}")
                 return status, headers, body
             print(f"HTTP {status} at {request.selector}", flush=True)
             if status == 429:
@@ -147,7 +149,7 @@ class PageError(RuntimeError):
     """A local inventory failure that permits scanning other known pages."""
 
 
-def read_page(client, page, expected):
+def read_page(client, page):
     url = (
         f"{API}?per_page=100&page={page}"
         "&_fields=id,date_gmt,link,title,content"
@@ -158,8 +160,8 @@ def read_page(client, page, expected):
         raise PageError(type(error).__name__) from error
     try:
         items = json.loads(body)
-    except (ValueError, TypeError) as error:
-        raise PageError("Unreadable API response") from error
+    except (ValueError, RecursionError):
+        items = None
     if isinstance(items, list):
         for post in items:
             if isinstance(post, dict) and isinstance(post.get("content"), dict):
@@ -170,11 +172,8 @@ def read_page(client, page, expected):
         pages = int(headers["X-WP-TotalPages"])
     except (ValueError, TypeError, KeyError) as error:
         raise PageError("Invalid WordPress pagination headers") from error
-    if (total < 0 or (expected is not None and total != expected)
-            or pages != (total + 99) // 100
-            or not isinstance(items, list)
-            or len(items) != min(100, total - 100 * (page - 1))):
-        raise PageError("Incomplete WordPress inventory")
+    if total < 0 or pages != (total + 99) // 100:
+        raise PageError("Invalid WordPress pagination headers")
     return items, total, pages
 
 
@@ -187,19 +186,35 @@ def get_data(client):
     pages = 1
     while page <= pages:
         try:
-            items, expected, pages = read_page(client, page, expected)
+            items, total, reported_pages = read_page(client, page)
+            if expected is None:
+                expected = total
+                pages = reported_pages
+            if not isinstance(items, list):
+                raise PageError("Unreadable API response")
+            if total != expected:
+                raise PageError("Inconsistent WordPress inventory")
+            page_ids = set()
             for post in items:
                 key = post.get("id") if isinstance(post, dict) else None
-                if (type(key) is not int or key in posts
+                if (type(key) is not int
                         or not isinstance(post.get("content"), dict)):
-                    raise PageError("Invalid or duplicate post")
-                posts[key] = post
+                    failures.append(f"API page {page}: invalid post")
+                elif key in posts and posts[key] != post:
+                    failures.append(f"API page {page}: conflicting post {key}")
+                else:
+                    page_ids.add(key)
+                    posts[key] = post
+            if len(page_ids) != min(100, total - 100 * (page - 1)):
+                failures.append(f"API page {page}: incomplete page")
             print(f"Page {page}/{pages}: {len(items)} posts, {expected} total")
         except PageError as error:
             failure = f"API page {page}: {error}"
             print(failure, flush=True)
             failures.append(failure)
         page += 1
+    if expected is not None and len(posts) != expected:
+        failures.append(f"Expected {expected} unique posts, read {len(posts)}")
     if failures:
         raise RuntimeError("; ".join(failures))
     return list(posts.values())
