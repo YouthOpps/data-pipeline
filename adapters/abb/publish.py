@@ -48,13 +48,29 @@ def format_records(postings, previous):
     old = {row["id"]: row for row in previous}
     records = []
     for key, posting in sorted(postings.items()):
+        identifier = "abb-" + key
+        if posting is None:
+            # A noindex directive overrides the writer's historical fallback.
+            records.append(dict(id=identifier, status="closed"))
+            continue
+        deadline = posting.get("deadline")
+        deadline_elapsed = expired(deadline, now)
+        if posting.get("closed"):
+            # A confirmed closure carries only the verified deadline, if any.
+            prior = old.get(identifier)
+            if prior:
+                deadline = deadline or prior.get("deadline")
+                records.append(dict(prior, status="expired", deadline=deadline))
+            continue
         title = posting["title"]
         text = posting["text"]
         validity = posting.get("validThrough")
-        deadline = posting.get("deadline")
-        if expired(validity, now) or expired(deadline, now):
+        status = "open" if deadline else "unknown"
+        if expired(validity, now) or deadline_elapsed:
             print(key, "expired")
-            continue
+            if not deadline_elapsed or identifier not in old:
+                continue
+            status = "expired"
         description = summary(text)
         if validity:
             end = datetime.fromisoformat(validity).date().isoformat()
@@ -66,12 +82,11 @@ def format_records(postings, previous):
                        re.I):
             category = "training"
         published = datetime.fromisoformat(posting["datePosted"]).date()
-        identifier = "abb-" + key
         url = posting["url"]
         record = dict(
             id=identifier, source="abb", source_url=SOURCE_URL,
             title=title, url=url, category=category, summary=description,
-            status="open" if deadline else "unknown", deadline=deadline,
+            status=status, deadline=deadline,
             published_at=published.isoformat(), host_countries=["US"],
             eligible_countries=[],
             location=posting["location"], employer="ABB",
@@ -86,7 +101,6 @@ def format_records(postings, previous):
             else checked,
             last_seen_at=checked, last_checked_at=checked)
         records.append(record)
-    print(len(records), "US Discovery calls")
     return records
 
 
@@ -113,4 +127,9 @@ def publish(result):
     files = {"metadata.json": metadata}
     if success:
         files["data.json"] = result["records"]
-    print("ABB revision", data_source.commit("abb", baseline, files))
+        revision = data_source.commit(
+            "abb", baseline, files, date_zone=data_source.LATEST_DAY)
+    else:
+        revision = data_source.commit("abb", baseline, files)
+    print("ABB revision", revision, "records",
+          files["metadata.json"]["record_count"])

@@ -30,6 +30,18 @@ runs daily at 16:53 UTC, on scoped main pushes and by manual dispatch.
 It checks robots before collection and keeps the ABB publisher queue,
 12.2-second completion gap, five starts per minute and 30-second inventory
 gap. The workflow saves timing before obtaining the publication token.
-A complete scan replaces the source pair atomically. A failed or blocked
-scan preserves the latest successful data and reports failure in metadata
-when a previous success exists. Only a content change advances updated_at.
+Both sitemap passes and the detail scan continue with other permitted URLs
+after a local request failure when time allows. The client retries transient
+connection errors and server failures with the same pacing. After a broken
+job link, including HTTP 404 or 410, the collector tries other advertised
+URLs for that ID. An unavailable partition or unresolved advertised ID
+fails the scan. Publisher refusals and challenges stop collection.
+A complete scan replaces the source pair atomically. The shared writer
+retains previously published calls as expired for six calendar months
+after their application deadline. A renewed opening takes precedence.
+An explicit early closure uses the current application deadline or the
+previously verified deadline if ABB no longer displays one.
+An explicit noindex directive removes the posting from publication and history.
+A failed or blocked scan preserves the latest successful data and reports
+failure in metadata when a previous success exists. Only a content change
+advances updated_at.
