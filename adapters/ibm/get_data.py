@@ -7,6 +7,7 @@ from http.client import HTTPException, InvalidURL
 import re
 import ssl
 import time
+import zlib
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from urllib.request import Request
@@ -102,7 +103,7 @@ class IBMClient(Client):
                     if status == 429:
                         raise Throttled(f"HTTP 429 at {path}, cooldown")
                 return status, headers, data
-            except (OSError, HTTPException) as error:
+            except (OSError, HTTPException, zlib.error) as error:
                 if status == 429:
                     raise Throttled(f"HTTP 429 at {path}") from error
                 if status == 200 and not attempt and not isinstance(
