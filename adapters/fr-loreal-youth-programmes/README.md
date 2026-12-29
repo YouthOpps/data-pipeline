@@ -16,7 +16,11 @@ programme paths and exclude transcripts, search routes and individual jobs.
 The sitemap provides addresses but lacks eligibility and duration details.
 No complete public API, feed or embedded inventory was established. Read
 the visible headings, comparison rows and programme descriptions directly.
-The current pages have no pagination.
+The current pages have no pagination. Read each distinct overview URL once.
+After a local read failure or a missing track, finish the other permitted
+overview requests. Check missing sitemap tracks separately from failed reads
+before formatting. Either gap fails the refresh. Publisher refusals, challenges
+and unresolved shared cooldowns stop collection immediately.
 
 The [internship and apprenticeship overview](https://careers.loreal.com/en/internship-apprenticeship)
 covers paid internships and country-dependent apprenticeships. The

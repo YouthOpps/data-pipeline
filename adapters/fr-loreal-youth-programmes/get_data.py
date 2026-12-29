@@ -24,6 +24,10 @@ EXCLUDED_PATHS = {
 }
 
 
+class PublisherDeferred(RuntimeError):
+    """The remaining requests share this publisher's wait or run budget."""
+
+
 class Careers(Client):
     """Retain the publisher's minimum gaps even with explicit timing."""
 
@@ -46,7 +50,10 @@ class Careers(Client):
             if len(limit.starts) == 5:
                 limit.retry_at = max(
                     limit.retry_at, time() + limit.starts[0] + 60 - monotonic())
-            limit.wait(inventory)
+            try:
+                limit.wait(inventory)
+            except RuntimeError as error:
+                raise PublisherDeferred(str(error)) from error
             print(f'GET {path} attempt {attempt + 1}', flush=True)
             try:
                 try:
@@ -73,6 +80,8 @@ class Careers(Client):
                         raise Blocked(f'HTTP {status} at {path}')
                     if headers.get('cf-mitigated') == 'challenge':
                         raise Blocked(f'Publisher challenge at {path}')
+                    if path == '/robots.txt' and status in (404, 410):
+                        return status, headers, b''
                     body = response.read()
                 print(f'Completed {path} at {time()}', flush=True)
                 visible = re.sub(
@@ -100,6 +109,8 @@ class Careers(Client):
                         limit.retry_at, time() + limit.inventory_gap)
                     if not attempt:
                         continue
+                    if status == 429:
+                        raise PublisherDeferred(f'HTTP 429 at {path}')
                     raise RuntimeError(f'HTTP {status} at {path}')
                 return status, headers, body
             except (OSError, HTTPException) as error:
@@ -136,8 +147,6 @@ def overview_urls(xml):
         for track, pattern in TRACKS.items():
             if re.search(pattern, path):
                 urls[url] = track
-    if set(urls.values()) != TRACKS.keys():
-        raise ValueError('Incomplete youth programme coverage')
     return urls
 
 
@@ -146,15 +155,19 @@ def get_data(client):
     xml, _ = client.get(SITEMAP, inventory=True)
     pages = {}
     failures = []
-    for url, track in overview_urls(xml).items():
+    urls = overview_urls(xml)
+    missing = TRACKS.keys() - urls.values()
+    for url, track in urls.items():
         try:
             pages[url] = track, client.get(url, inventory=True)
-        except Blocked:
+        except (Blocked, PublisherDeferred):
             raise
-        except (RuntimeError, ValueError) as error:
+        except (RuntimeError, ValueError, LookupError) as error:
             print(f'Failed to read {urlsplit(url).path}: '
                   f'{type(error).__name__}')
             failures.append(urlsplit(url).path)
-    if failures:
-        raise RuntimeError('Incomplete overviews: ' + ', '.join(failures))
+    if missing or failures:
+        raise RuntimeError(
+            f'Incomplete overviews: missing tracks {sorted(missing)}, '
+            f'failed paths {failures}')
     return pages
