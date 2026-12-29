@@ -7,28 +7,37 @@ from zoneinfo import ZoneInfo
 from common import data_source
 
 SOURCE = "sk-comenius-university"
+DATE_ZONE = ZoneInfo("Europe/Bratislava")
 ATTRIBUTION = ("Comenius University, Faculty of Mathematics, "
                "Physics and Informatics (FMFI)")
 
 
 def format_records(records, previous, checked):
     old = {row["id"]: row for row in previous}
-    today = datetime.fromisoformat(checked).astimezone(
-        ZoneInfo("Europe/Bratislava")
-    ).date().isoformat()
+    local_time = datetime.fromisoformat(checked).astimezone(DATE_ZONE)
+    today = local_time.date().isoformat()
     result = {}
     for key, record in records.items():
         deadline = record.get("deadline")
-        if record.get("closed") or deadline and deadline < today:
-            continue
         identity = hashlib.sha256(
             f"{SOURCE}|{key}".encode()
         ).hexdigest()[:24]
         prior = old.get(identity, {})
+        elapsed = bool(deadline and deadline < today)
+        if elapsed:
+            # Shared publication retains unchanged elapsed deadlines.
+            if not prior or prior.get("deadline") == deadline:
+                continue
+        elif record.get("closed"):
+            continue
+        elif not deadline and prior.get("deadline") and prior["deadline"] < today:
+            # Leave elapsed records to shared retention.
+            continue
         row = dict(record, source=SOURCE, id=identity, language="sk",
                    summary_language="en",
                    publisher_country="SK", eligible_countries=[],
-                   status="open" if deadline and deadline > today
+                   deadline=deadline,
+                   status="expired" if elapsed else "open" if deadline
                    else "unknown")
         row.pop("closed", None)
         row.setdefault("source_url", row["url"])
@@ -52,4 +61,6 @@ def format_records(records, previous, checked):
 
 
 def publish(baseline, files):
-    print("Published", data_source.commit(SOURCE, baseline, files))
+    revision = data_source.commit(SOURCE, baseline, files, date_zone=DATE_ZONE)
+    count = files["metadata.json"]["record_count"]
+    print("Published", revision, "records", count)

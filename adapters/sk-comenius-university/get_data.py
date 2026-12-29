@@ -12,8 +12,10 @@ from urllib.error import HTTPError
 from urllib.parse import unquote, urldefrag, urljoin, urlsplit
 from urllib.request import Request
 from xml.etree import ElementTree
+from zlib import error as ZlibError
 
 from pypdf import PdfReader
+from pypdf.errors import PdfReadError
 
 from common.http_access import Client, USER_AGENT
 from common.rate_limit import RateLimit, _retry_delay
@@ -83,6 +85,10 @@ def youth_url(url):
     )
 
 
+class MissingPage(RuntimeError):
+    """A content gap that permits continued collection on this origin."""
+
+
 class Faculty(Client):
     """Keep the shared origin and robots checks, including on redirects."""
 
@@ -106,31 +112,32 @@ class Faculty(Client):
                     response = self.opener.open(request, timeout=90)
                 except HTTPError as error:
                     response = error
-                except (OSError, HTTPException) as error:
-                    reason = getattr(error, "reason", error)
-                    if attempt or isinstance(
-                        reason, ssl.SSLCertVerificationError
-                    ):
-                        raise RuntimeError(
-                            f"{path}: {type(reason).__name__}"
-                        ) from error
-                    continue
                 with response:
                     status = response.status
                     headers = response.headers
                     limit.observe(status, headers)
+                    if headers.get("cf-mitigated") == "challenge":
+                        raise Blocked(f"Publisher challenge at {path}")
                     if status in (401, 403, 451):
-                        challenge = headers.get("cf-mitigated") == "challenge"
-                        print("Refusal", status, path, "challenge", challenge,
+                        print("Refusal", status, path,
                               "retry_after", bool(headers.get("Retry-After")))
                         raise Blocked(f"HTTP {status} at {path}")
                     body = response.read()
-                    if headers.get("Content-Encoding") == "gzip":
+                    if body and headers.get("Content-Encoding") == "gzip":
                         body = gzip.decompress(body)
+            except (OSError, HTTPException, EOFError, ZlibError) as error:
+                reason = getattr(error, "reason", error)
+                if isinstance(reason, ssl.SSLCertVerificationError):
+                    raise RuntimeError(
+                        f"{path}: TLS verification failed"
+                    ) from error
+                if attempt:
+                    raise MissingPage(f"{path}: {type(reason).__name__}") from error
+                continue
             finally:
                 limit.complete(inventory)
                 print("Completed", limit.finished, "next", limit.retry_at)
-            if headers.get("cf-mitigated") == "challenge" or re.search(
+            if re.search(
                 rb"(?i)(?:<title[^>]*>\s*(?:access denied|just a moment|"
                 rb"verify .*human|request blocked|checking your browser)|"
                 rb"cf-challenge|/cdn-cgi/challenge-platform/)", body
@@ -139,6 +146,10 @@ class Faculty(Client):
             if status == 200 and body.startswith(b"%PDF-"):
                 self.documents[url] = body
                 body = b""
+            if status in (404, 410) and path != "/robots.txt":
+                raise MissingPage(f"HTTP {status} at {path}")
+            if attempt and 500 <= status < 600:
+                raise MissingPage(f"HTTP {status} at {path}")
             if attempt or not (status == 429 or 500 <= status < 600):
                 return status, headers, body
             print("Retry", status, path)
@@ -351,7 +362,7 @@ def feed_items(html, client):
     return []
 
 
-def inventory(page, expected, pager=0):
+def inventory(page, pager=0):
     """Check each advertised range, counting cards before alias removal."""
     pagers = nodes(page, class_name="news-list-browse")
     if pagers:
@@ -371,39 +382,102 @@ def inventory(page, expected, pager=0):
     if not pagers:
         if not cards and "žiadne správy" not in page.text().casefold():
             raise ValueError("No readable notice inventory")
-        return entries, None, len(entries)
+        return entries, 1, len(entries), None
     match = re.search(r"od (\d+) do (\d+) z (\d+)", pagers[pager].text())
     if not match:
         raise ValueError("Unrecognised notice range")
     first, last, total = map(int, match.groups())
-    if first != expected or last > total or len(cards) != last - first + 1:
+    if first < 1 or last > total or len(cards) != last - first + 1:
         raise ValueError("Incomplete notice page")
     following = next((href for title, href in links(pagers[pager])
                       if "ďalšie" in title.casefold()), None)
     if (last < total) != bool(following):
         raise ValueError("Missing or unexpected continuation")
-    return entries, following, total
+    return entries, first, total, following
 
 
-def archive(client, path, html):
-    seen = {path}
-    entries = []
-    count = None
-    while True:
-        batch, following, total = inventory(article(html), len(entries) + 1)
-        if count is not None and count != total:
-            print("Updated notice total", count, total)
-        count = total
-        entries.extend(batch)
-        print(path, len(batch), len(entries), total)
-        if not following:
-            if len(entries) != count:
-                raise ValueError("Incomplete notice inventory")
+def active_pager(page, path):
+    pagers = nodes(page, class_name="news-list-browse")
+    if path != NOTICES:
+        return 0
+    active = []
+    for index, pager in enumerate(pagers):
+        section = next((n for n in nodes(page, class_name="csc-default")
+                        if pager in nodes(n)), None)
+        if section is None:
+            raise ValueError("Unrecognised student notice section")
+        if "neaktuálne oznamy" not in section.text().casefold():
+            active.append(index)
+    if len(active) != 1:
+        raise ValueError("Ambiguous student notice navigation")
+    return active[0]
+
+
+def archive(client, path, gaps):
+    """Follow advertised pages around gaps and validate the final ranges."""
+    root = urljoin(SITE, path)
+    for scan in range(2):
+        pending = [root]
+        seen = set()
+        missing = []
+        retried = set()
+        ranges = {}
+        next_pages = {}
+        while pending or missing:
+            if not pending:
+                pending, missing = missing, []
+                retried.update(pending)
+            while pending:
+                url = pending.pop(0)
+                seen.add(url)
+                try:
+                    page = article(client.page(url))
+                    index = active_pager(page, path)
+                    batch, first, total, following = inventory(page, index)
+                except (MissingPage, ValueError) as error:
+                    print("Notice gap", urlsplit(url).path, error)
+                    if url in retried:
+                        gaps.append(urlsplit(url).path)
+                    else:
+                        missing.append(url)
+                        client.pages.pop(url, None)
+                    continue
+                print(path, first, len(batch), total)
+                ranges[url] = (first, total, batch)
+                if following:
+                    next_pages[url] = urldefrag(urljoin(url, following)).url
+                pagers = nodes(page, class_name="news-list-browse")
+                if pagers:
+                    for _, href in links(pagers[index]):
+                        target = urldefrag(urljoin(url, href)).url
+                        if (youth_url(target) and re.fullmatch(
+                            path + r"browse/[1-9]\d*/", urlsplit(target).path
+                        ) and target not in seen and target not in pending):
+                            pending.append(target)
+                if following:
+                    target = next_pages[url]
+                    if target not in seen and target not in pending:
+                        pending.insert(0, target)
+        entries = []
+        cursor = root
+        visited = set()
+        while cursor in ranges and cursor not in visited:
+            visited.add(cursor)
+            first, total, batch = ranges[cursor]
+            if first != len(entries) + 1 or total != ranges[root][1]:
+                break
+            entries.extend(batch)
+            cursor = next_pages.get(cursor)
+        if (cursor is None and visited == ranges.keys()
+                and len(entries) == total):
             return entries
-        if following in seen:
-            raise ValueError("Repeated notice page")
-        seen.add(following)
-        html = client.page(urljoin(SITE, following))
+        if len(ranges) != len(seen) or scan:
+            gaps.append(path)
+            return [entry for _, _, batch in ranges.values()
+                    for entry in batch]
+        print("Changed notice ranges, refreshing", path)
+        for url in seen:
+            client.pages.pop(url, None)
 
 
 def code_link(hubs):
@@ -514,9 +588,9 @@ def notice(title, url, page):
         return None
     if RESULT.search(title):
         return None
-    if re.search(r"prihlasovanie (?:je )?ukončené|výzva (?:je )?uzavretá",
-                 text, re.I):
-        return None
+    closed = bool(re.search(
+        r"prihlasovanie (?:je )?ukončené|výzva (?:je )?uzavretá", text, re.I
+    ))
     dates = set()
     for paragraph in page.walk():
         if paragraph.tag not in ("p", "li", "td"):
@@ -529,6 +603,8 @@ def notice(title, url, page):
                 month = int(number) if number else MONTH_NUMBERS[word.lower()]
                 dates.add(date(int(year), month, int(day)).isoformat())
     if len(dates) > 1:
+        if closed:
+            return None
         raise ValueError("Ambiguous application windows")
     deadline = next(iter(dates), None)
     if not deadline and re.search(
@@ -559,7 +635,7 @@ def notice(title, url, page):
     elif key.startswith("eset-science-talks-serge-haroche"):
         key = "science-talk"
     return key, dict(
-        title=title, url=url, category=name, deadline=deadline,
+        title=title, url=url, category=name, deadline=deadline, closed=closed,
         summary=notice_summary(name, text), source_url=url,
         host_countries=[], kind="opportunity",
     )
@@ -586,11 +662,12 @@ def notice_date(title, excerpt):
     return None
 
 
-def collect_notices(client, entries, records):
-    seen = set()
+def collect_notices(client, entries, records, gaps):
+    candidates = {}
     for title, href, excerpt in entries:
         if not title or not href:
-            raise ValueError("Missing notice title or destination")
+            gaps.append("Missing notice title or destination")
+            continue
         url = notice_url(href)
         edition = re.search(
             r"STUD_konkurzy_(\d{4})(\d{4})\.docx$", unquote(href), re.I
@@ -605,40 +682,81 @@ def collect_notices(client, entries, records):
         ):
             continue
         slug = urlsplit(url).path.rsplit("/article/", 1)[-1]
-        if slug in seen:
-            continue
-        seen.add(slug)
-        if url.lower().endswith(".pdf"):
-            client.page(url, inventory=False)
-            page = pdf_notice(client.documents.get(url))
-            published_at = notice_date(title, excerpt)
-            if add_visit(records, url, page.text(), published_at):
+        candidates.setdefault(slug, {}).setdefault(url, (title, excerpt))
+    for attempt in range(2):
+        for slug, aliases in list(candidates.items()):
+            for url, (title, excerpt) in aliases.items():
+                try:
+                    html = client.page(url, inventory=False)
+                    if url.lower().endswith(".pdf"):
+                        page = pdf_notice(client.documents.get(url))
+                        if add_visit(records, url, page.text(),
+                                     notice_date(title, excerpt)):
+                            break
+                    else:
+                        page = article(html)
+                    result = notice(title, url, page)
+                except (MissingPage, ValueError, PdfReadError) as error:
+                    print("Notice gap", urlsplit(url).path, error)
+                    client.pages.pop(url, None)
+                    client.documents.pop(url, None)
+                    continue
+                if result:
+                    key, record = result
+                    record["published_at"] = notice_date(title, excerpt)
+                    if key in records and records[key]["url"] != url:
+                        gaps.append(f"Conflicting opportunity {key}")
+                    records[key] = record
+                break
+            else:
                 continue
-        else:
-            page = article(client.page(url, inventory=False))
-        result = notice(title, url, page)
-        if result:
-            key, record = result
-            record["published_at"] = notice_date(title, excerpt)
-            if key in records and records[key]["url"] != url:
-                raise ValueError("Conflicting opportunity identities")
-            records[key] = record
+            del candidates[slug]
+    gaps.extend(urlsplit(next(iter(urls))).path for urls in candidates.values())
+
+
+def read_hubs(client, paths, hubs, gaps):
+    pending = list(paths)
+    for attempt in range(2):
+        failed = []
+        for path in pending:
+            url = urljoin(SITE, path)
+            try:
+                html = client.page(url)
+                article(html)
+            except (MissingPage, ValueError) as error:
+                print("Faculty gap", path, error)
+                client.pages.pop(url, None)
+                failed.append(path)
+                continue
+            hubs[path] = html
+        pending = failed
+    gaps.extend(pending)
 
 
 def get_data(client):
     sitemap = start(client) if client.rules is None else client.page(MAP)
-    entries = feed_items(sitemap, client)
+    gaps = []
+    entries = []
+    try:
+        entries = feed_items(sitemap, client)
+    except (MissingPage, ElementTree.ParseError) as error:
+        gaps.append(str(error))
     hubs = {}
-    for path in routes(sitemap):
-        html = client.page(urljoin(SITE, path))
-        hubs[path] = html
+    read_hubs(client, routes(sitemap), hubs, gaps)
+    scholarship = STUDENTS + "stipendia/"
+    if scholarship in hubs:
+        paths = {
+            urlsplit(href).path for _, href in links(article(hubs[scholarship]))
+            if urlsplit(href).path.startswith(scholarship)
+        }
+        read_hubs(client, sorted(paths - hubs.keys()), hubs, gaps)
+    for path, html in hubs.items():
         page = article(html)
-        if path in (STUDENTS, DOCTORAL) or path.endswith(
+        if path in (STUDENTS, DOCTORAL, NOTICES) or path.endswith(
             OPPORTUNITIES
         ):
-            entries.extend(archive(client, path, html))
+            entries.extend(archive(client, path, gaps))
         if path == NOTICES:
-            entries.extend(student_notices(client, html))
             continue
         if path in (STUDENTS, DOCTORAL):
             for section in nodes(page, class_name="csc-default"):
@@ -654,22 +772,23 @@ def get_data(client):
                 if href.startswith(base) and (
                     "konferencny-system" not in href
                 ):
-                    article(client.page(urljoin(SITE, href), inventory=False))
-    scholarship = article(hubs[STUDENTS + "stipendia/"])
-    for _, href in links(scholarship):
-        path = urlsplit(href).path
-        if path.startswith(STUDENTS + "stipendia/") and path not in hubs:
-            hubs[path] = client.page(urljoin(SITE, path))
-            entries.extend((title, href, title)
-                           for title, href in links(article(hubs[path]))
-                           if title and "/article/" in href)
-    records = programmes(hubs)
+                    try:
+                        article(client.page(urljoin(SITE, href), inventory=False))
+                    except (MissingPage, ValueError) as error:
+                        print("Conference gap", urlsplit(href).path, error)
+                        gaps.append(urlsplit(href).path)
+    records = {}
+    collect_notices(client, entries, records, gaps)
+    try:
+        code = code_link(hubs)
+        client.page(code, inventory=False)
+        add_regulations(records, code, client.documents.get(code))
+    except (MissingPage, ValueError, PdfReadError) as error:
+        gaps.append(str(error))
+    if gaps:
+        raise RuntimeError("Incomplete FMFI inventory: " + ", ".join(gaps))
+    records.update(programmes(hubs))
     add_conference(records, article(hubs[CONFERENCE]))
-    code = code_link(hubs)
-    client.page(code, inventory=False)
-    document = client.documents.get(code)
-    collect_notices(client, entries, records)
-    add_regulations(records, code, document)
     return records
 
 
@@ -753,36 +872,6 @@ def add_conference(records, page):
         host_countries=["SK"], deadline=closing.isoformat(),
         kind="opportunity",
     )
-
-
-def student_notices(client, html):
-    """Use only the active list, separate from Neaktuálne oznamy."""
-    entries = []
-    total = None
-    seen = {NOTICES}
-    while True:
-        page = article(html)
-        pagers = nodes(page, class_name="news-list-browse")
-        following = set()
-        for index, pager in enumerate(pagers):
-            section = next(n for n in nodes(page, class_name="csc-default")
-                           if pager in nodes(n))
-            if "neaktuálne oznamy" in section.text().casefold():
-                continue
-            batch, link, total = inventory(page, len(entries) + 1, index)
-            entries.extend(batch)
-            if link:
-                following.add(link)
-        print("Student notices", len(entries), total)
-        if not following:
-            if len(entries) != total:
-                raise ValueError("Incomplete student notice pages")
-            return entries
-        if len(following) != 1 or following & seen:
-            raise ValueError("Ambiguous student notice navigation")
-        path = following.pop()
-        seen.add(path)
-        html = client.page(urljoin(SITE, path))
 
 
 def pdf_notice(document):
