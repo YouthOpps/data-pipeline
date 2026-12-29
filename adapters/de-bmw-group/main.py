@@ -33,7 +33,7 @@ def collect(folder):
         data = get_data(client)
         step = "4 formatting"
         records = format_records(data, old, now())
-        message = f"Two complete inventories, {len(records)} vacancies"
+        message = f"Two complete inventories, {len(records)} vacancies collected"
         state = "success"
     except Exception as error:
         if isinstance(error, Blocked):
