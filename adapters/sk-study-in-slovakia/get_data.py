@@ -477,7 +477,7 @@ def inventory(client, url, entries, errors, initial=None):
             return
         page += 1
         root, batch, pager, current, incomplete = navigate(client, root, url, {
-            "__EVENTTARGET": one(targets, "next page"),
+            "__EVENTTARGET": one(sorted(targets), "next page"),
             "__EVENTARGUMENT": f"Page${page}",
         })
 
