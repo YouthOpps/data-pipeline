@@ -9,8 +9,7 @@ def format_records(records, old, attempt, checked):
     prior = {row["id"]: row for row in old}
     temporal = {"created_at", "updated_at", "first_seen_at", "last_seen_at",
                 "last_checked_at"}
-    result = []
-    seen = set()
+    result = {}
     for record in records:
         key = record["id"]
         before = prior.get(key, {})
@@ -20,9 +19,8 @@ def format_records(records, old, attempt, checked):
             record["deadline"] = record["deadline"] or before.get("deadline")
             if not record["deadline"]:
                 continue
-        if not key or key in seen:
-            raise ValueError("Missing or duplicate DZS identity")
-        seen.add(key)
+        if not key:
+            raise ValueError("Missing DZS identity")
         url = urlsplit(record["url"])
         if (url.scheme != "https" or not url.hostname or url.username
                 or url.password):
@@ -46,5 +44,7 @@ def format_records(records, old, attempt, checked):
             updated_at=before.get("updated_at", attempt) if same else attempt,
             last_seen_at=attempt, last_checked_at=checked,
         )
-        result.append(record)
-    return sorted(result, key=lambda row: row["id"])
+        if key in result and result[key] != record:
+            raise ValueError("Conflicting records for DZS identity")
+        result[key] = record
+    return sorted(result.values(), key=lambda row: row["id"])

@@ -151,7 +151,7 @@ class Node:
 
     def __init__(self, tag="", attrs=()):
         self.tag = tag
-        self.attrs = dict(attrs)
+        self.attrs = {name: value or "" for name, value in attrs}
         self.children = []
 
     def text(self):
@@ -303,11 +303,19 @@ def make_record(
     }
 
 
-def links(root, base):
+def links(root, base, gaps):
+    """Resolve each anchor once, recording gaps without losing siblings."""
     for node in nodes(root, "a"):
-        href = node.attrs.get("href", "")
-        if href:
-            yield node.text(), urllib.parse.urljoin(base, href)
+        href = node.attrs.get("href")
+        if not href:
+            continue
+        try:
+            target = urllib.parse.urljoin(base, href)
+        except ValueError:
+            path = urllib.parse.urlsplit(base).path
+            gaps.append(f"Malformed destination on {path}")
+            continue
+        yield node, target
 
 
 def training_link(url):
@@ -334,17 +342,20 @@ def read_pages(client, pages):
     def read_html(url, inventory=False):
         nonlocal provider
         origin = urllib.parse.urlsplit(url).netloc
-        if origin == client.host:
-            current = client
-        else:
-            if provider is None:
-                provider = Publisher("https://www.salto-youth.net")
-                provider.limiter = client.limiter
-                delay = client.limiter.robots_delay
-                provider.check_robots(provider.check_access())
-                client.limiter.robots_delay = max(delay, provider.rules.delay)
-            current = provider
         try:
+            current = client
+            if origin != client.host:
+                if provider is None:
+                    provider = Publisher("https://www.salto-youth.net")
+                    provider.limiter = client.limiter
+                    delay = client.limiter.robots_delay
+                    provider.check_robots(provider.check_access())
+                    client.limiter.robots_delay = max(
+                        delay, provider.rules.delay
+                    )
+                if provider.rules is None:
+                    return None
+                current = provider
             root = document_root(current.get(url, inventory)[0])
             if inventory or current is client:
                 description = "inventory body" if inventory else "event main"
@@ -367,6 +378,8 @@ def read_pages(client, pages):
     pending = list(seeds)
     pagination = set()
     visited = set()
+    own_urls = {}
+    delegated_urls = {}
     while pending:
         url = pending.pop(0)
         if url in visited:
@@ -376,17 +389,25 @@ def read_pages(client, pages):
         if root is None:
             continue
         pages["hubs"][url] = root
-        for anchor in nodes(root, "a"):
-            href = anchor.attrs.get("href")
-            if not href:
-                continue
-            target = urllib.parse.urljoin(url, href)
+        offers = set()
+        next_links = set()
+        for anchor, target in links(root, url, gaps):
             parsed = urllib.parse.urlsplit(target)
+            if training_link(target):
+                offers.add(anchor)
+                delegated_urls[public_url(target)] = url
+            elif "/udalost/" in target:
+                offers.add(anchor)
             if parsed.hostname != "www.dzs.cz":
                 continue
+            if parsed.path.startswith("/udalost/") and not parsed.query:
+                own_urls[public_url(target)] = url
             if ("next" in anchor.attrs.get("rel", "").split()
                     and parsed.path == urllib.parse.urlsplit(url).path):
                 next_url = public_url(target)
+                if next_url in next_links:
+                    continue
+                next_links.add(next_url)
                 if next_url in pagination or next_url in pages["hubs"]:
                     gaps.append("Repeated inventory cursor: "
                                 + urllib.parse.urlsplit(url).path)
@@ -402,35 +423,20 @@ def read_pages(client, pages):
                 clean = public_url(target)
                 if clean not in pages["hubs"] and clean not in pending:
                     pending.append(clean)
-        count = sum(1 for _, link in links(root, url)
-                    if training_link(link) or "/udalost/" in link)
-        print(f"Inventory {urllib.parse.urlsplit(url).path}: {count} offers")
-    own_urls = {}
-    delegated_urls = {}
-    for url, root in pages["hubs"].items():
-        if urllib.parse.urlsplit(url).path == "/networking-activities":
+        path = urllib.parse.urlsplit(url).path
+        print(f"Inventory {path}: {len(offers)} offers")
+        if path == "/networking-activities":
             for item in nodes(root, "li", "accordion"):
-                if not any(training_link(link) or "/udalost/" in link
-                           for _, link in links(item, url)):
-                    gaps.append("Unresolved NET offer: "
-                                + urllib.parse.urlsplit(url).path)
-        for _, target in links(root, url):
-            parsed = urllib.parse.urlsplit(target)
-            if (
-                parsed.hostname == "www.dzs.cz"
-                and parsed.path.startswith("/udalost/")
-                and not parsed.query
-            ):
-                own_urls[public_url(target)] = url
-            elif training_link(target):
-                delegated_urls[public_url(target)] = url
+                if not offers.intersection(nodes(item, "a")):
+                    gaps.append("Unresolved NET offer: " + path)
     for url, owner in sorted(own_urls.items()):
         root = read_html(url)
         if root is None:
             continue
         pages["events"][url] = root
         pages["owners"][url] = owner
-        for _, target in links(one(nodes(root, "main"), "event main"), url):
+        main = one(nodes(root, "main"), "event main")
+        for _, target in links(main, url, gaps):
             if training_link(target):
                 clean = public_url(target)
                 delegated_urls[clean] = url
