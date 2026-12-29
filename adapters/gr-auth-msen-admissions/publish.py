@@ -174,7 +174,7 @@ def read_intakes(text):
 
 
 def format_records(page, previous, checked):
-    """Format current intakes and elapsed deadlines for known cohorts."""
+    """Format current intakes and confirmed expiries for known cohorts."""
     if not re.search(r'</body\s*>\s*(?:</html\s*>)?\s*$', page, re.I):
         raise ValueError('Incomplete admissions page')
     text = visible(page)
@@ -208,16 +208,21 @@ def format_records(page, previous, checked):
     stamp = checked.isoformat(timespec='milliseconds')
     records = []
     for year, (places, opened) in sorted(intakes.items()):
-        if not opened and not elapsed:
-            continue
-        row = record_from_intake(
-            year, places, deadline.isoformat() if deadline else None, stamp
-        )
-        old = prior.get(row['id'])
-        if elapsed:
+        old = prior.get(f'{SOURCE_ID}-{year}-09')
+        if not opened or elapsed:
             if not old:
                 continue
-            row['status'] = 'expired'
+            # Only a confirmed closure can reuse a removed deadline.
+            closing = deadline.isoformat() if deadline else old.get('deadline')
+            if not closing:
+                continue
+            row = dict(old, status='expired', deadline=closing,
+                       last_seen_at=stamp, last_checked_at=stamp,
+                       updated_at=stamp)
+        else:
+            row = record_from_intake(
+                year, places, deadline.isoformat() if deadline else None, stamp
+            )
         if old:
             row['created_at'] = old['created_at']
             row['first_seen_at'] = old['first_seen_at']

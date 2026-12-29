@@ -28,10 +28,13 @@ main-branch timing artifact, then backs it up before creating a publication
 token. The backup contains only operational pacing data.
 
 The Action publishes the complete data and metadata pair atomically.
-Previously published cohorts with elapsed application deadlines remain
-in the record count as expired through the Athens calendar day six months
-after the deadline. This includes newly visible elapsed deadlines and
-cohorts that disappear from the page. A current renewal takes precedence.
+Previously published cohorts remain expired through the Athens calendar day
+six months after their application deadline. This includes elapsed deadlines
+and confirmed early closures. For a closed or full intake, the collector
+uses the visible deadline or the matching published deadline if it vanished.
+Undated withdrawals and previously unseen expiries are excluded. The writer
+also retains elapsed deadlines for cohorts that disappear from the page.
+A reopened intake uses the current page, including undated rolling review.
 A blocked or failed scan updates only existing metadata and preserves the
 last successful records. A first failure leaves the source absent. For an
 authorized host check, call `get_data(AdmissionsClient(...))` and
