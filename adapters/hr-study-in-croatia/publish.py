@@ -395,7 +395,7 @@ def _records(rows, previous, checked):
         deadline, expired = None, False
         if row["kind"] == "opportunity":
             deadline, expired = _deadline(row["body"], now)
-        if expired:
+        if expired and (not deadline or not matches):
             excluded += 1
             continue
         if not row["title"].strip() or URL_TEXT.fullmatch(row["title"]) or not row["categories"]:
@@ -408,7 +408,7 @@ def _records(rows, previous, checked):
             "deadline": deadline, "language": "en", "category": row["categories"][0],
             "categories": row["categories"], "kind": row["kind"], "host_countries": row["hosts"],
             "eligible_countries": [], "publisher_country": "HR",
-            "status": "open" if deadline else "unknown",
+            "status": "expired" if expired else "open" if deadline else "unknown",
             "classification": {
                 "method": method, "status": "classified",
                 "evidence": [ATTRIBUTION, row["url"]],
@@ -465,5 +465,8 @@ def publish(outcome):
         meta["rate_limit_strikes"] = outcome["rate_limit_strikes"]
     if outcome.get("publisher_refusal"):
         meta["publisher_refusal"] = outcome["publisher_refusal"]
-    outcome["data_revision"] = data_source.commit(SOURCE, baseline, files)
-    outcome["stats"]["published" if success else "retained"] = count
+    if success:
+        outcome["data_revision"] = data_source.commit(SOURCE, baseline, files, date_zone=ZAGREB)
+    else:
+        outcome["data_revision"] = data_source.commit(SOURCE, baseline, files)
+    outcome["stats"]["published" if success else "retained"] = files["metadata.json"]["record_count"]

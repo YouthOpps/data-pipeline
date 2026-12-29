@@ -25,18 +25,19 @@ publisher share a concurrency group.
    news article and related native news links. Reconcile each indexed article
    with its card and resolved route. Publish one record for equivalent redirects
    and retain the prior ID when its alias identifies the same article. Exclude
-   unrelated editorial articles and calls that explicitly closed or whose
-   authoritative application windows all ended. The card date is only the
-   publication date. A date-only deadline
+   unrelated editorial articles and exclude closed calls from the current
+   inventory. The card date is only the publication date. A date-only deadline
    remains open through the end of the Europe/Zagreb day. When separate
    deadlines apply, retain the call through any open window without inventing
    a single closing date. Ambiguous dates stay unknown.
 4. Format and atomically publish `datas/hr-study-in-croatia/data.json` and
    `metadata.json` in the data-source repository. Existing native identities
-   retain the legacy ID derivation and first-seen timestamps. Record failures
-   on an existing successful snapshot without replacing its data or success
-   time. The Actions summary reports the scan, exclusions, publication counts,
-   and resulting data-source revision.
+   retain the legacy ID derivation and first-seen timestamps. After a complete
+   scan, the shared writer keeps previously published calls with elapsed
+   deadlines as expired for six calendar months after expiry. A renewed call
+   takes precedence. Record failures on an existing successful snapshot without
+   replacing its data or success time. The Actions summary reports the scan,
+   exclusions, confirmed stored count, and resulting data-source revision.
 
 The exchange inventory treats CEEPUS and the programme's full name as one
 entry. The diaspora scholarship overview keeps its identity across annual
