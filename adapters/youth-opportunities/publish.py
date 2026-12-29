@@ -1,7 +1,7 @@
 """Convert current publisher facts to the YouthOpps catalog and publish them."""
 
 from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 import re
 
 from common import data_source
@@ -186,7 +186,7 @@ def exclusion(row, checked):
     body = _article_text(row)
     title = text(row["title"]["rendered"])
     now = datetime.fromisoformat(checked)
-    today = (now - timedelta(hours=12)).date()
+    today = now.astimezone(data_source.LATEST_DAY).date()
     deadline = _deadline(row)
     if deadline and (date.fromisoformat(deadline) < today if len(deadline) == 10
                      else datetime.fromisoformat(deadline) < now):
@@ -212,12 +212,14 @@ def exclusion(row, checked):
     return None
 
 
-def _summary(row, category, location, deadline):
+def _summary(row, category, location, deadline, closed):
     body = _article_text(row)
     facts = []
     if location:
         facts.append(f"Location: {location}.")
-    if deadline:
+    if closed:
+        facts.append("Applications are closed.")
+    elif deadline:
         facts.append(f"Applications close {deadline[:10]}.")
     if re.search(r"\b(?:online|virtual) "
                  r"(?:course|workshop|conference|class|training)\b",
@@ -237,16 +239,36 @@ def _summary(row, category, location, deadline):
     return encoded[:1200].decode("utf-16-le", "ignore")
 
 
-def _records(rows, previous, checked):
+def _records(rows, previous, checked, elapsed):
     existing = {item["id"].replace(SOURCE + ":", SOURCE + "-", 1): item
                 for item in previous}
     records = []
+    for native_id, deadline in elapsed.items():
+        old = existing.get(SOURCE + "-" + native_id)
+        if old:
+            deadline = deadline.replace("+00:00", "Z")
+            record = dict(old, deadline=deadline, status="expired",
+                          last_checked_at=checked, last_seen_at=checked)
+            if old.get("deadline") != deadline:
+                record["summary"] = f"Applications closed {deadline[:10]}."
+            if old.get("deadline") != deadline or old.get("status") != "expired":
+                record["updated_at"] = checked
+            records.append(record)
     for row in rows:
         native_id = str(row["id"])
         record_id = SOURCE + "-" + native_id
-        if exclusion(row, checked):
-            continue
+        old = existing.get(record_id, {})
+        reason = exclusion(row, checked)
         deadline = _deadline(row)
+        closed = reason == "explicitly closed"
+        expired = closed or reason == "elapsed application deadline"
+        if closed and not deadline:
+            deadline = old.get("deadline")
+        if reason and not (expired and old and deadline):
+            continue
+        status = "open" if deadline else "unknown"
+        if expired:
+            status = "expired"
         tags = row["category_names"]
         mapped = (TAXONOMY[tag] for tag in tags if tag in TAXONOMY)
         categories = list(dict.fromkeys(mapped))
@@ -262,18 +284,17 @@ def _records(rows, previous, checked):
             "language": "en", "kind": "opportunity",
             "published_at": published.isoformat().replace("+00:00", "Z"),
             "summary": _summary(row, tags[0] if tags else "opportunities",
-                                location, deadline),
+                                location, deadline, closed),
             "tags": tags, "category": categories[0], "categories": categories,
             "host_countries": [], "eligible_countries": [],
             "location": location,
-            "deadline": deadline, "status": "open" if deadline else "unknown",
+            "deadline": deadline, "status": status,
             "classification": {
                 "method": "publisher-wordpress-archive-and-article",
                 "status": "classified",
                 "evidence": [POSTS, API + "posts/" + native_id],
             },
         }
-        old = existing.get(record_id, {})
         previous_content = {k: v for k, v in old.items() if k not in TIMES}
         same = record == previous_content
         record.update(created_at=old.get("created_at", checked),
@@ -292,7 +313,9 @@ def publish(outcome):
     if outcome["state"] == "success":
         try:
             previous = data_source.read(SOURCE, baseline, "data.json", [])
-            files["data.json"] = _records(outcome["rows"], previous, checked)
+            files["data.json"] = _records(
+                outcome["rows"], previous, checked, outcome["elapsed"]
+            )
             scanned = len(outcome["rows"])
             excluded = Counter(exclusion(row, checked)
                                for row in outcome["rows"])
@@ -331,9 +354,14 @@ def publish(outcome):
     if metadata["strikes"]:
         metadata["rate_limit_strikes"] = metadata["strikes"]
     files["metadata.json"] = metadata
-    revision = data_source.commit(SOURCE, baseline, files)
     if success:
+        revision = data_source.commit(
+            SOURCE, baseline, files, date_zone=data_source.LATEST_DAY
+        )
+        count = files["metadata.json"]["record_count"]
+        outcome["record_count"] = count
         print(f"Published {count} records at data-source revision {revision}")
     else:
+        revision = data_source.commit(SOURCE, baseline, files)
         print(f"Published {outcome['state']} metadata at {revision}, "
               f"retained {count} records")

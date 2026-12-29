@@ -16,7 +16,7 @@ from urllib.request import Request
 from common import data_source, timing
 from common.http_access import Blocked, Client, USER_AGENT
 from common.rate_limit import RateLimit, _retry_delay
-from get_data import POSTS, SOURCE, WEBSITE, HeaderTimeout, get_data
+from get_data import POSTS, SOURCE, WEBSITE, Gone, Unavailable, get_data
 from publish import publish, utc_now
 
 
@@ -101,6 +101,12 @@ class PublisherClient(Client):
                     print(f"HTTP {response.status} {path}, paced retry",
                           flush=True)
                     continue
+                if response.status == 410 and re.fullmatch(POSTS + r"/\d+", url):
+                    raise Gone(f"HTTP 410 at {path}")
+                if (self.rules is not None and not inventory
+                        and (response.status in (404, 410)
+                             or 500 <= response.status < 600)):
+                    raise Unavailable(f"HTTP {response.status} at {path}")
                 return response.status, response.headers, body
             except (OSError, HTTPException) as error:
                 reason = error.reason if isinstance(error, URLError) else error
@@ -108,7 +114,7 @@ class PublisherClient(Client):
                 print(message, flush=True)
                 if (phase == "headers" and attempt
                         and isinstance(reason, TimeoutError)):
-                    raise HeaderTimeout(message) from error
+                    raise Unavailable(message) from error
                 if (phase == "body" or attempt
                         or isinstance(reason, ssl.SSLError)):
                     raise RuntimeError(message) from error
@@ -134,7 +140,8 @@ def collect(baseline, previous, backup):
         client.rules.check(POSTS)
         print("robots.txt permits the WordPress archive", flush=True)
         stage = "get_data"
-        result.update(rows=get_data(client), state="success")
+        rows, elapsed = get_data(client)
+        result.update(rows=rows, elapsed=elapsed, state="success")
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
         result.update(state=state,
@@ -145,7 +152,9 @@ def collect(baseline, previous, backup):
 
 def report(result):
     line = f"Youth Opportunities — {result['state']}"
-    if result["state"] != "success":
+    if result["state"] == "success":
+        line += f", {result['record_count']} stored records"
+    else:
         line += f" during {result['stage']}: {result['error']}"
     print(line)
     if os.environ.get("GITHUB_STEP_SUMMARY"):

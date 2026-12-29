@@ -12,8 +12,12 @@ API = WEBSITE + "wp-json/wp/v2/"
 POSTS = API + "posts"
 
 
-class HeaderTimeout(RuntimeError):
-    """The paced retry also timed out before response headers."""
+class Unavailable(RuntimeError):
+    """A single URL remains unavailable after any permitted retry."""
+
+
+class Gone(RuntimeError):
+    """The requested post endpoint explicitly returned HTTP 410."""
 
 
 def text(value):
@@ -91,21 +95,28 @@ def detail(client, post):
 def get_data(client):
     posts = inventory(client, POSTS)
     now = datetime.now(timezone.utc)
-    candidates = [post for post in posts.values()
-                  if not closing(post) or closing(post) >= now]
-    expired = len(posts) - len(candidates)
-    print(f"Archive: {len(posts)} posts, {expired} expired, "
+    candidates = []
+    elapsed = {}
+    for post in posts.values():
+        deadline = closing(post)
+        if deadline and deadline < now:
+            elapsed[str(post["id"])] = deadline.isoformat()
+        else:
+            candidates.append(post)
+    print(f"Archive: {len(posts)} posts, {len(elapsed)} expired, "
           f"{len(candidates)} candidates", flush=True)
     rows = []
     missing = []
     for index, post in enumerate(candidates, 1):
         try:
             rows.append(detail(client, post))
-        except HeaderTimeout:
-            missing.append(post["id"])
+        except Gone as error:
+            print(f"{error}, skipping removed post", flush=True)
+        except Unavailable as error:
+            missing.append(str(error))
         print(f"Article {index}/{len(candidates)}", flush=True)
     if missing:
-        raise RuntimeError(f"Incomplete articles: {missing}")
+        raise RuntimeError(f"{len(missing)} incomplete articles: {missing[0]}")
     if rows:
         add_categories(client, rows)
-    return rows
+    return rows, elapsed
