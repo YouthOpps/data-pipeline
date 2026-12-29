@@ -33,8 +33,12 @@ The ordinary Action runs at **18:28 UTC** with manual dispatch and scoped
 main pushes. It uses YouthOppsBot, checks robots before content and observes
 publisher limits, including at least 12.2 seconds after each response and
 30 seconds between inventory requests. A local failure leaves the other
-discovery route and known seasons available for scanning. Missing required
-pages, including HTTP 404 or 410, leave the inventory incomplete. Refusals,
+discovery route and known seasons available for scanning. An empty sitemap
+location or malformed overview URL leaves coverage uncertain. The collector
+scans the remaining links before reporting the gap. Identical awards for
+the same season and statute share one record with combined evidence.
+Conflicting awards and missing required pages, including HTTP 404 or 410,
+leave the inventory incomplete. Refusals,
 challenges and cooldowns beyond the run window stop collection.
 The timing backup precedes token
 creation. A complete refresh atomically replaces the source pair. Incomplete

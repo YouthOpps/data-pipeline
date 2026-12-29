@@ -209,7 +209,8 @@ def nodes(node, tag=None, class_name=None):
         for n in node.walk()
         if (tag is None or n.tag == tag)
         and (
-            class_name is None or class_name in n.attrs.get("class", "").split()
+            class_name is None
+            or class_name in (n.attrs.get("class") or "").split()
         )
     ]
 
@@ -229,7 +230,7 @@ def statute_links(body):
     """Keep the original primary statute and all other linked PDF evidence."""
     links = []
     for anchor in nodes(body, "a"):
-        url = urlsplit(anchor.attrs.get("href", ""))
+        url = urlsplit(anchor.attrs.get("href") or "")
         if not url.path.lower().endswith(".pdf"):
             continue
         if url.scheme != "https" or url.netloc != "haldus.taltech.ee":
@@ -375,7 +376,8 @@ def parse_inventory(page, document):
                     or prior["categories"] != categories
                 ):
                     raise ValueError("Conflicting repeated statute")
-                prior["evidence"].append(evidence)
+                if evidence not in prior["evidence"]:
+                    prior["evidence"].append(evidence)
                 for link in links:
                     if link not in prior["evidence"]:
                         prior["evidence"].append(link)
@@ -398,7 +400,7 @@ def parse_inventory(page, document):
     if not records:
         # A published calendar can precede the award accordions.
         has_awards = any(
-            "paragraph--accordion" in article.attrs.get("class", "").split()
+            "paragraph--accordion" in (article.attrs.get("class") or "").split()
             and not any(n.text() == "KKK" for n in nodes(article, "h2"))
             for article in nodes(main, "article")
         )
@@ -419,18 +421,31 @@ def sitemap_links(client):
     ):
         raise ValueError("Missing page sitemap")
     sitemap = client.get(pages, inventory=True)[0]
-    return [
-        n.text for n in ElementTree.fromstring(sitemap).iterfind(
-            "{*}url/{*}loc"
-        )
-    ]
+    missing = False
+    for entry in ElementTree.fromstring(sitemap).iterfind("{*}url"):
+        location = (entry.findtext("{*}loc") or "").strip()
+        if location:
+            yield location
+        else:
+            missing = True
+    if missing:
+        raise ValueError("Missing page sitemap location")
 
 
 def overview_links(client):
     overview = client.get(DIRECTORY, inventory=True)[0]
     main = one(nodes(PublisherHTML(overview).root, "main"), "Fund overview")
-    return [urljoin(DIRECTORY, n.attrs.get("href", ""))
-            for n in nodes(main, "a")]
+    malformed = False
+    for anchor in nodes(main, "a"):
+        href = anchor.attrs.get("href")
+        if not href:
+            continue
+        try:
+            yield urljoin(DIRECTORY, href)
+        except ValueError:
+            malformed = True
+    if malformed:
+        raise ValueError("Malformed overview link")
 
 
 def record_failure(client, failures, label, error):
@@ -450,6 +465,7 @@ def get_data(client):
         ("sitemap", sitemap_links), ("overview", overview_links)
     ):
         try:
+            # extend retains links yielded before a discovery error.
             links.extend(discover(client))
         except Blocked:
             raise
