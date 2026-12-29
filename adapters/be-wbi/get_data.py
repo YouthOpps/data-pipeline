@@ -90,7 +90,8 @@ def nodes(node, tag=None, class_name=None):
         for n in node.walk()
         if (tag is None or n.tag == tag)
         and (
-            class_name is None or class_name in n.attrs.get("class", "").split()
+            class_name is None
+            or class_name in (n.attrs.get("class") or "").split()
         )
     ]
 
@@ -161,8 +162,8 @@ def wbi_canonical_url(base, href):
     return url
 
 
-def wbi_inventory_page(root, url):
-    """Parse supported public catalogue cards and every advertised pager."""
+def wbi_inventory_page(root, url, failures):
+    """Return validated targets and record gaps for the end of the scan."""
     main = one(nodes(root, "main"), "WBI inventory main")
     view = one(nodes(main, "div", "view-page"), "WBI inventory view")
     path = urllib.parse.urlsplit(url).path
@@ -176,46 +177,50 @@ def wbi_inventory_page(root, url):
         raise AdapterError("Unverified WBI inventory structure")
     candidates = set()
     for card in cards:
-        links = {
-            wbi_canonical_url(url, node.attrs["href"])
-            for node in nodes(card, "a")
-            if node.attrs.get("href")
-            and (
-                re.search(r"/(?:aide-service|actualites)/", node.attrs["href"])
-                or node.attrs["href"] == "/fr/WBI-World"
-            )
-        }
-        if len(links) != 1:
-            raise AdapterError("Ambiguous WBI inventory card")
-        candidates.update(links)
-    pagers = nodes(view, "nav", "pager")
-    if len(pagers) > 1:
-        raise AdapterError("Ambiguous WBI pager")
-    targets = set()
-    base = urllib.parse.urlsplit(url)
-    for nav in pagers:
-        if not nodes(nav, "a"):
-            raise AdapterError("Empty WBI pagination control")
-        for node in nodes(nav, "a"):
-            if not node.attrs.get("href"):
-                raise AdapterError("Incomplete WBI pager link")
-            target = wbi_canonical_url(url, node.attrs["href"])
-            parsed = urllib.parse.urlsplit(target)
-            query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-            if (
-                parsed.path != base.path
-                or set(query) not in (set(), {"page"})
-                or (query and (len(query["page"]) != 1
-                    or not re.fullmatch(
-                        r"0|[1-9][0-9]*", query["page"][0]
-                    )))
+        links = set()
+        for node in nodes(card, "a"):
+            href = node.attrs.get("href")
+            if not href or not (
+                re.search(r"/(?:aide-service|actualites)/", href)
+                or href == "/fr/WBI-World"
             ):
-                raise AdapterError("Unverified WBI pagination scope")
-            if not query or query["page"] == ["0"]:
-                target = urllib.parse.urlunsplit(
-                    (parsed.scheme, parsed.netloc, parsed.path, "", "")
+                continue
+            try:
+                links.add(wbi_canonical_url(url, href))
+            except (AdapterError, ValueError):
+                failures.append(f"Invalid WBI card link at {path}")
+        if len(links) != 1:
+            failures.append(f"Ambiguous WBI inventory card at {path}")
+        candidates.update(links)
+    targets = set()
+    for nav in nodes(view, "nav", "pager"):
+        links = set()
+        for node in nodes(nav, "a"):
+            href = node.attrs.get("href")
+            if not href:
+                failures.append(f"Incomplete WBI pager link at {path}")
+                continue
+            try:
+                target = wbi_canonical_url(url, href)
+                parsed = urllib.parse.urlsplit(target)
+            except (AdapterError, ValueError):
+                failures.append(f"Invalid WBI pager link at {path}")
+                continue
+            if parsed.path != path or (
+                parsed.query and not re.fullmatch(
+                    r"page=(?:0|[1-9][0-9]*)", parsed.query
                 )
-            targets.add(target)
+            ):
+                failures.append(f"Unverified WBI pagination scope at {path}")
+                continue
+            if parsed.query in ("", "page=0"):
+                target = parsed._replace(query="").geturl()
+            links.add(target)
+        if not links:
+            failures.append(f"Empty WBI pagination control at {path}")
+        if targets and targets != links:
+            failures.append(f"Ambiguous WBI pager at {path}")
+        targets.update(links)
     return sorted(candidates), sorted(targets)
 
 
@@ -763,28 +768,31 @@ def get_data(client, pages=None):
         attempted.add(url)
         try:
             root = client.page(url, True)
-            details, following = wbi_inventory_page(root, url)
+            details, following = wbi_inventory_page(root, url, failures)
         except (PageError, AdapterError) as error:
             path = urllib.parse.urlsplit(url).path
             failures.append(f"Inventory {path}: {error}")
             continue
         print(url, len(details), following)
+        candidates.update(details)
+        pending.extend(
+            target for target in following if target not in attempted
+        )
         page_key = (urllib.parse.urlsplit(url).path, tuple(details))
         if page_key in seen_pages:
             failures.append(f"Repeated WBI inventory page: {page_key[0]}")
             continue
         seen_pages.add(page_key)
         visited.add(url)
-        candidates.update(details)
-        pending.extend(target for target in following if target not in attempted)
     for root_url in _WBI_DYNAMIC_ROOTS:
         path = urllib.parse.urlsplit(root_url).path
         indices = {
-            int(urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)
-                .get("page", ["0"])[0])
+            urllib.parse.urlsplit(url).query or "page=0"
             for url in visited if urllib.parse.urlsplit(url).path == path
         }
-        if not indices or indices != set(range(max(indices) + 1)):
+        if not indices or indices != {
+            f"page={index}" for index in range(len(indices))
+        }:
             failures.append(f"Incomplete WBI page sequence: {path}")
     # Tournesol remains an actual public programme outside the bourses filter.
     candidates.add(_WBI_TOURNESOL_URL)

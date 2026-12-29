@@ -6,7 +6,6 @@ import json
 import os
 from pathlib import Path
 import re
-import ssl
 import sys
 import time
 from urllib.error import HTTPError
@@ -18,8 +17,8 @@ from common.rate_limit import RateLimit, _retry_delay
 from common.http_access import Client, USER_AGENT
 from common.robots import Blocked
 from get_data import (
-    PageError, PublisherHTML, SOURCE_ID, WEBSITE_URL, check_route, get_data,
-    utc_now,
+    AdapterError, PageError, PublisherHTML, SOURCE_ID, WEBSITE_URL,
+    check_route, get_data, utc_now,
 )
 
 BACKUP = "be-wbi-timing"
@@ -96,10 +95,6 @@ class WbiClient(Client):
                     response = error
                 except (OSError, HTTPException) as error:
                     reason = getattr(error, "reason", error)
-                    if isinstance(reason, ssl.SSLError):
-                        raise RuntimeError(
-                            f"{path}: {type(reason).__name__}"
-                        ) from error
                     if attempt:
                         raise PageError(
                             f"{path}: {type(reason).__name__}"
@@ -137,12 +132,13 @@ class WbiClient(Client):
                     if path != "/robots.txt":
                         if status == 410:
                             raise PageError(f"HTTP 410 Gone at {path}")
-                        if status == 404 or 500 <= status < 600:
+                        if status not in (200, 429) and not (
+                            status in (301, 302, 303, 307, 308)
+                            and headers.get("Location")
+                        ):
                             raise PageError(f"HTTP {status} at {path}")
                     return status, headers, body
             except (OSError, HTTPException, EOFError) as error:
-                if isinstance(error, ssl.SSLError):
-                    raise RuntimeError(f"{path}: TLS failure") from error
                 if not attempt:
                     continue
                 raise PageError(
@@ -162,9 +158,14 @@ class WbiClient(Client):
     def page(self, url, inventory=False):
         try:
             document, _ = self.get(url, inventory)
-        except UnicodeDecodeError as error:
+        except (AdapterError, ValueError, LookupError) as error:
             path = urlsplit(url).path
-            raise PageError(f"Unreadable content at {path}") from error
+            raise PageError(f"Invalid route or content at {path}") from error
+        except RuntimeError as error:
+            # The shared client reports redirect exhaustion as RuntimeError.
+            if str(error) != "Publisher redirect limit exceeded":
+                raise
+            raise PageError(f"{error} at {urlsplit(url).path}") from error
         return PublisherHTML(document).root
 
     def start(self):
