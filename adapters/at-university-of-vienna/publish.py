@@ -5,6 +5,7 @@ from hashlib import sha256
 import re
 from urllib.parse import urlencode
 
+from common import data_source
 from get_data import (
     ATTRIBUTION, COUNTRIES, PORTAL, SOURCE_ID, SOURCE_URL, WEBSITE_URL,
 )
@@ -107,10 +108,12 @@ def metadata(previous, timing, count, state="success", error=None):
     }
 
 
-def closed(flags, now):
+def closure(flags, today):
+    """Return closure and any confirmed closing date from the portal."""
+    closed = any(
+        re.search(r"\bapplications? closed\b", text, re.I) for text in flags
+    )
     for text in flags:
-        if re.search(r"\bapplications? closed\b", text, re.I):
-            return True
         if not re.search(r"application is not possible", text, re.I):
             continue
         period = re.search(
@@ -123,12 +126,14 @@ def closed(flags, now):
             datetime.strptime(value, "%d.%m.%Y %H:%M:%S")
             for value in period.groups()
         )
-        if start <= end and end.date() <= datetime.fromisoformat(now).date():
-            return True
-    return False
+        closing = end.date()
+        if start <= end and (closing < today or (closed and closing == today)):
+            return True, closing.isoformat()
+    return closed, None
 
 
 def format_records(allocations, old, now):
+    today = datetime.fromisoformat(now).astimezone(data_source.LATEST_DAY).date()
     previous = {record["id"]: record for record in old}
     seen = {}
     records = []
@@ -140,8 +145,11 @@ def format_records(allocations, old, now):
                 raise ValueError("Ambiguous exchange allocation")
             continue
         seen[key] = allocation
-        if closed(allocation[1], now):
-            continue
+        closed, deadline = closure(allocation[1], today)
+        if closed:
+            if key not in previous or not deadline:
+                continue
+            record.update(deadline=deadline, status="expired")
         refresh(record, previous.get(key))
         records.append(record)
     print("Read", len(allocations), "excluded", len(allocations) - len(records))

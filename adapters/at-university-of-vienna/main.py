@@ -50,7 +50,6 @@ def collect():
         path.write_text(
             json.dumps(timing.snapshot(limiter)), encoding="utf-8"
         )
-    print(result["message"])
     Path(os.environ["RUNNER_TEMP"], "vienna.json").write_text(
         json.dumps({"baseline": baseline, "pair": pair}), encoding="utf-8"
     )
@@ -61,11 +60,15 @@ def publish():
     payload = json.loads(path.read_text(encoding="utf-8"))
     pair = payload["pair"]
     try:
-        revision = data_source.commit(SOURCE_ID, payload["baseline"], pair)
+        revision = data_source.commit(
+            SOURCE_ID, payload["baseline"], pair,
+            date_zone=data_source.LATEST_DAY
+        )
     except Exception as error:
         print("Publication failed:", type(error).__name__)
         raise SystemExit(1) from None
     print("Publication", revision)
+    print(pair["metadata.json"]["message"])
     if pair["metadata.json"]["state"] != "success":
         raise SystemExit(1)
 
