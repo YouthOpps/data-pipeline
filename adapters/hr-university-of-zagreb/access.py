@@ -185,7 +185,7 @@ class University(Client):
                     continue
                 if status in (404, 410) and self.rules is not None:
                     raise Unavailable(f"HTTP {status} at {path}")
-                if status >= 400 and status != 429:
+                if status >= 400 and status not in (404, 410, 429):
                     raise Unavailable(f"HTTP {status} at {path}")
                 return status, headers, body
             except (OSError, IncompleteRead) as error:
