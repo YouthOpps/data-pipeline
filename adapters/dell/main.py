@@ -6,7 +6,7 @@ import os
 from pathlib import Path
 import sys
 
-from adapters.dell.get_data import DellClient, get_data
+from adapters.dell.get_data import DellClient, PageError, get_data
 from adapters.dell.publish import SOURCE, format_records, publish
 from common import data_source, timing
 from common.robots import Blocked
@@ -41,7 +41,7 @@ def collect():
         state, message = 'blocked', f'{step}: {error}'
     except Exception as error:
         message = f'{step}: {type(error).__name__}'
-        if isinstance(error, RuntimeError):
+        if isinstance(error, (RuntimeError, PageError)):
             message += f' {error}'
     finally:
         saved = timing.snapshot(client.limiter)

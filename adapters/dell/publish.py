@@ -39,17 +39,23 @@ def format_records(jobs, previous, now):
         if country != 'US':
             counts['outside US'] += 1
             continue
+        identifier = 'dell-' + key
+        old = prior.get(identifier, {})
         category = track(job)
+        deadline = (posting_date(job['PostingEndDate'], closing=True)
+                    if old or category else None)
+        if deadline and datetime.fromisoformat(deadline) <= now:
+            counts['expired'] += 1
+            if old and deadline != old.get('deadline'):
+                records.append(dict(
+                    old, status='expired', deadline=deadline,
+                    updated_at=checked, last_checked_at=checked))
+            continue
         if not category:
             counts['other title or pool'] += 1
             continue
         if not job['PrimaryLocation'].strip():
             raise ValueError(f'Missing Dell location for {key}')
-        deadline = posting_date(job['PostingEndDate'], closing=True)
-        if deadline and datetime.fromisoformat(deadline) < now:
-            counts['expired'] += 1
-            continue
-        identifier = 'dell-' + key
         url = SITE + '/job/' + key
         record = {
             'id': identifier,
@@ -74,7 +80,6 @@ def format_records(jobs, previous, now):
             'attribution': ATTRIBUTION,
             'source_documents': [SITE, url],
         }
-        old = prior.get(identifier, {})
         unchanged = record == {k: v for k, v in old.items()
                                if k not in TIMESTAMPS}
         record.update(

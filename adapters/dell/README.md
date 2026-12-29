@@ -8,10 +8,16 @@ primary locations directly. No complete feed was established. The public
 job link uses the same requisition ID as the careers site.
 
 The collector checks the site, filters, count, offset and page length for
-each 24-row page. If the total changes, it finishes the new range and reads
-the earlier offsets again. A further change, missing page or duplicate ID
-fails the scan. A catalog with no eligible titles must also agree with both
-keyword searches before it can replace prior records.
+each 24-row page. On any total change it discards earlier pages, finishes
+the current range and fills gaps from the start. This includes a return to
+the original count, as in [run 52355588633](https://github.com/YouthOpps/data-pipeline/actions/runs/52355588633)
+where 649 fell to 648 at offset 168 and rose to 649 at 552. Missing pages
+are retried with normal pacing. Duplicate IDs trigger a fresh scan because
+the order may have changed. After three passes, unresolved gaps or duplicates
+fail publication. Logs report offsets and reasons without query strings.
+A catalog with no eligible titles must also agree with both keyword searches.
+The API supplies the required fields directly. A change that preserves both
+the count and ID uniqueness can still escape detection between requests.
 
 The December 28, 2026 host check reconciled 644 distinct IDs in 27 pages.
 All 205 unique keyword results were present (194 intern, 15 graduate,
@@ -33,6 +39,12 @@ An older publication date does not imply expiry. A missing closing date
 remains unknown. Use explicit closing instants in UTC. Dell has not supplied
 a verified timezone for date-only closures, so those require review before
 replacing the previous records.
+
+Exclude elapsed deadlines from active results. When a published requisition
+gains a new or corrected elapsed deadline, send its previous record as
+expired with that instant and preserve its last-seen time. Shared publication
+handles retention for six calendar months from the deadline and removal
+afterward. Never add previously unpublished expired vacancies.
 
 ## Daily workflow
 
