@@ -20,16 +20,17 @@ def format_records(intakes, previous, checked):
     records = []
     for (semester, year), (deadline, status) in intakes.items():
         uid = f"{SOURCE}-{year}-semester-{semester}"
-        if deadline is None:
-            print(f"Closed: {uid}")
-            continue
+        old = prior.get(uid, {})
+        closing = (
+            old.get("deadline") if deadline is None else deadline.isoformat()
+        )
         if isinstance(deadline, datetime):
             expired = checked >= deadline
         else:
-            expired = today > deadline
-        if expired:
+            expired = deadline is not None and today > deadline
+        if status == "closed" or expired:
             print(f"Expired: {uid}")
-            if uid not in prior:
+            if not old or not closing:
                 continue
             status = "expired"
         record = {
@@ -50,7 +51,7 @@ def format_records(intakes, previous, checked):
             "eligible_countries": [],
             "location": "Canberra, Australia",
             "published_at": None,
-            "deadline": deadline.isoformat(),
+            "deadline": closing,
             "status": status,
             "tags": ["university admissions", "international students"],
             "summary": (
@@ -64,7 +65,8 @@ def format_records(intakes, previous, checked):
                 "is a separate step."
             ),
         }
-        old = prior.get(uid, {})
+        if status == "expired":
+            record.update(old, deadline=closing, status=status)
         content = {key: value for key, value in old.items()
                    if key not in TIMESTAMPS}
         record.update(
