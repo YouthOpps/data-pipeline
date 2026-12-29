@@ -16,6 +16,11 @@ reads through the declared total and resolves each directory against the full
 page index, including links outside the directory path. Linked call pages
 supply additional evidence. External catalogues remain delegated.
 
+The collector retries transient request failures with the same pacing. Once
+the API declares the page range, it scans remaining pages after a local failure.
+Missing inventory pages or unresolved linked details prevent publication.
+Publisher refusals and challenges stop the scan.
+
 The Belgian and Luxembourgish directory linked four awards, the US directory
 five and the partner directory one. The API also included the closed student
 SUSI and Florida Polytechnic calls. The closed 2027–28 cohort covered graduate,
@@ -27,8 +32,13 @@ The scan retained 31 LL.M. offers, five US-facing programmes and one Belgian
 secondary educator SUSI call. The educator call identifies 8 January 2027 as
 the closing day and links to the 2027 form. Incoming annual windows and rolling
 institutional grants have no year-specific deadline. The adapter excludes
-explicit closures and expired calls, uses exact clocks when stated and keeps
-date-only calls through the Brussels calendar day.
+explicit closures from the current inventory, uses exact closing times when
+stated and keeps date-only calls open through the Brussels calendar day.
+
+On a complete refresh, the shared writer retains previously published calls
+with elapsed deadlines as expired for six calendar months after closing.
+Renewals replace the expired entry. The published count includes retained
+records.
 
 ## Operation
 

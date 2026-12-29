@@ -11,7 +11,7 @@ from common.robots import Blocked
 from .get_data import (
     AdapterError, IsolatedRefusal, Publisher, SOURCE_ID, get_data,
 )
-from .publish import format_records, metadata, utc_now
+from .publish import DATE_ZONE, format_records, metadata, utc_now
 
 ARTIFACT = "be-fulbright-belgium-luxembourg-timing"
 
@@ -77,8 +77,10 @@ def publish(folder):
     files = {"metadata.json": info}
     if success:
         files["data.json"] = result["records"]
-    revision = data_source.commit(SOURCE_ID, baseline, files)
-    print(state, info["record_count"], "records", revision)
+    revision = data_source.commit(
+        SOURCE_ID, baseline, files, date_zone=DATE_ZONE if success else None
+    )
+    print(state, files["metadata.json"]["record_count"], "records", revision)
     if not success:
         sys.exit(state)
 

@@ -12,6 +12,9 @@ from .get_data import (
 )
 
 
+DATE_ZONE = ZoneInfo("Europe/Brussels")
+
+
 def utc_now():
     return (
         datetime.datetime.now(datetime.timezone.utc)
@@ -519,7 +522,7 @@ def application_info(page):
 
 
 def format_records(inventory, previous):
-    """Exclude closures and expired calls, retaining stable record history."""
+    """Map current calls and updated deadlines for previously published IDs."""
     directories, details = inventory
     cycle, closing, closed = current_cycle(directories[SOURCE_URL])
     records = partner_records(directories[PARTNERS])
@@ -559,24 +562,24 @@ def format_records(inventory, previous):
     old = {r["id"]: r for r in previous}
     now = datetime.datetime.now(datetime.timezone.utc)
     checked = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    today = now.astimezone(ZoneInfo("Europe/Brussels")).date().isoformat()
+    today = now.astimezone(DATE_ZONE).date().isoformat()
     result = {}
     timestamps = {
         "created_at", "first_seen_at", "updated_at", "last_checked_at",
         "last_seen_at",
     }
     for record in records:
+        key = record["id"]
         deadline = record["deadline"]
         if deadline:
             expired = (
                 today > deadline if len(deadline) == 10
                 else now >= datetime.datetime.fromisoformat(deadline)
             )
-            if expired:
-                print("Expired", record["id"], deadline)
+            if expired and key not in old:
+                print("Expired", key, deadline)
                 continue
-            record["status"] = "open"
-        key = record["id"]
+            record["status"] = "expired" if expired else "open"
         if key in result:
             raise AdapterError("Duplicate award " + key)
         for field in timestamps:
@@ -589,7 +592,7 @@ def format_records(inventory, previous):
             if all(record.get(k) == prior.get(k) for k in fields):
                 record["updated_at"] = prior.get("updated_at", checked)
         result[key] = record
-    print(len(records), "mapped,", len(result), "retained")
+    print(len(records), "mapped,", len(result), "submitted for publication")
     return [result[key] for key in sorted(result)]
 
 
