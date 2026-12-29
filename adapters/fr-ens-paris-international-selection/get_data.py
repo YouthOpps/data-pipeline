@@ -240,5 +240,4 @@ def calendars(page, headers):
     if ({key[0] for key in summaries} != set(TRACKS.values())
             or summaries.keys() != listed or summaries != details):
         raise ValueError('Incomplete or conflicting French ENS calendars')
-    return {key: None if key in closed else dates
-            for key, dates in summaries.items()}
+    return {key: (*dates, key in closed) for key, dates in summaries.items()}
