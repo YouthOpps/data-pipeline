@@ -17,7 +17,7 @@ category lost its table. The advertised [RSS feed](https://employment.ku.dk/all-
 matched both table IDs on 28 December 2026, including a September notice.
 Its item and channel links used malformed CMS hostnames. The server table
 supplies usable links. Compare the advertised feed's numeric IDs with the
-complete table and fail on missing, extra or repeated identifiers. RSS item
+complete table and fail on missing, extra or conflicting identifiers. RSS item
 links are never fetched.
 DataTables paginates locally. Follow any publisher next links to exhaustion
 and inspect linked doctoral notices for funding, applicant tracks and clocks.
@@ -108,6 +108,12 @@ pages, respecting stronger delays and quotas. Refusals and challenges
 stop access. Retry transient connection and server failures or throttling
 once within the Actions window. Preserve future waits in source metadata
 and the workflow timing backup before creating the publication token.
+
+Identical vacancy rows and RSS items count once. After a local failure,
+continue independent permitted inventories, queued pages and known doctoral
+details. Conflicting evidence or an unresolved coverage gap fails collection
+before formatting. A refusal, challenge or exhausted publisher wait stops
+collection immediately.
 
 The Action writes the source pair atomically on success. A partial scan
 preserves the previous data and success time and reports failed or blocked
