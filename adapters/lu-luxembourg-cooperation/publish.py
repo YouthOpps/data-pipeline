@@ -1,6 +1,6 @@
 """Format Luxembourg opportunities and publish the source pair on Actions."""
 
-from datetime import datetime, timezone
+from datetime import datetime
 from hashlib import sha256
 import json
 import os
@@ -13,6 +13,7 @@ from common import data_source
 from get_data import CALLS, HUB, WEBSITE, one
 
 SOURCE = "lu-luxembourg-cooperation"
+DATE_ZONE = ZoneInfo("Europe/Luxembourg")
 ATTRIBUTION = (
     "Luxembourg Directorate for Development Cooperation and "
     "Humanitarian Affairs"
@@ -163,12 +164,16 @@ def programme_key(title, body):
     raise ValueError(f"Unclassified programme: {title}")
 
 
+def record_id(identity):
+    return SOURCE + "-" + sha256(identity.encode()).hexdigest()[:24]
+
+
 def record(identity, title, url, category, summary, programme=False):
     """Build the existing public envelope with the original identity scheme."""
     source = HUB if programme else url
     method = "publisher-programme" if programme else "publisher-call"
     return {
-        "id": SOURCE + "-" + sha256(identity.encode()).hexdigest()[:24],
+        "id": record_id(identity),
         "title": title,
         "url": url,
         "source": SOURCE,
@@ -255,7 +260,7 @@ def deadline(text):
                 f"{day}T{int(hour):02d}:{rest}{(offset or '').upper()}"
             )
             if not offset:
-                stamp = stamp.replace(tzinfo=ZoneInfo("Europe/Luxembourg"))
+                stamp = stamp.replace(tzinfo=DATE_ZONE)
             dates.add(stamp)
         else:
             dates.add(day)
@@ -264,7 +269,7 @@ def deadline(text):
     return next(iter(dates), None)
 
 
-def calls(pages, now):
+def calls(pages, now, prior):
     for url, root in pages.items():
         title = one([n for n in root.walk() if n.tag == "h1"], "title").text()
         paragraphs = [
@@ -288,19 +293,24 @@ def calls(pages, now):
         if not body or not title:
             raise ValueError(f"Missing call content at {urlsplit(url).path}")
         closing = deadline(body)
-        if re.search(
-            r"applications? (?:are |have )?closed|no longer accepting "
-            r"applications|call (?:is |has been )?(?:closed|cancelled)",
-            body, re.I,
-        ):
-            print("Closed:", title)
-            continue
         expired = (
             now >= closing if isinstance(closing, datetime)
             else closing is not None and now.date() > closing
         )
         if expired:
             print("Expired:", title, closing)
+            key = record_id(f"{SOURCE}|{url}")
+            if key in prior:
+                yield dict(
+                    prior[key], deadline=closing.isoformat(), status="expired"
+                )
+            continue
+        if re.search(
+            r"applications? (?:are |have )?closed|no longer accepting "
+            r"applications|call (?:is |has been )?(?:closed|cancelled)",
+            body, re.I,
+        ):
+            print("Closed:", title)
             continue
         category = "jobs"
         if re.search(r"volunteers?|\bUNV\b", title, re.I):
@@ -336,10 +346,10 @@ def calls(pages, now):
 def format_records(inventory, previous, checked):
     hub, pages = inventory
     current = datetime.fromisoformat(checked)
-    local = current.astimezone(ZoneInfo("Europe/Luxembourg"))
+    local = current.astimezone(DATE_ZONE)
     prior = {item["id"]: item for item in previous}
     result = {}
-    for item in [*programmes(hub), *calls(pages, local)]:
+    for item in [*programmes(hub), *calls(pages, local, prior)]:
         key = item["id"]
         if key in result:
             raise ValueError("Duplicate opportunity identity")
@@ -401,8 +411,13 @@ def publish():
     files = {"metadata.json": result["metadata"]}
     if result["metadata"]["state"] == "success":
         files["data.json"] = result["records"]
-    revision = data_source.commit(SOURCE, result["baseline"], files)
-    print("Published", revision)
+        revision = data_source.commit(
+            SOURCE, result["baseline"], files, date_zone=DATE_ZONE
+        )
+    else:
+        revision = data_source.commit(SOURCE, result["baseline"], files)
+    count = files["metadata.json"]["record_count"]
+    print("Published", revision, count, "records")
 
 
 if __name__ == "__main__":

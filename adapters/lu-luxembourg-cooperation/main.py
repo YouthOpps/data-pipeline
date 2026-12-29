@@ -39,9 +39,7 @@ def main():
         step = "format"
         records = format_records(inventory, old, timestamp())
         state = "success"
-        message = (
-            f"Collected {len(inventory[1]) + 1} pages, {len(records)} records"
-        )
+        message = f"Collected {len(inventory[1]) + 1} pages"
     except Exception as error:
         if isinstance(error, Blocked):
             state = "blocked"

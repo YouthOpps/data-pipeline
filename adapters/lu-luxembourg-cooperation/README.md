@@ -14,8 +14,11 @@ The Directorate for Development Cooperation and Humanitarian Affairs is the
 attribution. Programme IDs use the programme mechanism and call IDs use the
 publisher URL. The standing UNV routes are independent of grouped recruitment
 notices. Funding within a programme, including ENDA Santé travel support,
-belongs to that programme. Unknown availability stays unknown. Exclude closed
-and expired calls using Luxembourg local dates or an explicit closing instant.
+belongs to that programme. Unknown availability stays unknown. Calls expire
+at the end of the closing day in Europe/Luxembourg or at the stated instant.
+Complete refreshes retain previously published calls as expired for six
+calendar months after expiry, even if they disappear from the index.
+Renewals take precedence. Exclude unseen expired calls and early closures.
 Preserve creation and first-seen dates and change the modification time only
 when record content changes.
 
