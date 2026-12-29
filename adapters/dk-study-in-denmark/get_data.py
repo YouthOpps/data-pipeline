@@ -80,8 +80,7 @@ def _article_urls(client, gaps):
                 continue
             try:
                 target = urlsplit(location)
-                if (not (target.path or target.netloc or target.query)
-                        or (target.scheme and not target.netloc)):
+                if not (target.path or target.netloc or target.query):
                     raise ValueError("Invalid sitemap location")
                 address = urldefrag(urljoin(url, location)).url
                 parts = urlsplit(address)
@@ -90,12 +89,15 @@ def _article_urls(client, gaps):
                 continue
             local = parts.scheme == "https" and parts.netloc == "studyindenmark.dk"
             if kind == "urlset" and not (
-                local and parts.path.startswith("/study-options/")
+                parts.path.startswith("/study-options/")
                 and re.search(r"scholar|grant|stipend|fund|fellowship|phd", parts.path, re.I)
                 and not re.search(r"\.[a-z0-9]{2,5}$", parts.path, re.I)
             ):
                 continue
-            if re.search(r"[\s\x00-\x1f\x7f\\]|%(?![0-9a-fA-F]{2})", location):
+            if kind == "urlset" and not local and target.netloc:
+                continue
+            if ((target.scheme and not target.netloc)
+                    or re.search(r"[\s\x00-\x1f\x7f\\]|%(?![0-9a-fA-F]{2})", location)):
                 gaps.append(f"Invalid sitemap location at {path}")
                 continue
             if kind == "sitemapindex":
@@ -103,7 +105,7 @@ def _article_urls(client, gaps):
                     queue.append(address)
                 else:
                     gaps.append(f"Off-origin child sitemap at {path}")
-            else:
+            elif local:
                 articles.add(address.rstrip("/"))
     print(f"Visited {len(visited)} sitemap routes, found {len(articles)} funding article routes")
     return [ENTRY, PHD, *sorted(articles - {ENTRY, PHD})]
