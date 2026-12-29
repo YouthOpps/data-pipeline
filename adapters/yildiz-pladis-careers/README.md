@@ -1,6 +1,12 @@
 # Yıldız Holding / pladis public careers
 
-> **Current execution:** run [fetch-yildiz-pladis-careers](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-yildiz-pladis-careers.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+> **Paused:** [fetch-yildiz-pladis-careers](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-yildiz-pladis-careers.yml) remains paused under [#540](https://github.com/YouthOpps/data-pipeline/issues/540). Resume only after publisher-supported access and a reviewed complete collection plan. Earlier test commands and run evidence describe historical revisions.
+
+The [#850](https://github.com/YouthOpps/data-pipeline/issues/850) publication path
+requires the shared retention helper from #846. After complete reconciliation,
+it preserves JR identities and first-seen timestamps and counts every published
+record. Previously published vacancies with actual deadlines remain as expired
+for six calendar months after expiry. Failed scans preserve the last good data.
 
 
 Development issue: https://github.com/YouthOpps/data-pipeline/issues/379.
@@ -59,7 +65,7 @@ change actual native identity. Nationality, pay and eligibility are not inferred
 Missing deadlines remain unknown. A timezone-qualified deadline uses its exact
 instant; an unqualified date is conservatively retained through the final
 possible local end of that date (UTC−12). Complete successful refresh validates
-raw nonempty retrieval before filtering expiry and preserving existing first-seen
+raw nonempty retrieval before reconciling expiry and preserving existing first-seen
 timestamps. Failure preserves last-good publication. The activated hosted handoff
 retains the exact independently reviewed final-native state and constraints.
 
@@ -109,9 +115,10 @@ completion, at most five starts per rolling minute; sitemap inventory attempts
 also retain a separate 30-second completion gap. Received 429 doubles both
 current gaps and persists its exponential embargo before reading a bounded
 response body. A visible challenge adds a separate retained global event;
-body/framing/closure failures keep the pending transaction unresolved. Generic
-robots-only 4xx responses remain unavailable REP under the documented policy,
-while an actual human-verification challenge is retained.
+body/framing/closure failures keep the pending transaction unresolved. Only
+404 and 410 indicate missing robots rules. HTTP 401, 403, 451 and verified
+challenges stop access. A missing detail (404 or 410) is obsolete only when
+the closing sitemap drops it and all other entries reconcile exactly.
 
 The initial local transport has a nonrenewable 50-minute collection deadline,
 including startup quiet, physical pacing and inventory guards. The sole native
@@ -239,8 +246,8 @@ source's pair is unchanged; another source's updates are retained. Ambiguous
 writes are verified before any retry. First-run failure creates no published
 files. After first success, failure preserves data and the previous success time,
 recording sanitized failure metadata when it can be atomically saved. Successful
-refresh validates nonempty raw collection before removing expired old/new records;
-a valid all-expired result publishes an empty dataset with success metadata.
+refresh validates nonempty raw collection before applying the shared retention
+window. The success message counts the final dataset, including retained history.
 
 The fourth local native continuation was separately reviewed and consumed once.
 It bound the third native's exact final state and all three immutable prior claims,
