@@ -5,6 +5,7 @@ from datetime import datetime, timedelta, timezone
 from html import unescape
 from html.parser import HTMLParser
 import re
+from zoneinfo import ZoneInfo
 
 from common import data_source
 from get_data import FAQ, FH, SOURCE_URL
@@ -164,7 +165,9 @@ def format_records(data, previous, checked):
             closing = apply_faq(record, faq)
             if closing <= datetime.fromisoformat(checked):
                 print("Expired", identifier, record["deadline"])
-                continue
+                if identifier not in prior:
+                    continue
+                record["status"] = "expired"
         if len(record["summary"]) > 600:
             raise ValueError("Summary exceeds site limit")
         old = prior.get(identifier, {})
@@ -177,7 +180,7 @@ def format_records(data, previous, checked):
             last_seen_at=checked, last_checked_at=checked,
         )
         records.append(record)
-    print("Programmes", len(programmes), "Retained", len(records))
+    print("Programmes", len(programmes), "Submitted", len(records))
     return records
 
 
@@ -204,7 +207,10 @@ def publish(result):
         records = result["records"]
         metadata.update(last_success_at=attempt, record_count=len(records))
         files["data.json"] = records
-    revision = data_source.commit(SOURCE, result["baseline"], files)
+    revision = data_source.commit(
+        SOURCE, result["baseline"], files,
+        date_zone=ZoneInfo("Europe/Vienna") if success else None,
+    )
     print("Published", revision, state, metadata["record_count"])
     if not success:
         raise SystemExit(result["message"])

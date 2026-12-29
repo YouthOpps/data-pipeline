@@ -28,7 +28,7 @@ def collect(folder):
         step = "reconciliation and formatting"
         records = format_records(data, old, timestamp())
         state = "success"
-        message = (f"Reconciled {len(data[2])} categories and "
+        message = (f"Reconciled {len(data[0])} categories and "
                    f"{len(records)} programmes")
     except Exception as error:
         if isinstance(error, Blocked):
