@@ -18,7 +18,7 @@ def collect(client, previous):
     records = format_records(rows, previous)
     if len(rows) > len(records):
         excluded["expired listing"] = len(rows) - len(records)
-    message = f"US early-career scan retained {len(records)}"
+    message = f"US early-career scan formatted {len(records)}"
     if excluded:
         reasons = ", ".join(f"{key} {count}" for key, count in sorted(
             excluded.items()))
