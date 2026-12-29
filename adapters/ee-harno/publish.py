@@ -72,9 +72,16 @@ def _records(rows, previous, checked):
     records = {}
     for row in rows:
         status = _status(row, now)
-        if status == "expired":
-            continue
         record_id = row["id"]
+        deadline = row["deadline"]
+        if status == "expired":
+            if record_id not in existing:
+                continue
+            # Multi-window programmes have no single deadline while current.
+            windows = row["application_windows"]
+            if not deadline and windows and all(
+                    _expired(window["deadline"], now) for window in windows):
+                deadline = windows[-1]["deadline"]
         if record_id in records or not re.fullmatch(r"[a-f0-9]{24}", record_id):
             raise ValueError("Invalid or duplicate Harno ID")
         if (not row["title"].strip()
@@ -90,7 +97,7 @@ def _records(rows, previous, checked):
             "summary": row["summary"],
             "tags": [],
             "location": None,
-            "deadline": row["deadline"],
+            "deadline": deadline,
             "language": row["language"],
             "category": row["category"],
             "categories": [row["category"]],
@@ -147,7 +154,6 @@ def publish(outcome):
             )
         else:
             files["data.json"] = records
-            stats["excluded"] = len(outcome["rows"]) - len(records)
     success = outcome["state"] == "success"
     if not success and not has_pair:
         return
@@ -167,7 +173,7 @@ def publish(outcome):
         "last_success_at": checked if success else old["last_success_at"],
         "last_checked_at": checked if success else old.get("last_checked_at"),
         "record_count": count,
-        "message": (f"Collected {count} current Harno records" if success
+        "message": (f"Stored {count} Harno records" if success
                     else "Last good Harno records retained"),
         "error": outcome.get("error"),
     }
@@ -181,6 +187,14 @@ def publish(outcome):
     if outcome["rate_limit_strikes"]:
         metadata["rate_limit_strikes"] = outcome["rate_limit_strikes"]
     files["metadata.json"] = metadata
-    outcome["revision"] = data_source.commit(SOURCE_ID, baseline, files)
     if success:
-        stats["published"] = count
+        outcome["revision"] = data_source.commit(
+            SOURCE_ID, baseline, files, date_zone=TALLINN
+        )
+        stored = {record["id"] for record in files["data.json"]}
+        stats["excluded"] = sum(
+            row["id"] not in stored for row in outcome["rows"]
+        )
+        stats["published"] = files["metadata.json"]["record_count"]
+    else:
+        outcome["revision"] = data_source.commit(SOURCE_ID, baseline, files)
