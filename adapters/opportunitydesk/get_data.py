@@ -79,7 +79,13 @@ def _discover(client, feed_headers, feed, sitemaps):
     for url in (WEBSITE, next(iter(feed.values()))["url"] if feed else None):
         if root or not url:
             break
-        body, headers = client.get(url)
+        try:
+            body, headers = client.get(url)
+        except RuntimeError as error:
+            if not _gap(error):
+                raise
+            print(str(error), flush=True)
+            continue
         links = _Discovery()
         links.feed(body)
         sitemaps.extend(links.sitemaps)
@@ -94,7 +100,8 @@ def _discover(client, feed_headers, feed, sitemaps):
     except json.JSONDecodeError:
         return {}
     except RuntimeError as error:
-        if str(error).startswith(("HTTP 404 ", "HTTP 410 ")):
+        if _gap(error):
+            print(str(error), flush=True)
             return {}
         raise
     endpoints = {}
@@ -126,39 +133,70 @@ def _post_map(url):
                      urlsplit(url).path, re.I)
 
 
+class _SitemapGap(ValueError):
+    """A required map is unavailable after permitted retries."""
+
+
+def _read_sitemap(client, url):
+    """Retry a missing or malformed map through the paced inventory client."""
+    for attempt in range(2):
+        try:
+            body, _ = client.get(url, inventory=True)
+            return ElementTree.fromstring(body)
+        except RuntimeError as error:
+            if not _gap(error):
+                raise
+            reason = str(error)
+            if not reason.startswith(("HTTP 404 ", "HTTP 410 ")):
+                break
+        except ElementTree.ParseError as error:
+            reason = f"Invalid sitemap XML at {urlsplit(url).path}: {error}"
+        print(f"Sitemap attempt {attempt + 1}: {reason}", flush=True)
+    raise _SitemapGap(reason)
+
+
 def _sitemap_urls(client, sitemaps):
     """Follow advertised post maps only. Never infer numbered siblings."""
     roots = [_url(link) for link in sitemaps if link]
     pending = [link for link in roots if _post_map(link)] or roots
     seen = set()
     articles = {}
+    gaps = []
     while pending:
         url = pending.pop(0)
         if url in seen:
             continue
         seen.add(url)
-        body, _ = client.get(url, inventory=True)
-        root = ElementTree.fromstring(body)
+        try:
+            root = _read_sitemap(client, url)
+        except _SitemapGap as error:
+            print(str(error), flush=True)
+            gaps.append(str(error))
+            continue
         if root.tag.split("}")[-1] == "sitemapindex":
             children = [_url(node.text)
                         for node in root.findall("./{*}sitemap/{*}loc")]
             posts = [link for link in children if _post_map(link)]
             if not posts:
-                raise ValueError("Sitemap index has no identifiable post maps")
+                gaps.append(f"No post maps in {urlsplit(url).path}")
             pending.extend(posts)
             continue
         if root.tag.split("}")[-1] != "urlset":
-            raise ValueError("Unreadable publisher sitemap")
+            gaps.append(f"Unreadable sitemap at {urlsplit(url).path}")
+            continue
         urls = [_url(node.findtext("{*}loc"))
                 for node in root.findall("./{*}url")]
         if not urls or (not _post_map(url) and not all(
                 re.match(r"^/\d{4}/\d\d/\d\d/[^/]+/?$", urlsplit(link).path)
                 for link in urls)):
-            raise ValueError("Cannot establish a complete post archive")
+            gaps.append(f"Unverified post coverage at {urlsplit(url).path}")
+            continue
         for link in urls:
             articles[link.rstrip("/")] = link
         print(f"Read {len(seen)} sitemaps, found {len(articles)} article URLs",
               flush=True)
+    if gaps:
+        raise ValueError(f"{len(gaps)} unresolved sitemaps. {gaps[0]}")
     if not articles:
         raise ValueError("No advertised REST archive or post sitemap")
     return articles.values()
@@ -788,10 +826,10 @@ def get_data(client, robots_text, records):
             print(gaps[identity], flush=True)
             continue
         text = " ".join(blocks)
-        if not re.search(r"\b(?:eligibility|eligible|applications?"
-                         r"|apply|applicants?|"
-                         r"deadlines?|submissions?|nominations?)\b",
-                         text, re.I):
+        application = re.search(
+            r"\b(?:eligibility|eligible|applications?|apply|applicants?"
+            r"|deadlines?|submissions?|nominations?)\b", text, re.I)
+        if not application and key not in previous:
             no_application += 1
             continue
         if (re.search(r"\b(?:opportunities|scholarships|internships"
@@ -808,15 +846,18 @@ def get_data(client, robots_text, records):
             roundups += 1
             continue
         choices, extended = _deadlines(blocks)
+        explicitly_closed = _closed(title, blocks, extended)
+        if not application and not explicitly_closed:
+            no_application += 1
+            continue
         now = datetime.now(timezone.utc)
         elapsed = choices and all(expired(d, now) for d in choices)
-        retain_expired = elapsed and key in previous and len(choices) == 1
-        if (not retain_expired
-                and (_closed(title, blocks, extended) or elapsed)):
+        if (explicitly_closed or elapsed) and key not in previous:
             closed += 1
             continue
         ongoing = bool(ONGOING.search(text))
-        if not choices and _past_event(title, blocks, now):
+        if (not explicitly_closed and not choices
+                and _past_event(title, blocks, now)):
             closed += 1
             continue
         if not choices and not item and not ongoing and key not in previous:
@@ -824,7 +865,7 @@ def get_data(client, robots_text, records):
             continue
         editorial = EDITORIAL.intersection(tag.casefold() for tag in tags)
         uncategorized = not (tags or post.get("categories"))
-        if (editorial or uncategorized) and not re.search(
+        if not explicitly_closed and (editorial or uncategorized) and not re.search(
                 r"\b(?:how to apply|apply (?:now|here|by)|eligibility"
                 r"|applications? (?:are )?open"
                 r"|call for|deadline(?=\s*:)"
@@ -836,7 +877,8 @@ def get_data(client, robots_text, records):
         rows[identity] = {
             "title": title, "url": item.get("url", link), "tags": tags,
             "published_at": _published(post, item), "deadlines": choices,
-            "ongoing": ongoing, "eligible": eligible, "hosts": hosts,
+            "closed": explicitly_closed, "ongoing": ongoing,
+            "eligible": eligible, "hosts": hosts,
             "location": location,
         }
     unresolved = gaps.keys() & live

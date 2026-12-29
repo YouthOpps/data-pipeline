@@ -52,6 +52,11 @@ required details fail the refresh. Password-protected content stays private.
 When no usable public posts collection is advertised, the collector can
 follow sitemap links published in robots.txt or in the HTML head. It follows
 listed WordPress post maps, or a single sitemap containing dated article URLs.
+Missing maps and malformed XML get one paced retry. A failed map leaves
+other advertised maps eligible for collection. Any unresolved map prevents
+publication of a partial archive. Refusals, challenges and exhausted waits
+stop collection immediately. A missing article still listed in the archive
+remains a gap unless reconciliation confirms its removal.
 It never generates numbered sitemap filenames. Each article would require
 one public page read. The collector stops if the minimum request intervals
 alone exceed the Actions job limit.
@@ -84,6 +89,10 @@ deadline ends active availability. The shared writer retains previously
 published calls as expired for six calendar months after their actual
 deadline. For a newly established or corrected elapsed deadline, the
 adapter supplies the prior ID and the corrected date with expired status.
+For an explicit early closure, the adapter uses the current single deadline
+or the prior verified deadline when the article no longer lists one.
+Disputed years cannot establish retention. A renewed call follows its current
+application terms.
 Multiple deadlines without a single applicable date require separate review.
 A labelled calendar deadline stays a date through
 the end of its day in UTC−12 when no publisher zone is known. Recognized
