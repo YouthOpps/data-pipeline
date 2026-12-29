@@ -23,10 +23,14 @@ The first round opened in 2026 and all four deadlines fall in 2027.
 The source, starting year and round label identify each record. English
 titles and summaries credit the University of Coimbra. Future rounds and
 the extraordinary round have unknown status because availability can
-depend on the degree. Closed rounds are excluded. Date-only deadlines
-include the full Lisbon day. An explicit local time ends the round at
-that instant. A refresh preserves creation and first-seen dates and
-changes the update time only when content changes.
+depend on the degree. Date-only deadlines include the full Lisbon day.
+An explicit local time ends the round at
+that instant. Publication retains previously published rounds as expired
+for six calendar months after their deadline, including revised deadlines
+and elapsed rounds that disappear from the calendar. Renewed rounds use
+the current window. Closed rounds and previously unseen elapsed rounds
+are excluded from collection. A refresh preserves creation and first-seen
+dates and changes the update time only when content changes.
 
 ## Workflow
 
@@ -40,6 +44,7 @@ responses allow one paced retry. A refusal or challenge stops collection.
 
 The Action combines prior metadata and the latest trusted timing record.
 It uploads timing before requesting publication credentials. Complete
-results update the source pair atomically. Failed or blocked collections
+results update the source pair atomically. The final count includes all
+stored rounds, including retained expiries. Failed or blocked collections
 retain the previous records and success time, updating only existing
 metadata. A first failure leaves the source absent.
