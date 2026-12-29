@@ -34,15 +34,16 @@ def _records(rows, previous, checked, stats):
     stats["excluded"]["expired"] = 0
     for row in rows:
         old = existing.get(row["id"])
-        if old and not row["deadline"] and _expired(old.get("deadline"), now):
-            continue
-        expired = _expired(row["deadline"], now)
+        deadline = row["deadline"]
+        if row.get("closed") and old and not deadline:
+            deadline = old.get("deadline")
+        expired = _expired(deadline, now)
         if expired and not row.get("closed"):
             stats["excluded"]["expired"] += 1
-        if expired and old:
-            record = {**old, "status": "expired", "deadline": row["deadline"],
+        if old and deadline and (expired or row.get("closed")):
+            record = {**old, "status": "expired", "deadline": deadline,
                       "last_checked_at": checked}
-            if old.get("status") != "expired" or old.get("deadline") != row["deadline"]:
+            if old.get("status") != "expired" or old.get("deadline") != deadline:
                 record["updated_at"] = checked
             records.append(record)
         if expired or row.get("closed"):
