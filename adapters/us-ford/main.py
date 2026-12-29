@@ -50,7 +50,7 @@ def collect(folder):
         print(step)
         now = datetime.now(timezone.utc)
         records = format_records(catalog, previous, now)
-        message = f'Complete Ford search retained {len(records)} US vacancies'
+        message = 'Complete Ford search'
         info = metadata(prior, 'success', message, len(records), limit)
         save(folder, baseline, info, records)
         ready = True
@@ -87,7 +87,13 @@ def publish(folder):
     """Commit against the exact source snapshot used for formatting."""
     handoff = folder / 'ford.json'
     baseline, files = json.loads(handoff.read_text(encoding='utf-8'))
-    print('Published', data_source.commit(SOURCE_ID, baseline, files))
+    if 'data.json' in files:
+        revision = data_source.commit(
+            SOURCE_ID, baseline, files, date_zone=data_source.LATEST_DAY)
+    else:
+        revision = data_source.commit(SOURCE_ID, baseline, files)
+    print('Published', revision, 'records',
+          files['metadata.json']['record_count'])
 
 
 if __name__ == '__main__':

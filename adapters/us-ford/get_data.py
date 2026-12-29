@@ -283,29 +283,32 @@ def parse_inventory(text, requested):
 
 
 def catalog(client):
-    """Traverse every advertised page, rejecting overlaps or missing cards."""
-    cards = {}
-    page = 1
-    while True:
-        body, _ = client.get(inventory_url(page), inventory=True)
-        batch, total, pages = parse_inventory(body, page)
+    """Collect known cards and track whether every advertised page agrees."""
+    body, _ = client.get(inventory_url(1), inventory=True)
+    cards, total, pages = parse_inventory(body, 1)
+    print(f'Page 1/{pages}: {len(cards)} of {total}')
+    complete = True
+    for page in range(2, pages + 1):
+        try:
+            body, _ = client.get(inventory_url(page), inventory=True)
+            batch, count, page_count = parse_inventory(body, page)
+            if ((count, page_count) != (total, pages)
+                    or cards.keys() & batch.keys()):
+                raise AdapterError('Inventory changed during pagination')
+        except (Blocked, Deferred):
+            raise
+        except (RuntimeError, ValueError, OSError) as error:
+            print(f'Incomplete page {page}/{pages}: {type(error).__name__}')
+            complete = False
+            continue
         print(f'Page {page}/{pages}: {len(batch)} of {total}')
-        if page == 1:
-            expected = total, pages
-        if expected != (total, pages) or cards.keys() & batch.keys():
-            raise AdapterError('Inventory changed during pagination')
         cards.update(batch)
-        if page == pages:
-            break
-        page += 1
-    if len(cards) != total:
-        raise AdapterError('Incomplete Ford inventory')
-    return cards
+    return cards, complete and len(cards) == total
 
 
 def get_data(client):
     """Read every job and reconcile against a second complete inventory."""
-    cards = catalog(client)
+    cards, complete = catalog(client)
     details = {}
     for key, card in cards.items():
         try:
@@ -314,8 +317,11 @@ def get_data(client):
             raise
         except (RuntimeError, ValueError, OSError) as error:
             print(f'Incomplete detail {key}: {type(error).__name__}')
+    if not complete:
+        raise AdapterError('Incomplete Ford inventory')
     if len(details) != len(cards):
         raise AdapterError('Incomplete Ford details')
-    if catalog(client) != cards:
+    confirmed, complete = catalog(client)
+    if not complete or confirmed != cards:
         raise AdapterError('Ford inventory changed during collection')
     return cards, details

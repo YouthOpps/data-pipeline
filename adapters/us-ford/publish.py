@@ -1,12 +1,12 @@
 """Map Ford's verified vacancies to the website input contract."""
 
 from collections import Counter
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timezone
 import html
 import json
 import re
 
-from common import timing
+from common import data_source, timing
 from get_data import AdapterError, canonical_job, Document
 from get_data import SOURCE_URL, WEBSITE_URL
 
@@ -32,8 +32,8 @@ def expired(deadline, now):
         return False
     if len(deadline) == 10:
         # Without a stated zone, use the website's conservative end of day.
-        latest = timezone(timedelta(hours=-12))
-        return date.fromisoformat(deadline) < now.astimezone(latest).date()
+        return (date.fromisoformat(deadline)
+                < now.astimezone(data_source.LATEST_DAY).date())
     return datetime.fromisoformat(deadline) < now
 
 
@@ -94,7 +94,7 @@ def us_locations(job):
     return "; ".join(sorted(set(result)))
 
 
-def parse_detail(text, card):
+def parse_detail(text, card, old):
     """Classify a vacancy by location, application action and eligibility."""
     root = Document(text).root
     job = posting(root, card)
@@ -105,8 +105,6 @@ def parse_detail(text, card):
     applies = list(
         root.nodes(lambda n: n.tag == "a" and n.attrs.get("data-selector-name")
                    == "job-apply-link"))
-    if not applies:
-        return None, "no-current-application-action"
     unrelated_title = re.search(
         r"\b(?:senior|principal|staff|director|chief|recruiter|recruiting)\b|"
         r"\bintern(?:ship)?\s+(?:program(?:me)?\s+)?manager\b", title, re.I)
@@ -114,6 +112,8 @@ def parse_detail(text, card):
         return None, "senior-or-internship-administration-role"
     description = job.get("description")
     if not isinstance(description, str) or not description.strip():
+        if not applies:
+            return None, "no-current-application-action"
         raise AdapterError("Ford qualification facts are missing")
     plain = Document(html.unescape(description)).root.text()
     if re.search(
@@ -121,10 +121,17 @@ def parse_detail(text, card):
             title, re.I):
         return None, "standing-talent-pool"
     if re.search(
-            r"exact role may not be open|not (?:an |a )?(?:active|current) "
+            r"not (?:an |a )?(?:active|current) "
             r"vacancy|no longer accepting applications|"
             r"position has been filled",
             plain, re.I):
+        if old:
+            deadline = timestamp(job.get('validThrough')) or old.get('deadline')
+            return dict(old, status='expired', deadline=deadline), 'expired'
+        return None, "not-current-vacancy"
+    if not applies:
+        return None, "no-current-application-action"
+    if re.search(r"exact role may not be open", plain, re.I):
         return None, "not-current-vacancy"
     explicit = bool(
         re.search(
@@ -218,17 +225,19 @@ def format_records(catalog, previous, now):
     counts = Counter()
     records = []
     for key, card in cards.items():
+        old = prior.get(SOURCE_ID + '-' + card['id'], {})
         try:
-            record, reason = parse_detail(details[key], card)
+            record, reason = parse_detail(details[key], card, old)
         except (ValueError, KeyError, TypeError) as error:
             raise AdapterError(f'Unresolved Ford job {key}: {error}') from error
         if record is None:
             counts[reason] += 1
             continue
         if expired(record['deadline'], now):
-            counts['expired'] += 1
-            continue
-        old = prior.get(record['id'], {})
+            if not old:
+                counts['expired'] += 1
+                continue
+            record['status'] = 'expired'
         unchanged = all(old.get(k) == v for k, v in record.items())
         record.update(
             created_at=old.get('created_at', checked),
