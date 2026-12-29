@@ -209,6 +209,7 @@ class Client(http_access.Client):
 class Publisher:
     def __init__(self, *sources):
         self.path = ""
+        self.access_failures = []
         self.clients = {
             host: Client("https://" + host)
             for host in ("insait.ai", "explorer.insait.ai")
@@ -225,7 +226,18 @@ class Publisher:
     def access(self):
         for client in self.clients.values():
             self.path = client.website + "/robots.txt"
-            response = client.check_access()
+            try:
+                response = client.check_access()
+            except ssl.SSLError:
+                raise
+            except (OSError, HTTPException, EOFError) as error:
+                reason = getattr(error, "reason", error)
+                if isinstance(reason, ssl.SSLError):
+                    raise
+                failure = f"{self.path}: {type(reason).__name__}"
+                print(failure)
+                self.access_failures.append(failure)
+                continue
             previous = self.limit.robots_delay
             client.check_robots(response)
             legacy = Robots(response[0], "YouthOpp")
@@ -932,11 +944,14 @@ def select_programmes(pages, posts):
 
 def get_data(publisher):
     pages, posts = [], []
-    failures = []
+    failures = publisher.access_failures.copy()
     for client in publisher.clients.values():
+        if client.rules is None:
+            continue
         origin = client.website
         pages.extend(archive(publisher, origin, "pages", failures))
         posts.extend(archive(publisher, origin, "posts", failures))
     if failures:
+        publisher.path = ""
         raise AdapterError(f"Incomplete inventory: {failures[0]}")
     return parse_inventory(select_programmes(pages, posts))

@@ -65,7 +65,10 @@ current or previous deadline are excluded.
 ## Timing and publication
 
 Both robots policies are checked first. Missing policies (404 or 410)
-permit access. Refusals, challenges and applicable prohibitions stop the
+permit access. If a transport failure prevents checking one policy, the
+collector skips that origin, scans the permitted archives on the other
+origin and reports incomplete coverage before formatting. Refusals,
+challenges and applicable prohibitions stop the
 affected collection. The publisher budget covers redirects, retries and
 both origins. The base gaps are 12.2 seconds after responses and 30 seconds
 between inventory pages. Stronger waits and throttling are carried forward
