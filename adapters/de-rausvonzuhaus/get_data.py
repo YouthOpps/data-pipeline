@@ -11,6 +11,7 @@ import time
 import urllib.parse
 from urllib.error import HTTPError
 from urllib.request import Request
+import zlib
 
 from common import rate_limit, timing
 from common.http_access import Client, USER_AGENT
@@ -458,7 +459,7 @@ class Publisher(Client):
                         body = response.read()
                         if headers.get("Content-Encoding") == "gzip":
                             body = gzip.decompress(body)
-                    except (OSError, HTTPException, EOFError) as error:
+                    except (OSError, HTTPException, EOFError, zlib.error) as error:
                         if isinstance(error, ssl.SSLCertVerificationError):
                             raise RuntimeError("Publisher TLS failure") from error
                         if status == 429:
