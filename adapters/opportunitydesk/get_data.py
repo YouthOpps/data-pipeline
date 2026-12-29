@@ -720,17 +720,17 @@ def _roundup(title, article, link):
             and len({entry[1] for entry in names}) >= 2
             and len({entry[2] for entry in names}) >= 2):
         return "linked items"
-    # Track eligibility can vary within one scheme. Require distinct
-    # deadlines for separate items when application links are absent.
-    if applications:
-        return None
+    # One application link may belong to just one listing. Only explicit
+    # shared terms above override independent item deadlines.
     items = {}
     current = None
     for line in article.blocks:
-        heading = line in article.headings or re.match(r"^\d+[.)]\s+", line)
-        if heading and not re.match(
+        numbered = re.match(r"^\d+[.)]\s+", line)
+        listing = _ITEM.search(line)
+        # A subsection such as Benefits does not end the current listing.
+        if (numbered or (line in article.headings and listing)) and not re.match(
                 r"^(?:how to apply|eligibility|deadline)\b", line, re.I):
-            current = line.casefold() if _ITEM.search(line) else None
+            current = line.casefold() if listing else None
         if current:
             items.setdefault(current, []).append(line)
     deadlines = set()
