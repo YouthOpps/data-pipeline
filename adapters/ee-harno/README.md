@@ -83,6 +83,10 @@ rules. Date-only deadlines remain eligible through the closing day in
 windows remains eligible until all known closing dates have passed unless
 the publisher explicitly closes it. Kristjan mobility rounds retain distinct
 identities. The collector preserves existing aliases and programme hashes.
+On a complete refresh, publication retains previously published calls with
+elapsed deadlines as expired for six calendar months. For programmes with
+multiple elapsed windows, the last closing date governs retention. Renewals
+take precedence. The published count includes retained records.
 Publication carries forward creation and first-seen timestamps by ID.
 For returning IDs absent from the current pair, timestamps come from
 source revisions `98eb83ef` and `c07de516`. The Kristjan Jaak mobility
