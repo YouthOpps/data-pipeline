@@ -35,9 +35,9 @@ def calendar(section, checked):
             ).replace(tzinfo=timezone(timedelta(hours=offset)))
             label = f"{day} at {clock} {meridiem}.m. {zone}"
         else:
-            closing = date.replace(
-                tzinfo=timezone(timedelta(hours=-12))
-            ) + timedelta(days=1, microseconds=-1)
+            closing = date.replace(tzinfo=data_source.LATEST_DAY) + timedelta(
+                days=1, microseconds=-1
+            )
             label = day
         if closing >= checked:
             dates.append(f"{session} by {label}")
@@ -156,15 +156,22 @@ def publish(result, budget):
             files["data.json"] = records
             checked = records[0]["last_checked_at"]
             metadata.update(last_success_at=checked, last_checked_at=checked)
-            message = f"Read 2 topics, published {len(records)} overview"
+            message = f"Read {len(result['topics'])} topics"
     success = state == "success"
     metadata.update(
         state=state, status="success" if success else "fail",
         record_count=len(files.get("data.json", previous)),
         message=message, error=None if success else message,
     )
+    if success:
+        print(data_source.commit(
+            SOURCE, baseline, files, date_zone=data_source.LATEST_DAY
+        ))
+        print(
+            f"{state}: {metadata['message']} ({metadata['record_count']} records)"
+        )
+        return
     print(f"{state}: {message}")
-    if success or metadata.get("last_success_at"):
+    if metadata.get("last_success_at"):
         print(data_source.commit(SOURCE, baseline, files))
-    if not success:
-        raise SystemExit(1)
+    raise SystemExit(1)

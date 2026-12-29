@@ -24,6 +24,9 @@ The summary reports upcoming application deadlines with NASA's stated
 offsets. Date-only deadlines remain through the end of the day worldwide
 when the publisher gives no timezone. The overview keeps a null deadline
 and unknown status because the two programmes have separate windows.
+The shared writer uses UTC−12 for date-only deadlines without a stated zone
+and retains previously published records with elapsed deadlines for six
+calendar months. Individual windows in the summary never expire the overview.
 NASA is credited through the original links and US publisher attribution.
 
 ## Refresh
@@ -33,6 +36,10 @@ YouthOpps bot, at least 12.2 seconds after completion, a 30-second inventory
 gap when applicable, and stronger publisher timing. The workflow saves
 timing before requesting a publication token. Collection restores the
 strongest available timing from the main workflow backup and source metadata.
+Transient request and response read failures get one paced retry. A local
+topic failure leaves the other permitted topic scannable. Both documents are
+required for publication. Refusals and challenges stop collection, and
+publisher cooldowns apply to every request.
 
 The publisher preserves the canonical ID, creation and first-seen dates.
 It advances the check and sighting timestamps and changes the update time
