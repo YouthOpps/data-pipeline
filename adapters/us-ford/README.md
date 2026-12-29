@@ -12,7 +12,10 @@ that search.
 
 The collector reads every advertised page and checks each job, including
 titles without “intern”. It compares the full set of IDs, titles and URLs
-after reading details. Missing pages or changed inventory fail the refresh.
+after reading details. After a local page failure, the collector checks the
+remaining advertised pages and known jobs. Missing pages, unresolved details
+and changed inventory fail the refresh. A missing detail for a job still
+listed in the search leaves its availability unresolved.
 Each job's structured `JobPosting` supplies location, employer, dates and
 description. Visible application links confirm the current vacancy and match
 the ATS ID. The collector never opens those application links.
@@ -24,7 +27,14 @@ does not determine citizenship. The stable ID is `us-ford-<TalentBrew ID>`.
 The first observation and creation times persist. Only changed facts advance
 `updated_at`. Missing deadlines stay null. An offset-bearing deadline expires
 at its stated instant. A date without a published zone uses the website's
-conservative UTC−12 end of day.
+conservative UTC−12 end of day. After a complete scan, the shared writer
+retains previously published vacancies with elapsed deadlines as expired
+for six calendar months after closing, even if they leave the search.
+When Ford confirms an early closure, the collector marks the previous
+vacancy expired and uses the current deadline or the last verified one
+if Ford omits it. The same six-month cutoff applies from that deadline.
+Current renewals take precedence. The published count includes retained
+expired records.
 
 [The ordinary workflow](../../.github/workflows/fetch-us-ford.yml) runs at
 19:37 UTC, on scoped main pushes or by manual dispatch. The Ford publisher
