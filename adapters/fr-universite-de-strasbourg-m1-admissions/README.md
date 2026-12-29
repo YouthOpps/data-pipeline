@@ -30,6 +30,12 @@ summaries, native identities and attribution with a link to the source, not a
 copy of the site's text, tables, forms or images, consistent with the previously
 reviewed [publisher notice](https://mathinfo.unistra.fr/en/legal-notice/).
 
+After a complete scan, the shared writer keeps previously published records
+with elapsed deadlines as expired for six calendar months after the deadline.
+Date-only deadlines use Europe/Paris. A renewed intake replaces its expired
+record, and unseen expired calls are excluded. The Action reports the stored
+count from the confirmed publication metadata.
+
 The four stages run daily at 07:21 UTC in the existing serialized workflow.
 Access starts with robots.txt on the official origin and honours applicable
 current and legacy crawler rules. Shared pacing uses the publisher's valid
