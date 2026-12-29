@@ -387,10 +387,22 @@ def _page(client, endpoint, page, previous_total, **fields):
 
 def _taxonomy(client):
     taxonomy = {}
+    gaps = []
     page = 1
     total = 0
-    while True:
-        entries, total, pages = _page(client, CATEGORIES, page, total)
+    pages = 1
+    while page <= pages:
+        try:
+            entries, total, pages = _page(client, CATEGORIES, page, total)
+        except Blocked:
+            raise
+        except RuntimeError as error:
+            if not total or not _recoverable(error):
+                raise
+            print(f"Categories page {page} unresolved: {error}", flush=True)
+            gaps.append(page)
+            page += 1
+            continue
         for entry in entries:
             native = entry["id"]
             name = html.unescape(entry["name"])
@@ -399,9 +411,10 @@ def _taxonomy(client):
             if not name.strip():
                 raise ValueError("Missing WordPress category name")
             taxonomy[native] = name
-        if page >= pages:
-            return taxonomy
         page += 1
+    if gaps:
+        raise RuntimeError(f"Unresolved WordPress category pages: {gaps}")
+    return taxonomy
 
 
 def _article(client, entry):
