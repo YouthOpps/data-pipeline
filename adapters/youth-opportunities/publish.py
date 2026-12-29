@@ -142,12 +142,17 @@ TITLE_PERIOD = re.compile(
     re.I,
 )
 CONTINUATION = re.compile(
-    r"\b(?:reopened|extended until|rolling (?:admissions|applications|basis)|"
+    r"\b(?:rolling (?:admissions|applications|basis)|"
     r"applications? (?:are )?accepted year.round|"
     r"applications? (?:are|remain) open (?:throughout|all) the year|"
     r"applications? (?:are|is) open year.round|"
     r"no (?:application )?deadline|apply anytime|"
     r"continuous ongoing|any cohort throughout the year)\b", re.I
+)
+REOPENED = re.compile(
+    r"\b(?:applications?|registration|submissions?) "
+    r"(?:have|has|are|is) (?:now )?reopened\b",
+    re.I,
 )
 RELATIVE_ROUND = re.compile(
     r"\b(?:new|next|upcoming) (?:cohort|round|cycle|edition|intake)\b"
@@ -159,20 +164,28 @@ RELATIVE_ROUND = re.compile(
 )
 
 
-def _past_windows(body, title, today, event_end):
+def _past_windows(body, title, today, event_end, internship):
     """Keep ambiguous cycles when another window may still be current."""
-    if CONTINUATION.search(body) or CONTINUATION.search(title):
+    if event_end and event_end >= today:
         return None
     windows = []
     for source in (title, body):
+        if REOPENED.search(source):
+            return None
         for match in RELATIVE_ROUND.finditer(source):
             if not match["year"]:
-                # An invitation to a new round can follow a closed cycle.
-                return None
+                # A direct invitation can follow a closed cycle.
+                prefix = source[max(0, match.start() - 60):match.start()]
+                if re.search(r"\b(?:(?:apply|register|sign up|join)(?: now)?|"
+                             r"applications? (?:are|is) (?:now )?open) "
+                             r"(?:for|to|in) (?:the )?$", prefix, re.I):
+                    return None
+                continue
             windows.append((int(match["year"]), "elapsed application cycle"))
     periods = list(TITLE_PERIOD.finditer(title))
-    if re.search(r"\b(?:internships?|intern|placement|call|programme|program)\b",
-                 title, re.I):
+    if internship or re.search(
+            r"\b(?:internships?|intern|placement|call|programme|program)\b",
+            title, re.I):
         periods.extend(re.finditer(rf"\b(?:{MONTH})\s+(?P<year>\d{{4}})\b",
                                    title, re.I))
     if periods:
@@ -198,14 +211,21 @@ def _past_windows(body, title, today, event_end):
         pattern = r"\bworld cup\b.{0,35}\b(\d{4})\W+will take place\b"
         for match in re.finditer(pattern, body, re.I):
             windows.append((int(match[1]), "elapsed event"))
-    if re.search(r"\binternships?\b|\bintern\b", title, re.I):
+    if internship:
         for match in END_WINDOW.finditer(body):
             windows.append((int(match["year"]), "elapsed internship"))
     for match in CYCLE.finditer(body):
         windows.append((int(match["year"]), "elapsed application cycle"))
     if any(year >= today.year for year, _ in windows):
         return None
-    if not windows and not (event_end and event_end < today):
+    if not windows and not event_end:
+        return None
+    # Rolling applications alone cannot extend a completed event or placement.
+    reasons = {reason for _, reason in windows}
+    bounded = (event_end is not None or "elapsed event" in reasons
+               or (internship and "elapsed title period" in reasons)
+               or "elapsed internship" in reasons)
+    if not bounded and (CONTINUATION.search(body) or CONTINUATION.search(title)):
         return None
     if re.search(r"\b(?:membership|join the .{1,60} association)\b",
                  title, re.I):
@@ -221,10 +241,11 @@ def _past_windows(body, title, today, event_end):
                 r"applications?|deadline|enrolment|enrollment|event|"
                 r"conference|summit|fellowship|internship|programme|"
                 r"program|apply|round|academic year|semester|placement|"
-                r"intern|mentors?|call|spring|summer|autumn|fall|winter)\b",
+                r"intern|mentors?|call|spring|summer|autumn|fall|winter|"
+                r"extended until|rescheduled)\b",
                 nearby, re.I):
             return None
-    if event_end and event_end < today:
+    if event_end:
         return "elapsed event"
     return windows[0][1]
 
@@ -248,7 +269,10 @@ def exclusion(row, checked):
         return "no invitation"
     if not deadline:
         end = _event_date(row.get("end_date"))
-        return _past_windows(body, title, today, end)
+        internship = ("Internships" in row["category_names"] or bool(
+            re.search(r"\b(?:internships?|intern)\b", title, re.I)
+        ))
+        return _past_windows(body, title, today, end, internship)
     return None
 
 

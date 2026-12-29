@@ -15,21 +15,24 @@ root on PYTHONPATH.
    file (404 or 410) permits access. Applicable disallows, 401/403/451 and
    human challenges stop collection. A 429 defers further requests.
 3. [Collection](get_data.py) walks the [official posts archive](https://www.youthop.com/wp-json/wp/v2/posts)
-   at 100 posts per page. Page counts, totals, unique native IDs and
-   response sizes must agree. The same pagination rules apply to categories.
+   at 100 posts per page. Page counts, entry totals and response sizes
+   must agree. Identical entries share one native ID. Conflicting entries
+   and repeated pages prevent publication. These rules also apply to categories.
    An elapsed active Unix closing instant skips the article request.
    The archive timestamp updates the deadline for previously stored IDs.
    Missing or disabled flags leave residual epochs inactive. All other posts
    require public per-ID details, including canonical links, status, content,
    publication date, locations and category IDs. The category endpoint
    resolves all assigned labels. A direct HTTP 410 marks a removed post.
-   After an isolated HTTP or transport failure, collection continues with
-   known pages and readable articles. Any unresolved gap or conflicting
+   After an isolated HTTP, transport or validation failure, collection
+   continues with known pages and readable articles. Any unresolved gap or conflicting
    deadline prevents replacement of the last good snapshot.
 4. [Formatting](publish.py) checks article evidence for closed applications,
    elapsed windows and invitations. Explicit application cycles, academic
    years and dated seasonal or monthly placements can identify completed
-   rounds. The article can establish a later round or rolling intake.
+   rounds. A later round or direct renewal invitation can supersede an
+   elapsed period. Rolling applications alone cannot extend a completed
+   event or a dated internship.
    These periods never supply a deadline. Publication dates and bare title
    years alone cannot establish expiry. Date-only deadlines remain valid
    through the last possible publisher day when the timezone is unknown. A missing
