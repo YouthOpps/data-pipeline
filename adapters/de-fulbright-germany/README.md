@@ -24,8 +24,12 @@ The two open summer programmes on the overview have their own deadlines.
 Date-only deadlines run through the local day in Europe/Berlin. An explicit
 application clock uses the local offset. The shared writer keeps a previously
 published call marked expired until six calendar months after its deadline.
-An explicit closure can mark it expired earlier. A renewal replaces the
-expired record under the same URL-based ID. Metadata preserves the original
+An explicit closure can mark it expired earlier. If the end disappears,
+the adapter keeps the published facts and deadline only when the exact
+application start matches the start saved in the source metadata. A missing
+or different start cannot establish that the closure belongs to that round.
+A renewal replaces the expired record under the same URL-based ID.
+Metadata preserves the original
 observation dates across reopening. Unchanged content keeps its update time.
 
 The ordinary Action runs at 19:25 UTC daily. It checks robots for

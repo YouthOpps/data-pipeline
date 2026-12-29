@@ -194,10 +194,10 @@ def _programme(page, now):
           "window", start, end, "open", opened, "closed", bool(closed))
     if closed and opened:
         raise ValueError("Conflicting application status")
-    if closed and not end:
-        return []
+    application_start = None
     if start:
         first_day = datetime.strptime(start, "%d.%m.%Y").date()
+        application_start = first_day.isoformat()
         if first_day > now.astimezone(BERLIN).date():
             if opened:
                 raise ValueError("Application open before published start")
@@ -219,7 +219,7 @@ def _programme(page, now):
     if closed:
         status = "expired"
     return [dict(title=title, summary=summary, deadline=deadline,
-                 status=status)]
+                 application_start=application_start, status=status)]
 
 
 def get_data(client):
