@@ -8,10 +8,15 @@ import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.rate_limit import RateLimit, _retry_delay
 from common.robots import Blocked
+
+
+class PublisherDeferred(RuntimeError):
+    """The remaining run cannot continue within the publisher budget."""
 
 
 class Budget(RateLimit):
@@ -51,7 +56,10 @@ class Budget(RateLimit):
     def wait(self, inventory):
         if inventory:
             self.retry_at = max(self.retry_at, self.inventory_at)
-        super().wait(inventory)
+        try:
+            super().wait(inventory)
+        except RuntimeError as error:
+            raise PublisherDeferred(str(error)) from error
 
     def complete(self, inventory, transport_error=False):
         super().complete(inventory, transport_error)
@@ -99,9 +107,16 @@ class DMClient(Client):
                         raise Blocked(f"HTTP {status} at {path}")
                     if headers.get("cf-mitigated", "").lower() == "challenge":
                         raise Blocked(f"Challenge at {path}")
+                    if status == 429 and attempt:
+                        raise PublisherDeferred(
+                            f"HTTP 429 at {path} — publisher cooldown"
+                        )
                     body = response.read()
                     if body.startswith(b"\x1f\x8b"):
-                        body = gzip.decompress(body)
+                        try:
+                            body = gzip.decompress(body)
+                        except zlib.error as error:
+                            raise RuntimeError(f"Invalid gzip at {path}") from error
                 visible = re.sub(
                     rb"<(?:script|style)\b[^>]*>.*?</(?:script|style)>|"
                     rb"<!--.*?-->", b"", body, flags=re.I | re.S,

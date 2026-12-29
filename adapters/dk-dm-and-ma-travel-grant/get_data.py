@@ -8,6 +8,7 @@ import re
 import urllib.parse
 
 from common.robots import Blocked
+from .access import PublisherDeferred
 
 SOURCE_ID = "dk-dm-and-ma-travel-grant"
 SOURCE_URL = "https://dm.dk/students/membership/travel-grant/"
@@ -92,7 +93,8 @@ def nodes(node, tag=None, class_name=None):
         for n in node.walk()
         if (tag is None or n.tag == tag)
         and (
-            class_name is None or class_name in n.attrs.get("class", "").split()
+            class_name is None
+            or class_name in (n.attrs.get("class") or "").split()
         )
     ]
 
@@ -182,7 +184,7 @@ def content_blocks(root):
             "button",
         ) or node.attrs.get("role") == "complementary":
             return
-        if node.attrs.get("id", "").startswith(
+        if (node.attrs.get("id") or "").startswith(
             ("accordion--tulemused", "warning-modal")
         ):
             return
@@ -250,6 +252,8 @@ LEGACY_ROUTES = {
 
 
 def own_url(value, base):
+    if re.search(r"[\s\x00-\x1f\x7f]|%(?![\da-fA-F]{2})", value):
+        raise ValueError("Malformed link")
     parsed = urllib.parse.urlsplit(urllib.parse.urljoin(base, value))
     if (
         parsed.scheme != "https"
@@ -269,37 +273,62 @@ def own_url(value, base):
     )
 
 
-def discovery_links(root, url):
-    """Follow both languages' member hubs and their programme detail links."""
-    for link in nodes(root, "a"):
-        target = own_url(link.attrs.get("href", ""), url)
-        if not target:
-            continue
-        path = urllib.parse.urlsplit(target).path
-        if path == "/students/membership/":
-            # This is the membership signup redirect, not a programme hub.
-            continue
-        membership = path.startswith(
-            ("/students/membership/", "/studerende/medlemskab/")
-        )
-        excluded = re.search(
+MEMBERSHIP_PATHS = ("/students/membership/", "/studerende/medlemskab/")
+POLICY_PATH = re.compile(
+    r"cookie|privatliv|privacy|handelsvilkaar|konkurrencebetingelser"
+)
+
+
+def report_gap(failures, path, message):
+    """Only standalone privacy and cookie notices are optional."""
+    if re.fullmatch(
+        r"/(?:privacy(?:-policy)?|privatliv(?:spolitik)?|"
+        r"cookies?(?:-policy|politik)?)/?", path
+    ):
+        print(f"Optional notice {path}: {message}")
+    else:
+        failures.append(message)
+
+
+def in_discovery_scope(path, query):
+    if path == "/students/membership/":
+        # This is the membership signup redirect, not a programme hub.
+        return False
+    if path.startswith(MEMBERSHIP_PATHS):
+        return not re.search(
             r"insurance|forsikring|membership-dues|kontingent|kontante|"
             r"financial|bank|meld-dig|join|mentorliste|studiekunde|"
             r"studiekonto|smil|mofibo|studierabat",
             path,
         )
-        if membership and excluded:
+    return (
+        path == "/om-dm/refusion/"
+        or (path in ("/students/", "/studerende/") and bool(query))
+        or bool(POLICY_PATH.search(path))
+    )
+
+
+def discovery_links(root, url, failures):
+    """Follow both languages' member hubs and their programme detail links."""
+    for link in nodes(root, "a"):
+        href = (link.attrs.get("href") or "").strip()
+        if not href:
             continue
-        policy = re.search(
-            r"cookie|privatliv|privacy|handelsvilkaar|konkurrencebetingelser",
-            path,
-        )
-        if policy or membership:
-            yield target
-        elif path == "/om-dm/refusion/":
-            yield target
-        elif path in ("/students/", "/studerende/") and "?" in target:
-            yield target
+        try:
+            target = own_url(href, url)
+        except ValueError:
+            try:
+                candidate = urllib.parse.urlsplit(urllib.parse.urljoin(url, href))
+                path, query = candidate.path, candidate.query
+            except ValueError:
+                path, _, query = href.partition("?")
+            if in_discovery_scope(path, query):
+                report_gap(failures, path, f"Invalid discovery link at {url}")
+            continue
+        if target:
+            candidate = urllib.parse.urlsplit(target)
+            if in_discovery_scope(candidate.path, candidate.query):
+                yield target
 
 
 def is_inventory(url):
@@ -316,6 +345,8 @@ def read_pages(client):
     pages = {}
     failures = []
     continuations = TopologicalSorter()
+    required_targets = set()
+    complete_pages = set()
     while pending:
         url = pending.pop(0)
         if url in pages:
@@ -326,30 +357,48 @@ def read_pages(client):
                 raise ValueError("Incomplete HTML")
             root = PublisherHTML(document).root
             check_access(root)
+        except (Blocked, PublisherDeferred):
+            raise
+        except (RuntimeError, ValueError, LookupError) as error:
+            report_gap(failures, urllib.parse.urlsplit(url).path, f"{url}: {error}")
+            continue
+        pages[url] = root
+        try:
             main = main_content(root)
             if not main.text():
                 raise ValueError("Empty programme page")
-        except Blocked:
-            raise
-        except (RuntimeError, ValueError) as error:
-            failures.append(f"{url}: {error}")
-            continue
-        pages[url] = root
+        except ValueError as error:
+            report_gap(failures, urllib.parse.urlsplit(url).path, f"{url}: {error}")
+            main = root
+        else:
+            complete_pages.add(url)
         for link in nodes(main, "a") + nodes(root, "link"):
-            if "next" not in link.attrs.get("rel", "").split():
+            if "next" not in (link.attrs.get("rel") or "").lower().split():
                 continue
-            href = link.attrs.get("href", "").strip()
-            target = own_url(href, url) if href else None
-            if not target:
-                raise ValueError(f"Invalid continuation at {url}")
+            href = (link.attrs.get("href") or "").strip()
+            disabled = "disabled" in link.attrs or (
+                (link.attrs.get("aria-disabled") or "").lower() == "true"
+            )
+            if disabled and href in ("", "#"):
+                continue
+            try:
+                target = own_url(href, url) if href else None
+            except ValueError:
+                target = None
+            if not target or target == url:
+                failures.append(f"Invalid continuation at {url}")
+                continue
             continuations.add(url, target)
+            required_targets.add(target)
             if target not in pages and target not in pending:
                 pending.append(target)
-        for target in discovery_links(root, url):
+        for target in discovery_links(root, url, failures):
             if target not in pages and target not in pending:
                 pending.append(target)
+    for target in sorted(required_targets - complete_pages):
+        failures.append(f"Missing continuation at {target}")
     if failures:
-        raise RuntimeError("Incomplete scan: " + "; ".join(failures))
+        raise RuntimeError("Incomplete scan: " + "; ".join(dict.fromkeys(failures)))
     try:
         continuations.prepare()
     except CycleError as error:
@@ -441,9 +490,7 @@ def parse_inventory(pages):
     groups = {}
     for url, root in pages.items():
         path = urllib.parse.urlsplit(url).path
-        if not path.startswith(
-            ("/students/membership/", "/studerende/medlemskab/")
-        ):
+        if not path.startswith(MEMBERSHIP_PATHS) or POLICY_PATH.search(path):
             continue
         blocks = programme_blocks(root)
         title = next(text for tag, text in blocks if tag == "h1")

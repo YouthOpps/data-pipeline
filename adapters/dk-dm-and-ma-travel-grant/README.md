@@ -9,6 +9,12 @@ directories and individual events. Keep student programme pages in scope.
 The general career mentoring link leads outside the student directories.
 Course access is one membership benefit.
 
+An absent next link or a disabled next control without a destination
+ends pagination. A malformed continuation leaves a coverage gap.
+Follow other valid links and finish queued pages before reporting the
+gap. Repeated links to the same URL require only one successful read.
+An unresolved gap prevents replacement of the published records.
+
 The December 2026 host check found no advertised complete API, RSS or Atom
 feed or sitemap. JSON-LD covers pages, articles and breadcrumbs. The
 embedded component settings contain no complete inventory. The student
