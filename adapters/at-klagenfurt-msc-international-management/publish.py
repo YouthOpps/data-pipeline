@@ -1,6 +1,7 @@
 """Format and atomically publish the current MSc registration windows."""
 
 from datetime import date, datetime, timedelta, timezone
+import re
 from zoneinfo import ZoneInfo
 import time
 
@@ -24,11 +25,31 @@ def _day_label(day):
     return f"{day.day} {day.strftime('%B %Y')}"
 
 
+def _record_id(row):
+    return f"{SOURCE}-{row['year']}-{row['group']}"
+
+
+def _later_midnight(day, fixed_zone):
+    next_day = day + timedelta(days=1)
+    return max(datetime.combine(next_day, datetime.min.time(), zone)
+               for zone in (VIENNA, fixed_zone))
+
+
+def _date_zone(record):
+    """Recover the stated offset even for historical rows absent from the calendar."""
+    clock = re.search(r"The university lists \d{2}:\d{2} (CET|CEST) for ",
+                      record.get("summary", ""))
+    if not clock:
+        return VIENNA
+    day = date.fromisoformat(record["deadline"])
+    return _later_midnight(day, CENTRAL_OFFSETS[clock[1]]).tzinfo
+
+
 def _cutoff(row):
     """A date-only cutoff lasts through the publisher day; honor unambiguous clocks."""
     day = date.fromisoformat(row["deadline"])
-    midnight = datetime.combine(day + timedelta(days=1), datetime.min.time(), VIENNA)
     if not row["clock"]:
+        midnight = datetime.combine(day + timedelta(days=1), datetime.min.time(), VIENNA)
         return day.isoformat(), midnight, midnight
     clock = datetime.strptime(row["clock"], "%H:%M").time()
     local = datetime.combine(day, clock, VIENNA)
@@ -39,8 +60,7 @@ def _cutoff(row):
         return instant, explicit, explicit
     # The English calendar previously labeled an April cutoff CET, rather
     # than the offset then in effect in Vienna. Do not select either meaning.
-    fixed_end = datetime.combine(day + timedelta(days=1), datetime.min.time(), fixed_zone)
-    return day.isoformat(), max(midnight, fixed_end), min(local, explicit)
+    return day.isoformat(), _later_midnight(day, fixed_zone), min(local, explicit)
 
 
 def _records(rows, previous, checked):
@@ -54,10 +74,16 @@ def _records(rows, previous, checked):
         opening = date.fromisoformat(row["opening"])
         day = date.fromisoformat(row["deadline"])
         deadline, end, cautious_end = _cutoff(row)
-        if (row["closed"] or instant > end
-                or ("T" not in deadline and instant >= end)):
+        record_id = _record_id(row)
+        expired = instant > end or ("T" not in deadline and instant == end)
+        if expired:
+            if record_id not in existing:
+                continue
+            status = "expired"
+        elif row["closed"]:
             continue
-        status = "open" if today >= opening and instant < cautious_end else "unknown"
+        else:
+            status = "open" if today >= opening and instant < cautious_end else "unknown"
         if group == "general":
             eligibility = (
                 "Non-EU/EEA applicants have an earlier deadline." if row["earlier"]
@@ -75,7 +101,6 @@ def _records(rows, previous, checked):
                 eligibility += (
                     f" The university lists {row['clock']} {row['zone']} for this cutoff."
                 )
-        record_id = f"{SOURCE}-{row['year']}-{group}"
         record = {
             "id": record_id,
             "title": (
@@ -119,11 +144,6 @@ def publish(outcome):
                         or old.get("record_count") != len(previous)):
                 raise ValueError("The previous Klagenfurt source pair disagrees")
             files["data.json"] = _records(outcome["rows"], previous, checked)
-            scanned = len(outcome["rows"])
-            retained = {record["id"] for record in files["data.json"]}
-            print(f"Read {scanned} windows, excluded {scanned - len(retained)} closed or expired; "
-                  f"retained {sum(record['id'] in retained for record in previous)} "
-                  "previous IDs.", flush=True)
         except Exception as error:
             files.clear()
             outcome.update(state="failed", stage="format", error=str(error)[:250])
@@ -152,7 +172,15 @@ def publish(outcome):
     if outcome["retry_at"] > time.time():
         metadata["retry_at"] = outcome["retry_at"]
     files["metadata.json"] = metadata
-    revision = data_source.commit(SOURCE, baseline, files)
-    print(f"Published {count} records at data-source revision {revision}" if success
-          else f"Published {outcome['state']} metadata at {revision}, retained {count} records",
-          flush=True)
+    revision = data_source.commit(SOURCE, baseline, files, date_zone=_date_zone)
+    count = metadata["record_count"]
+    if success:
+        scanned_ids = {_record_id(row) for row in outcome["rows"]}
+        retained = {record["id"] for record in files["data.json"]}
+        previous_ids = {record["id"] for record in previous}
+        print(f"Read {len(outcome['rows'])} windows, excluded {len(scanned_ids - retained)}; "
+              f"retained {len(previous_ids & retained)} previous IDs.", flush=True)
+        print(f"Published {count} records at data-source revision {revision}", flush=True)
+    else:
+        print(f"Published {outcome['state']} metadata at {revision}, retained {count} records",
+              flush=True)
