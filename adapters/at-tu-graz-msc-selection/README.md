@@ -21,14 +21,19 @@ The 2028/29 section listed registration and document upload from 15 October
 through 15 December 2027. Ranking and administrative dates do not set deadlines.
 Only a registration notice can close a cohort. Portal maintenance is separate.
 An unreadable registration row, conflicting ranges or a missing current
-calendar fails the scan. Explicitly closed and expired periods are excluded.
-A complete scan can return zero records.
+calendar fails the scan. Explicitly closed periods leave the current calendar.
+A complete scan can return zero current records.
 
 IDs use the source slug and academic year, such as
 `at-tu-graz-msc-selection-2028-29`. A forthcoming window has status
 `unknown`. It becomes `open` on the first day and stays open through the
 last day in Europe/Vienna. Refreshes preserve creation and first-seen times.
 Only content changes advance `updated_at`.
+
+After a complete scan, the shared writer retains previously published cohorts
+as `expired` through the Vienna calendar day six months after their deadline,
+even if the calendar drops them. Revised deadlines take precedence and a
+renewed window returns to the current list. Unseen past windows are skipped.
 
 ## Operation
 
