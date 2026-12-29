@@ -30,5 +30,7 @@ supplies original timestamps for four records omitted in #737.
 
 The daily 17:12 UTC Action checks robots, applies shared pacing, collects
 and formats, then saves timing before requesting publication credentials.
-A complete scan can publish zero. Failed or blocked scans retain the last
+A complete scan retains previously published awards as expired for six
+calendar months after their deadline. Renewals replace expired entries.
+The published count includes retained awards. Failed or blocked scans retain the last
 successful records and timestamp. Only the source pair is updated.

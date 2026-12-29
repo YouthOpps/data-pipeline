@@ -142,12 +142,12 @@ class Access(Client):
         return self.pages[url][0]
 
 
-def get_data(client):
+def get_data(client, previous=()):
     response = client.check_access()
     client.stage = "robots"
     client.check_robots(response)
     client.stage = "collection"
-    return extract(client)
+    return extract(client, {row["id"]: row for row in previous})
 
 
 SOURCE_ID = "hu-fulbright-hungary"
@@ -351,7 +351,7 @@ def deadline_summary(summary, note):
     return summary[: 600 - len(note) - 1].rstrip() + " " + note
 
 
-def dated_calls(root, client):
+def dated_calls(root, client, prior):
     cards = [
         node
         for node in nodes(root, "div", "box")
@@ -380,13 +380,31 @@ def dated_calls(root, client):
             raise AdapterError(
                 "Award lacks official URL or dated cycle"
             )
+        cycle = re.search(r"20\d{2}[-–]20\d{2}", summary)[0]
+        key = hashlib.sha256(
+            f"{SOURCE_ID}|{url}|{cycle}".encode()
+        ).hexdigest()[:24]
         if deadline_status(date) == "expired":
             print("Expired", title, date)
+            if key in prior:
+                # The expired card can omit the detail page's exact time.
+                previous = prior[key].get("deadline")
+                if previous and len(date) == 10 and len(previous) > 10:
+                    instant = datetime.fromisoformat(
+                        previous.replace("Z", "+00:00")
+                    )
+                    if instant.utcoffset() is not None:
+                        local = instant.astimezone(ZoneInfo("Europe/Budapest"))
+                        if local.date().isoformat() == date:
+                            date = previous
+                records.append(dict(prior[key], deadline=date, status="expired"))
             continue
         root = PublisherHTML(client.page(url)).root
         detail = one(nodes(root, "div", "entry-content"), "award detail")
         date, clock_note = deadline_details(detail.text())
         if deadline_status(date) == "expired":
+            if key in prior:
+                records.append(dict(prior[key], deadline=date, status="expired"))
             continue
         record = make_record(
             title,
@@ -396,10 +414,7 @@ def dated_calls(root, client):
             method="publisher-call-html",
             evidence=[SOURCE_URL, url],
         )
-        cycle = re.search(r"20\d{2}[-–]20\d{2}", summary)[0]
-        record["id"] = hashlib.sha256(
-            f"{SOURCE_ID}|{url}|{cycle}".encode()
-        ).hexdigest()[:24]
+        record["id"] = key
         record.update(
             summary=deadline_summary(summary[:600], clock_note),
             deadline=date,
@@ -566,7 +581,7 @@ def short_summary_language(summary):
     return "und"
 
 
-def rolling_calls(root):
+def rolling_calls(root, prior):
     records = []
     blocks = list(sections(root))
     if not blocks:
@@ -610,7 +625,6 @@ def rolling_calls(root):
             status = deadline_status(date)
             if status == "expired":
                 print("Expired", title, date)
-                continue
         links = nodes(first, "a")
         if not links:
             links = [
@@ -628,6 +642,11 @@ def rolling_calls(root):
                 + re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")
             )
         )
+        if status == "expired":
+            key = hashlib.sha256(f"{SOURCE_ID}|{url}".encode()).hexdigest()[:24]
+            if key in prior:
+                records.append(dict(prior[key], deadline=date, status=status))
+            continue
         summary = short_summary(block[1].text())
         if not url.startswith("https://") or not summary:
             raise AdapterError("Missing award link or description")
@@ -754,7 +773,7 @@ def us_calls(root):
     return records + [record]
 
 
-def extract(client):
+def extract(client, prior):
     records = {}
     failures = []
     for url in (SOURCE_URL, _SHORT_URL, US):
@@ -762,17 +781,23 @@ def extract(client):
         try:
             root = catalogue(client, url)
             if url == SOURCE_URL:
-                calls = dated_calls(root, client)
+                calls = dated_calls(root, client, prior)
             elif url == _SHORT_URL:
-                calls = rolling_calls(root)
+                calls = rolling_calls(root, prior)
             else:
                 calls = us_calls(root)
             for record in calls:
                 key = record["id"]
                 if key in records and records[key] != record:
-                    raise AdapterError("Conflicting award identity")
+                    # A renewal supersedes a historical listing in either order.
+                    was_expired = records[key]["status"] == "expired"
+                    is_expired = record["status"] == "expired"
+                    if was_expired == is_expired:
+                        raise AdapterError("Conflicting award identity")
+                    if is_expired:
+                        continue
                 records[key] = record
-            print(url, len(calls), "current")
+            print(url, len(calls), "collected")
         except Blocked:
             raise
         except (ValueError, KeyError, RuntimeError, OSError, HTTPException,

@@ -3,6 +3,7 @@
 import json
 import os
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from common import data_source
 from get_data import ATTRIBUTION, SOURCE_ID, SOURCE_URL, utc_now
@@ -46,7 +47,8 @@ def metadata(previous, state, message, budget, count):
         status="success" if success else "fail", last_attempt_at=now,
         last_checked_at=now if success else previous.get(
             "last_checked_at", previous["last_success_at"]),
-        record_count=count, message=message,
+        record_count=count,
+        message=f"{message} retains {count} records" if success else message,
         error=None if success else message,
         last_success_at=now if success else previous["last_success_at"],
         timing=budget)
@@ -59,7 +61,11 @@ def publish(baseline, previous, records, state, message, budget):
     files = {"metadata.json": metadata(previous, state, message, budget, count)}
     if state == "success":
         files["data.json"] = records
-    print("Published", data_source.commit(SOURCE_ID, baseline, files))
+        revision = data_source.commit(
+            SOURCE_ID, baseline, files, date_zone=ZoneInfo("Europe/Budapest"))
+        print("Published", revision, files["metadata.json"]["record_count"], "records")
+    else:
+        print("Published", data_source.commit(SOURCE_ID, baseline, files))
 
 
 if __name__ == "__main__":
