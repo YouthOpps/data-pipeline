@@ -44,7 +44,9 @@ removals.
 The collector reads all categories once and all public posts,
 100 per page, with posts ordered by ascending native ID. Category partitions
 can overlap and omit uncategorized posts. Both inventories
-require complete pages and unique IDs. Appended posts can increase the total
+require complete pages and unique IDs. A surplus identical copy on one page
+counts once. Conflicting copies or too few distinct posts leave a coverage
+gap. Appended posts can increase the total
 when strictly increasing IDs reconcile with the terminal count. Missing pages
 or articles invalidate the scan. Edits that preserve counts can occur during
 a crawl.
@@ -65,7 +67,9 @@ checks robots before resuming the affected page. If a hosted job must defer
 an article request, the next job replays
 only the unfinished page. A missing posts page or transient request failure
 leaves a gap once WordPress has supplied the inventory size. This includes
-article failures on page one. The collector finishes other permitted articles
+article failures on page one. A malformed post or invalid article link
+leaves the page pending. The collector checks the link before any article
+request and finishes other permitted articles
 and known pages before one paced recovery pass. A failed recovery leaves
 the gap visible while later gaps are checked. Any unresolved gap prevents
 publication. A one-day production artifact carries
