@@ -2,12 +2,12 @@
 
 import argparse
 import contextlib
-import base64
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import fcntl
 import hashlib
 from html.parser import HTMLParser
+from http.client import IncompleteRead
 import ipaddress
 import io
 import json
@@ -23,7 +23,7 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-from common.data_source import retain_expired
+from common import data_source
 
 SOURCE_ID = "sk-national-scholarship-programme"
 SOURCE_URL = "https://www.scholarships.sk/en/main/o-programe"
@@ -35,6 +35,7 @@ PUBLISHER_COUNTRY = "SK"
 PUBLISHER_TYPE = "nonprofit"
 ATTRIBUTION = "SAIA, n. o. – www.saia.sk"
 MIN_PUBLISHER_INTERVAL = 12.2
+TRANSPORT_ERRORS = (urllib.error.URLError, TimeoutError, OSError, IncompleteRead)
 
 
 class Node:
@@ -171,16 +172,13 @@ TERMS_PDF = (
 )
 CONDITIONS = {
     "about": "5b18d8ed26c3a175025571cc4377e8a26c63d98abf40331ac35d6a81ebeed0e2",
-    "home": "226e794e4b96e6e602d3614dd855ddd2aa2091f9267ef2f3465a143e161a8ba9",
     "terms": "4d9401831c800cd2b2316d6bb44cfc58dba2848f0f60dc43eb3671ad24dcb2fa",
     "incoming": "548adc0641f83da5e2dfcbecb1cb576d10c41223e8cb6081815563b86244ae7c",
     "outgoing": "6511ca9fdb6a5d90a026c9ff462d8359466bfe64c64a50383175249f840b23ba",
     "call": "d1c42a6e310c67867cd7128900d7324e29a0ad93a99aee987e68e66f9cbc9256",
     "outgoing-detail": "08a279bb22d6b27a4fc15f443c26e0e12bd289a6a9b01b35fbcfad35a46fe68f",
     "outgoing-rates": "21259996c085d5421b853bf6f332c734b95ea9a7780e41c7a0830c0f8367c82c",
-    "slovak-home": "ee62390ddd153a60bc1daf540953ac615bd1a7f6091d23357f6f1e7f8bc600b8",
     "outgoing-call": "ccdb2736ab17038b28943181dd9251e6280c346ed83301353d419ccb64790c9c",
-    "legal": "62d8dbf97292692b0313261c796b72d88558752f810be76e10f4bdb6a191fdb9",
 }
 TERMS_HASH = "79426e09e2fa247e7a3e7dcfee669ad298b9eace24576c0e198582a90a8bb826"
 
@@ -192,56 +190,131 @@ def content(root):
     return one(nodes(root, "div", "content-sm"), "NSP factual article")
 
 
-def source_facts(key, root):
-    if key in ("home", "slovak-home"):
-        target = PAGES["call" if key == "home" else "outgoing-call"]
-        base = one(nodes(root, "base"), "publisher base URL").attrs.get("href")
-        link = one(
-            [
-                n
-                for n in nodes(root, "a")
-                if urllib.parse.urljoin(base, n.attrs.get("href", "")) == target
-            ],
-            "current dated call link",
+def check_legal_restrictions(article):
+    """Match explicit restrictions on collection or reuse in the legal article."""
+    activity = (
+        r"(?:automated (?:data |content )?(?:collection|extraction|scraping)"
+        r"|(?:web |data )?scraping|redistribution|redistributing"
+        r"|automatizovaný zber|ďalšie šírenie)"
+    )
+    subject = (
+        r"(?: of (?:any |this |the |our |saia |website |public )*"
+        r"(?:data|content|information|pages|materials|website)"
+        r"| (?:údajov|informácií|obsahu))?"
+    )
+    prohibition = (
+        r"(?:strictly |expressly )?"
+        r"(?:prohibited|forbidden|not (?:allowed|permitted)|zakázan[ýéá])"
+    )
+    ban = r"(?:prohibit(?:s|ed)?|forbid(?:s)?|zakazuje sa|je zakázané)"
+    restriction = re.compile(
+        rf"\b{activity}{subject}(?: (?:and|or|a|alebo) {activity}{subject})? "
+        rf"(?:is |are |je |sú ){prohibition}\b"
+        rf"|\b{ban} "
+        rf"(?:any |all )?{activity}\b"
+        r"|\b(?:must not|may not|do not|cannot|are not permitted to) "
+        r"(?:scrape|redistribute|automatically collect|"
+        r"collect (?:data|content) automatically)\b"
+    )
+    for clause in re.split(r"[.!?;]+", article.text().casefold()):
+        clause = clause.strip()
+        # An unfamiliar qualifier can obscure the scope of an explicit ban.
+        if not restriction.search(clause) and not (
+            re.search(rf"\b{activity}\b", clause)
+            and re.search(rf"\b(?:{prohibition}|{ban})\b", clause)
+        ):
+            continue
+        # Clause 5 permits attributed, timestamped noncommercial distribution.
+        if re.fullmatch(
+            rf"commercial redistribution is {prohibition}"
+            rf"|redistribution{subject} is {prohibition} "
+            r"for commercial (?:purposes|use)(?: only)?",
+            clause,
+        ):
+            continue
+        if not restriction.fullmatch(clause):
+            raise AdapterError(
+                "SAIA restriction scope requires review", "access"
+            )
+        retain_refusal()
+        raise PublisherBlocked(
+            "SAIA prohibits automated collection or reuse", "access"
         )
-        return link.text() + " " + target
-    if key == "legal":
-        return one(
-            [n for n in root.walk() if n.attrs.get("id") == "contentcol"],
-            "SAIA terms article",
-        ).text()
-    return content(root).text()
+
+
+def verify_page(key, root):
+    """Check the reviewed targets independently of link labels and legal prose."""
+    if key in ("home", "slovak-home", "legal"):
+        if key == "legal":
+            target = TERMS_PDF
+            root = one(
+                [n for n in root.walk() if n.attrs.get("id") == "contentcol"],
+                "SAIA terms article",
+            )
+            check_legal_restrictions(root)
+            base = PAGES[key]
+        else:
+            target = PAGES["call" if key == "home" else "outgoing-call"]
+            base = one(
+                nodes(root, "base"), "publisher base URL"
+            ).attrs.get("href")
+        if not base or not any(
+            urllib.parse.urljoin(base, link.attrs.get("href", "")) == target
+            for link in nodes(root, "a")
+        ):
+            raise AdapterError("Missing reviewed link: " + key, "parse")
+        return
+    digest = hashlib.sha256(content(root).text().encode()).hexdigest()
+    if digest != CONDITIONS[key]:
+        raise AdapterError("NSP source facts changed: " + key, "parse")
 
 
 def check_terms_policy():
     """Verify the reviewed binding public terms, without publishing the PDF."""
     delay = check_robots(TERMS_PDF)
-    status, _, document = request_bytes(TERMS_PDF, interval=delay)
-    if status != 200 or hashlib.sha256(document).hexdigest() != TERMS_HASH:
+    for attempt in range(2):
+        try:
+            status, _, document = request_bytes(TERMS_PDF, interval=delay)
+        except TRANSPORT_ERRORS as error:
+            budget_available()
+            if attempt:
+                raise AdapterError(
+                    "SAIA binding terms unavailable", "fetch"
+                ) from error
+            continue
+        if not 500 <= status < 600 or attempt:
+            break
+    if status != 200:
         raise AdapterError(
-            "SAIA binding terms changed or unavailable", "access"
+            f"SAIA binding terms returned HTTP {status}", "fetch"
         )
+    if hashlib.sha256(document).hexdigest() != TERMS_HASH:
+        raise AdapterError("SAIA binding terms require review", "parse")
 
 
 def read_pages():
-    """Read the complete two-direction programme and current call evidence."""
+    """Finish independent permitted reads before reporting incomplete evidence."""
     pages = {}
+    gaps = []
     for key, url in PAGES.items():
         try:
             root = page(url)
+            verify_page(key, root)
         except AdapterError as error:
-            # The Slovak article supplies the full outgoing conditions.
-            if key != "outgoing" or error.status not in (404, 410):
+            if error.stage not in ("fetch", "parse"):
                 raise
-            print(safe_error(error), file=sys.stderr)
+            message = f"{key}: {safe_error(error)}"
+            print(message, file=sys.stderr)
+            if key != "outgoing" or error.status not in (404, 410):
+                gaps.append(message)
             continue
-        if (
-            hashlib.sha256(source_facts(key, root).encode()).hexdigest()
-            != CONDITIONS[key]
-        ):
-            raise AdapterError("NSP source facts changed: " + key, "parse")
         pages[key] = root
-    check_terms_policy()
+    if "legal" in pages:
+        check_terms_policy()
+    if gaps:
+        raise AdapterError(
+            "Incomplete NSP evidence: " + "; ".join(gaps), "parse"
+        )
     return pages
 
 
@@ -340,11 +413,7 @@ def parse_inventory(pages):
     if set(pages) | {"outgoing"} != set(PAGES):
         raise AdapterError("Incomplete two-way NSP inventory", "parse")
     for key, root in pages.items():
-        if (
-            hashlib.sha256(source_facts(key, root).encode()).hexdigest()
-            != CONDITIONS[key]
-        ):
-            raise AdapterError("NSP source facts changed: " + key, "parse")
+        verify_page(key, root)
     records = []
     incoming_common = [
         "Citizens of any country except Slovakia; no invented positive "
@@ -575,7 +644,6 @@ CATEGORIES = (
     "jobs",
     "other",
 )
-_GITHUB = "https://api.github.com/repos/YouthOpps/data-source"
 _USER_AGENT = "YouthOppsBot/1.0 (+https://youthopps.org/bot/)"
 
 
@@ -583,6 +651,10 @@ class AdapterError(Exception):
     def __init__(self, message, stage="parse", status=None):
         super().__init__(message)
         self.stage, self.status = stage, status
+
+
+class PublisherBlocked(AdapterError):
+    """An explicit refusal, challenge or applicable prohibition."""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1169,7 +1241,7 @@ def pace(url, interval=6):
     files, budget = open_budget(url)
     try:
         if budget["blocked"]:
-            raise AdapterError(
+            raise PublisherBlocked(
                 "Retained publisher refusal requires review", "access"
             )
         source = publisher_host(url)
@@ -1369,11 +1441,11 @@ def request_bytes(
                     "Publisher rate limited collection", "access", 429
                 )
             if publisher and challenge:
-                raise AdapterError(
+                raise PublisherBlocked(
                     "Publisher returned an access challenge", "access"
                 )
             if publisher and refused:
-                raise AdapterError(
+                raise PublisherBlocked(
                     f"Publisher returned HTTP {response.status} "
                     f"for {parsed.path}",
                     "access",
@@ -1385,7 +1457,7 @@ def request_bytes(
             if publisher and visible_access_challenge(body):
                 budget["blocked"] = True
                 save_budget(state, budget)
-                raise AdapterError(
+                raise PublisherBlocked(
                     "Publisher returned an access challenge", "access"
                 )
             return response.status, response.headers, body
@@ -1457,6 +1529,8 @@ def fetch_source(url, min_interval=6, *, robots=False):
                     if not robots:
                         min_interval = max(min_interval, check_robots(current))
                     continue
+                if 500 <= status < 600 and not attempt:
+                    break
                 if robots and status in (404, 410):
                     return ""
                 if status != 200:
@@ -1474,8 +1548,14 @@ def fetch_source(url, min_interval=6, *, robots=False):
                         "fetch",
                         status,
                     )
-                return body.decode(headers.get_content_charset() or "utf-8")
-        except (urllib.error.URLError, TimeoutError, OSError) as error:
+                try:
+                    return body.decode(headers.get_content_charset() or "utf-8")
+                except (UnicodeError, LookupError) as error:
+                    raise AdapterError(
+                        "Unreadable publisher response", "fetch"
+                    ) from error
+        except TRANSPORT_ERRORS as error:
+            budget_available()
             if attempt:
                 raise AdapterError(
                     "Publisher connection failed: " + safe_error(error),
@@ -1488,7 +1568,17 @@ def check_robots(url):
     parsed = urllib.parse.urlsplit(url)
     origin = urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "", "", ""))
     if origin not in _ROBOTS:
-        _ROBOTS[origin] = fetch_source(origin + "/robots.txt", robots=True)
+        try:
+            _ROBOTS[origin] = fetch_source(origin + "/robots.txt", robots=True)
+        except AdapterError as error:
+            # An unresolved policy cannot be treated as a missing listing.
+            if error.stage != "fetch":
+                raise
+            raise AdapterError(
+                f"Cannot verify robots.txt for {origin}: {safe_error(error)}",
+                "access",
+                error.status,
+            ) from error
     text = _ROBOTS[origin]
     groups, group = [], {"agents": [], "rules": [], "delay": 0}
     for line in text.splitlines():
@@ -1560,7 +1650,7 @@ def check_robots(url):
                     )
         if matches and not max(matches)[1]:
             retain_refusal()
-            raise AdapterError(
+            raise PublisherBlocked(
                 "Robots policy disallows this source endpoint", "access"
             )
     return max(
@@ -2178,125 +2268,6 @@ def prepare_collection():
         _COLLECTION_LOCK, _COLLECTION_GUARD = fd, lock
 
 
-def github(method, path, payload=None, missing_ok=False):
-    token = os.environ.get("DATA_SOURCE_TOKEN")
-    if not token:
-        raise AdapterError(
-            "DATA_SOURCE_TOKEN is required for publication", "publish"
-        )
-    headers = {
-        "Authorization": "Bearer " + token,
-        "Accept": "application/vnd.github+json",
-        "X-GitHub-Api-Version": "2026-03-10",
-    }
-    if payload is not None:
-        headers["Content-Type"] = "application/json"
-    try:
-        status, _, body = request_bytes(
-            _GITHUB + path,
-            method=method,
-            headers=headers,
-            payload=(
-                json.dumps(payload).encode() if payload is not None else None
-            ),
-        )
-    except (urllib.error.URLError, TimeoutError, OSError) as error:
-        raise AdapterError(
-            "GitHub connection failed; publication is unconfirmed", "publish"
-        ) from error
-    if status == 404 and missing_ok:
-        return None
-    if status not in (200, 201):
-        raise AdapterError(
-            f"GitHub publication API returned HTTP {status}", "publish", status
-        )
-    return json.loads(body)
-
-
-def read_snapshot():
-    head = github("GET", "/git/ref/heads/main")["object"]["sha"]
-    tree = github("GET", "/git/commits/" + head)["tree"]["sha"]
-    files = {}
-    for name in ("data.json", "metadata.json"):
-        file = github(
-            "GET",
-            f"/contents/datas/{SOURCE_ID}/{name}?ref={head}",
-            missing_ok=True,
-        )
-        if file is not None and file.get("encoding") != "base64":
-            raise AdapterError(
-                "Unsupported existing source file encoding", "publish"
-            )
-        files[name] = (
-            None
-            if file is None
-            else base64.b64decode(file["content"]).decode("utf-8")
-        )
-    if (files["data.json"] is None) != (files["metadata.json"] is None):
-        raise AdapterError(
-            "Incomplete remote source snapshot; no files changed", "publish"
-        )
-    return {"head": head, "tree": tree, "files": files}
-
-
-def publish_files(snapshot, files):
-    expected = snapshot["files"].copy()
-    desired = {**expected, **files}
-    for attempt in range(3):
-        candidate = None
-        try:
-            tree = github(
-                "POST",
-                "/git/trees",
-                {
-                    "base_tree": snapshot["tree"],
-                    "tree": [
-                        {
-                            "path": f"datas/{SOURCE_ID}/{name}",
-                            "mode": "100644",
-                            "type": "blob",
-                            "content": text,
-                        }
-                        for name, text in files.items()
-                    ],
-                },
-            )["sha"]
-            candidate = github(
-                "POST",
-                "/git/commits",
-                {
-                    "message": f"Update {SOURCE_ID} collection outcome",
-                    "tree": tree,
-                    "parents": [snapshot["head"]],
-                },
-            )["sha"]
-            github(
-                "PATCH",
-                "/git/refs/heads/main",
-                {"sha": candidate, "force": False},
-            )
-            return
-        except AdapterError:
-            latest = read_snapshot()
-            if candidate and (
-                latest["head"] == candidate or latest["files"] == desired
-            ):
-                return
-            if latest["files"] != expected:
-                raise AdapterError(
-                    "Source changed concurrently; "
-                    "newer remote data was not overwritten",
-                    "publish",
-                )
-            snapshot = latest
-            if attempt == 2:
-                raise AdapterError(
-                    "Publication failed; "
-                    "durable remote outcome could not be updated",
-                    "publish",
-                )
-
-
 def metadata(attempt, previous, records, error=None, checked_at=None):
     result = {
         "display_name": "SAIA",
@@ -2307,6 +2278,7 @@ def metadata(attempt, previous, records, error=None, checked_at=None):
         "publisher_country": PUBLISHER_COUNTRY,
         "publisher_type": PUBLISHER_TYPE,
         "status": "fail" if error else "success",
+        "state": "success",
         "last_attempt_at": attempt,
         "last_success_at": (
             previous.get("last_success_at") if error else attempt
@@ -2333,6 +2305,9 @@ def metadata(attempt, previous, records, error=None, checked_at=None):
     if ATTRIBUTION:
         result["attribution"] = ATTRIBUTION
     if error:
+        result["state"] = (
+            "blocked" if isinstance(error, PublisherBlocked) else "failed"
+        )
         result["failure_stage"] = getattr(error, "stage", "parse")
     return result
 
@@ -2351,18 +2326,11 @@ def main():
     if args.publish and os.environ.get("GITHUB_ACTIONS") == "true":
         prepare_collection()
         restore_family_state()
-    snapshot = read_snapshot() if args.publish else None
-    old = (
-        json.loads(snapshot["files"]["data.json"])
-        if snapshot and snapshot["files"]["data.json"] is not None
-        else []
-    )
-    previous = (
-        json.loads(snapshot["files"]["metadata.json"])
-        if snapshot and snapshot["files"]["metadata.json"] is not None
-        else {}
-    )
-    if snapshot and snapshot["files"]["data.json"] is not None:
+    snapshot = data_source.snapshot(SOURCE_ID) if args.publish else None
+    old, previous = [], {}
+    if snapshot and snapshot["files"]:
+        old = data_source.read(SOURCE_ID, snapshot, "data.json", [])
+        previous = data_source.read(SOURCE_ID, snapshot, "metadata.json", {})
         validate_records(old, published=True)
         if previous.get("source") != SOURCE_ID:
             raise AdapterError(
@@ -2402,11 +2370,6 @@ def main():
                 last_checked_at=checked_at,
             )
         validate_records(records)
-        if args.publish:
-            records = retain_expired(
-                records, old, datetime.fromisoformat(checked_at)
-            )
-        validate_records(records, published=True)
         records.sort(key=lambda record: record["id"])
         records.sort(
             key=lambda record: record["published_at"] or "", reverse=True
@@ -2420,57 +2383,34 @@ def main():
         failure,
         checked_at=None if failure else checked_at,
     )
-    if args.publish and (
-        not failure or snapshot["files"]["data.json"] is not None
-    ):
-        files = {
-            "metadata.json": json.dumps(outcome, ensure_ascii=False, indent=2)
-            + "\n"
-        }
-        if not failure:
-            files["data.json"] = (
-                json.dumps(records, ensure_ascii=False, indent=2) + "\n"
-            )
+    if args.publish and not failure:
         try:
-            publish_files(snapshot, files)
-        except Exception as error:
-            failure = error
-            outcome = metadata(
-                attempt,
-                previous,
-                old,
-                AdapterError(
-                    "Publication failed: " + safe_error(error), "publish"
-                ),
+            data_source.commit(
+                SOURCE_ID,
+                snapshot,
+                {"data.json": records, "metadata.json": outcome},
+                date_zone=data_source.LATEST_DAY,
             )
+        except Exception as error:
+            failure = AdapterError(
+                "Publication failed: " + safe_error(error), "publish"
+            )
+            outcome = metadata(attempt, previous, old, failure)
+    if args.publish and failure:
+        if snapshot["files"]:
             try:
-                latest = read_snapshot()
-                if (
-                    snapshot["files"]["data.json"] is None
-                    or latest["files"] != snapshot["files"]
-                ):
-                    raise AdapterError(
-                        "No safe previous snapshot for failure reporting",
-                        "publish",
-                    )
-                publish_files(
-                    latest,
-                    {
-                        "metadata.json": json.dumps(
-                            outcome, ensure_ascii=False, indent=2
-                        )
-                        + "\n"
-                    },
+                data_source.commit(
+                    SOURCE_ID, snapshot, {"metadata.json": outcome}
                 )
             except Exception:
                 outcome["message"] = (
                     "Publication failed; durable failure status could not be "
                     "recorded. Remote data was not force-overwritten."
                 )
-    elif args.publish:
-        outcome["message"] = (
-            "First collection failed; no published source folder created"
-        )
+        else:
+            outcome["message"] = (
+                "First refresh failed; no confirmed source publication"
+            )
     print(json.dumps(outcome, ensure_ascii=False))
     return 1 if failure else 0
 
@@ -2484,6 +2424,10 @@ if __name__ == "__main__":
                 {
                     "source": SOURCE_ID,
                     "status": "fail",
+                    "state": (
+                        "blocked" if isinstance(error, PublisherBlocked)
+                        else "failed"
+                    ),
                     "last_attempt_at": utc_now(),
                     "message": (
                         "Run could not complete; " "durable status unavailable"
