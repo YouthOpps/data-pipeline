@@ -51,8 +51,13 @@ a crawl.
 
 Up to seven serial jobs share one scan. Each job reserves five minutes
 of the hosted six-hour allowance for handoff. The first step records the
-start before checkout, setup and restore. A long cooldown can span
-jobs. A worker that cannot reach the deadline waits within its allowance
+start before checkout, setup and restore. If a persisted cooldown reaches
+or exceeds the first job's remaining collection time, a fresh scan ends
+with a metadata-only failure before requesting robots.txt. This avoids
+booking idle jobs for a 32-hour hold when there are no pages to transfer.
+The next scheduled run reassesses the same deadline, strikes, gap and
+refusal state. During an ongoing scan a long cooldown can span jobs.
+A worker that cannot reach the deadline waits within its allowance
 and transfers the same absolute retry time and verified boundary without
 contacting the publisher. If the remaining jobs cannot cover the delay,
 the run fails promptly and retains the timing. The next eligible worker
@@ -98,8 +103,8 @@ The publisher's GMT post date supplies the UTC publication timestamp. A
 clear closing date in the title or body supplies a calendar date or an
 explicit zoned instant. Repeated dates agree on one deadline. Conflicting
 tracks stay unknown unless an explicit correction supersedes the earlier date.
-When all evidenced windows have expired and no unresolved window remains,
-the post is excluded without selecting a single deadline. Local times without
+When several conflicting windows have expired and no unresolved window remains,
+the post leaves the active inventory without selecting a single deadline. Local times without
 a resolved time zone retain the calendar day. Conflicting clocks keep all
 supported bounds for expiry and leave the displayed deadline unknown.
 A plain repeated date can corroborate an explicit instant. A priority date
@@ -112,8 +117,15 @@ and a valid deadline without conflicting application status. Summaries use
 publisher opportunity categories and the resolved deadline when available.
 The source links to the original article and credits Opportunities for Youth.
 
-A complete scan replaces the source pair atomically, including a verified
-empty result. IDs use `opportunities-for-youth-<post ID>`. Prior colon IDs
+A complete scan passes the inventory to the shared writer for atomic publication.
+A previously published call with one confirmed elapsed deadline enters the
+history step as expired, even if its earlier record had no deadline. The writer
+retains expired records for six calendar months from the actual closing instant
+or the end of the UTC−12 closing day. Cleanup requires a successful scan.
+An extension uses the new deadline. Previously unseen expired calls stay out
+of the snapshot. The publication count includes retained history.
+
+IDs use `opportunities-for-youth-<post ID>`. Prior colon IDs
 are recognized only on snapshot reads. Matching records retain creation and
 first-seen timestamps. Separately published posts can describe the same call
 without a demonstrated canonical relationship. Each retains its native ID and

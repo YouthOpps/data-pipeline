@@ -343,7 +343,6 @@ def _records(rows, previous, checked):
         existing[key] = record
 
     records = []
-    expired = set()
     instant = datetime.fromisoformat(checked)
     for row in rows:
         native = row["native"]
@@ -357,9 +356,15 @@ def _records(rows, previous, checked):
         deadline = deadlines[0] if len(deadlines) == 1 else None
         is_open = deadline and row["open_evidence"]
         record_id = f"{SOURCE}-{native}"
+        old = existing.get(record_id, {})
         if deadlines and all(_expired(day, instant) for day in deadlines):
-            expired.add(record_id)
-            continue
+            # Only a previously published call with one confirmed closing
+            # bound can supply an expired record to the history step.
+            if not old or not deadline:
+                continue
+            status = "expired"
+        else:
+            status = "open" if is_open else "unknown"
         url = row["url"]
         terms = [tag for tag in row["tags"] if tag in _TAXONOMY]
         summary = ", ".join(dict.fromkeys(terms))
@@ -384,14 +389,13 @@ def _records(rows, previous, checked):
             "host_countries": [],
             "eligible_countries": [],
             "publisher_country": None,
-            "status": "open" if is_open else "unknown",
+            "status": status,
             "classification": {
                 "method": "publisher-taxonomy-and-full-content",
                 "status": "classified",
                 "evidence": [url],
             },
         }
-        old = existing.get(record_id, {})
         same = record == {
             key: value for key, value in old.items() if key not in TIMES
         }
@@ -410,13 +414,6 @@ def _records(rows, previous, checked):
     current = {record["id"] for record in records}
     if len(current) != len(records):
         raise ValueError("Duplicate formatted WordPress ID")
-    print(
-        f"Retained {len(existing.keys() & current)}, "
-        f"added {len(current - existing.keys())}, "
-        f"expired {len(existing.keys() & expired)} prior records, "
-        f"absent or excluded {len(existing.keys() - current - expired)}.",
-        flush=True,
-    )
     records.sort(key=lambda record: record["id"])
     records.sort(key=lambda record: record["published_at"], reverse=True)
     return records
@@ -433,8 +430,6 @@ def publish(outcome):
             if old and old["record_count"] != len(previous):
                 raise ValueError("The previous source pair disagrees")
             files["data.json"] = _records(outcome["rows"], previous, checked)
-            expired = len(outcome["rows"]) - len(files["data.json"])
-            print(f"Excluded {expired} expired posts.")
         except Exception as error:
             outcome.update(
                 state="failed", stage="format", error=type(error).__name__
@@ -473,7 +468,11 @@ def publish(outcome):
         if outcome.get("publisher_refusal"):
             metadata["publisher_refusal"] = outcome["publisher_refusal"]
     files["metadata.json"] = metadata
-    revision = data_source.commit(SOURCE, baseline, files)
+    if success:
+        revision = data_source.commit(SOURCE, baseline, files, date_zone=LATEST_DAY)
+    else:
+        revision = data_source.commit(SOURCE, baseline, files)
+    count = metadata["record_count"]
     action = "Published" if success else "Retained"
     print(
         f"{action} {count} records at data-source revision {revision}",

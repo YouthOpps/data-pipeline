@@ -53,9 +53,12 @@ class PublisherLimit(RateLimit):
             self.retry_at, time.time() + (self.last + gap - time.monotonic())
         )
 
+    def remaining_seconds(self):
+        return self.collect_until - time.monotonic() - HANDOFF_SECONDS
+
     def wait(self, inventory):
         # A wait-only worker must carry the original absolute deadline.
-        remaining = self.collect_until - time.monotonic() - HANDOFF_SECONDS
+        remaining = self.remaining_seconds()
         delay = max(self.startup, self.next_request()) - time.time()
         if delay >= remaining:
             capacity = remaining + self.workers_left * (
@@ -308,9 +311,20 @@ def collect(result=None, part=1):
         )
         return result
 
+    timer = PublisherLimit(retry_at, strikes, gap, WORKERS - part)
+    if part == 1 and retry_at - time.time() >= timer.remaining_seconds():
+        # A fresh scan has no verified pages to transfer. Preserve the
+        # published hold exactly and let the next scheduled run reassess it.
+        result.update(
+            state="failed",
+            stage="http",
+            error="Persisted publisher cooldown exceeds the first job's remaining time",
+        )
+        if refusal:
+            result["publisher_refusal"] = refusal
+        return result
     client = PublisherClient(WEBSITE)
     client.opener = PublisherOpener(client.opener)
-    timer = PublisherLimit(retry_at, strikes, gap, WORKERS - part)
     client.limiter = timer
     stage = "http"
     try:
