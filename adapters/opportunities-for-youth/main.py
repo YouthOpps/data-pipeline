@@ -235,6 +235,7 @@ def initial_state():
         "excluded": {},
         "ids": [],
         "gaps": [],
+        "failed_gaps": 0,
         "next_page": 1,
         "total": 0,
         "last_id": 0,
@@ -252,6 +253,7 @@ def verify_inventory(scan, complete=False):
     covered = [r["native"] for r in rows] + [int(i) for i in excluded]
     known = [native for native in ids if native is not None]
     gaps = scan["gaps"]
+    failed_gaps = scan["failed_gaps"]
     covered_pages = max(1, (len(ids) + PAGE_SIZE - 1) // PAGE_SIZE)
     if (
         page < 1
@@ -260,7 +262,9 @@ def verify_inventory(scan, complete=False):
         or any(type(i) is not int or i <= 0 for i in known)
         or scan["last_id"] != (known[-1] if known else 0)
         or gaps != sorted(set(gaps))
-        or any(type(gap) is not int or not 1 < gap < page for gap in gaps)
+        or type(failed_gaps) is not int
+        or not 0 <= failed_gaps <= len(gaps)
+        or any(type(gap) is not int or not 1 <= gap < page for gap in gaps)
         or any(
             (native is None) != (index // PAGE_SIZE + 1 in gaps)
             for index, native in enumerate(ids)
@@ -276,8 +280,9 @@ def verify_inventory(scan, complete=False):
         or any(
             set(r) != {
                 "native", "title", "url", "date_gmt", "tags", "categories",
-                "deadlines", "open_evidence",
+                "deadlines", "open_evidence", "explicitly_closed",
             }
+            or type(r["explicitly_closed"]) is not bool
             for r in rows
         )
         or (complete and (gaps or len(ids) != total or page == 1))

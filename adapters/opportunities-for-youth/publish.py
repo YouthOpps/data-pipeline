@@ -80,7 +80,7 @@ def _calendar(value):
 
 
 def _deadlines(text):
-    """Resolve explicit closing windows or return no dates for uncertainty."""
+    """Return None for absent evidence and an empty tuple for unresolved dates."""
     # Put an explicit time before the date into the same order as other labels.
     text = re.sub(
         rf"({CLOSING}\s*[:\u2013-]?\s*(?:is\s+)?)"
@@ -96,6 +96,7 @@ def _deadlines(text):
     unresolved_times = set()
     provisional = False
     partial = set()
+    has_label = False
     if re.search(
         r"\b(?:until filled|until further notice|no fixed (?:annual )?deadline|"
         r"applications? (?:are )?accepted throughout the year|"
@@ -121,6 +122,7 @@ def _deadlines(text):
             re.I,
         ):
             continue
+        has_label = True
         label = DEADLINE.match(text, start)
         if not label:
             tail = text[marker.end() : marker.end() + 60]
@@ -222,6 +224,8 @@ def _deadlines(text):
         re.I,
     ):
         return ()
+    if not has_label:
+        return None
     return tuple(bound for bounds in dates.values() for bound in sorted(bounds))
 
 
@@ -352,19 +356,28 @@ def _records(rows, previous, checked):
         if published.tzinfo is not None:
             raise ValueError("Unexpected timezone in WordPress date_gmt")
         published = published.isoformat(timespec="milliseconds") + "Z"
-        deadlines = row["deadlines"]
+        deadlines = row["deadlines"] or ()
         deadline = deadlines[0] if len(deadlines) == 1 else None
-        is_open = deadline and row["open_evidence"]
         record_id = f"{SOURCE}-{native}"
         old = existing.get(record_id, {})
-        if deadlines and all(_expired(day, instant) for day in deadlines):
+        closed = row["explicitly_closed"]
+        if closed and old:
+            if row["deadlines"] is None:
+                deadline = old.get("deadline")
+            elif not deadline:
+                # The writer drops undated expired rows. Keep the prior pair
+                # until the revised closing bound can be established.
+                raise ValueError("Unresolved deadline for previously published closure")
+        if closed or (
+            deadlines and all(_expired(day, instant) for day in deadlines)
+        ):
             # Only a previously published call with one confirmed closing
             # bound can supply an expired record to the history step.
             if not old or not deadline:
                 continue
             status = "expired"
         else:
-            status = "open" if is_open else "unknown"
+            status = "open" if deadline and row["open_evidence"] else "unknown"
         url = row["url"]
         terms = [tag for tag in row["tags"] if tag in _TAXONOMY]
         summary = ", ".join(dict.fromkeys(terms))

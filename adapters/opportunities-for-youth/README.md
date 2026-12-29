@@ -63,9 +63,12 @@ contacting the publisher. If the remaining jobs cannot cover the delay,
 the run fails promptly and retains the timing. The next eligible worker
 checks robots before resuming the affected page. If a hosted job must defer
 an article request, the next job replays
-only the unfinished page. A transient failure after the first page leaves
-a gap for a single paced recovery pass after the remaining pages. An
-unresolved gap prevents publication. A one-day production artifact carries
+only the unfinished page. A missing posts page or transient request failure
+leaves a gap once WordPress has supplied the inventory size. This includes
+article failures on page one. The collector finishes other permitted articles
+and known pages before one paced recovery pass. A failed recovery leaves
+the gap visible while later gaps are checked. Any unresolved gap prevents
+publication. A one-day production artifact carries
 the source
 baseline, taxonomy, verified IDs, exclusions, compact opportunity facts,
 cursor and pacing. The run, attempt, revision and part must match. Article
@@ -90,7 +93,9 @@ collection time. Further throttles can exceed that capacity.
 Protected posts are excluded without requesting their articles. The
 collector requires participation evidence in the rendered post. For an
 empty API body it checks the matching canonical article and excludes sharing
-widgets, menus and the appended newsletter. Missing article structure fails
+widgets, menus and the appended newsletter. HTTP 410 at the canonical
+article path confirms removal. HTTP 404 leaves the article unresolved
+until recovery. Missing article structure fails
 the scan. A confirmed empty body, editorial guidance without an actual call,
 material multi-call roundups and posts without participation evidence are
 excluded. A separate application link is optional. Degree tags require funding
@@ -120,7 +125,12 @@ The source links to the original article and credits Opportunities for Youth.
 A complete scan passes the inventory to the shared writer for atomic publication.
 A previously published call with one confirmed elapsed deadline enters the
 history step as expired, even if its earlier record had no deadline. The writer
-retains expired records for six calendar months from the actual closing instant
+also receives explicitly closed calls with their confirmed deadline, even
+when that deadline is still ahead. If the article supplies no closing bound,
+the prior verified deadline applies. An unresolved revision on a previously
+published closure preserves the prior pair until the deadline can be resolved.
+A renewed call uses its current evidence.
+The writer retains expired records for six calendar months from the closing instant
 or the end of the UTC−12 closing day. Cleanup requires a successful scan.
 An extension uses the new deadline. Previously unseen expired calls stay out
 of the snapshot. The publication count includes retained history.
