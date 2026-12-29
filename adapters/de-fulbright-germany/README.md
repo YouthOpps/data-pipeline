@@ -21,10 +21,12 @@ The application window ran from 12 May to 31 August 2026. The publisher
 confirms closure and expects to announce the next round in spring 2027.
 The two open summer programmes on the overview have their own deadlines.
 
-A closed or expired call leaves an empty result. Date-only deadlines run
-through the local day in Europe/Berlin. An explicit application clock uses
-the local offset. The URL-based ID and original observation dates survive
-reopening through metadata. Unchanged content keeps its update time.
+Date-only deadlines run through the local day in Europe/Berlin. An explicit
+application clock uses the local offset. The shared writer keeps a previously
+published call marked expired until six calendar months after its deadline.
+An explicit closure can mark it expired earlier. A renewal replaces the
+expired record under the same URL-based ID. Metadata preserves the original
+observation dates across reopening. Unchanged content keeps its update time.
 
 The ordinary Action runs at 19:25 UTC daily. It checks robots for
 YouthOppsBot and applicable legacy rules, then collects anonymously.
