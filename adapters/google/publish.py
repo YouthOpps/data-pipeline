@@ -1,6 +1,6 @@
 """Format Google's programme records and atomically publish the source pair."""
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 from hashlib import sha256
 import time
 from urllib.parse import urlsplit
@@ -12,24 +12,11 @@ NAME = "Google — student and early-career programme information"
 ATTRIBUTION = "Google — official student and early-career programme information"
 TIMES = {"created_at", "updated_at", "first_seen_at", "last_seen_at",
          "last_checked_at"}
-# Match the website's conservative cutoff when Google states no time zone.
-LATEST_DAY = timezone(-timedelta(hours=12))
 
 
 def utc_now():
     now = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
     return now.replace("+00:00", "Z")
-
-
-def _expired(row, now):
-    deadline = row["deadline"]
-    if row["status"] == "expired":
-        return True
-    if not deadline:
-        return False
-    if "T" in deadline:
-        return datetime.fromisoformat(deadline) <= now
-    return date.fromisoformat(deadline) < now.astimezone(LATEST_DAY).date()
 
 
 def _record_id(url):
@@ -41,14 +28,11 @@ def _record_id(url):
 def _records(rows, previous, checked):
     existing = {record["id"]: record for record in previous}
     records, identities = [], set()
-    now = datetime.fromisoformat(checked)
     for row in rows:
         identity = _record_id(row["url"])
         if identity in identities:
             raise ValueError("Duplicate Google programme identity")
         identities.add(identity)
-        if _expired(row, now):
-            continue
         record = {
             **row, "id": identity, "source": SOURCE, "source_url": SOURCE_URL,
             "category": row["categories"][0], "kind": "programme-overview",
@@ -86,12 +70,6 @@ def publish(outcome):
             outcome.update(state="failed", stage="format", error=message)
         else:
             files["data.json"] = records
-            previous_ids = {record["id"] for record in previous}
-            outcome["stats"].update(
-                retained_ids=sum(record["id"] in previous_ids
-                                 for record in records),
-                excluded_expired=len(outcome["rows"]) - len(records),
-            )
     success = outcome["state"] == "success"
     if not success and not baseline["files"]:
         return
@@ -117,7 +95,23 @@ def publish(outcome):
     if outcome["retry_at"] > time.time():
         metadata["retry_at"] = outcome["retry_at"]
     files["metadata.json"] = metadata
-    outcome["data_revision"] = data_source.commit(SOURCE, baseline, files)
-    outcome["stats"]["published_records"] = count if success else 0
+    stats = outcome["stats"]
     if not success:
-        outcome["stats"]["last_good_records"] = count
+        outcome["data_revision"] = data_source.commit(SOURCE, baseline, files)
+        stats["published_records"] = 0
+        stats["last_good_records"] = count
+        return
+
+    outcome["data_revision"] = data_source.commit(
+        SOURCE, baseline, files, date_zone=data_source.LATEST_DAY
+    )
+    previous_ids = {record["id"] for record in previous}
+    submitted_ids = {record["id"] for record in records}
+    stored_ids = {record["id"] for record in files["data.json"]}
+    stats.update(
+        published_records=files["metadata.json"]["record_count"],
+        retained_ids=len(previous_ids & stored_ids),
+        excluded_expired=len(submitted_ids - stored_ids),
+        stored_expired=sum(record["status"] == "expired"
+                           for record in files["data.json"]),
+    )
