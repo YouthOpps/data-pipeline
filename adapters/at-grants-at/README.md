@@ -14,10 +14,13 @@ No complete feed, sitemap or embedded listing is established. The English
 search uses template 44, language 0 and entry type 4. GetMetadata supplies
 the categories. STIMAEntrySearchForTextParameters returns unpaginated arrays.
 Every refresh compares the combined search with the union of all individual
-category searches. A missing partition, duplicate row or conflicting programme
-fact fails the scan. The full search includes older entries and detects edits
-and removals without a date cutoff. Explicitly discontinued programmes are
-excluded after reconciliation.
+category searches. Identical programme facts count once per category.
+The adapter finishes independent searches and reads the FH FAQ when any
+result identifies the programme. Missing searches or conflicting facts
+fail the scan. The full search includes older entries and detects edits
+and removals without a date cutoff. Explicit closures retain previously
+published calls as expired using the current FH deadline or the prior
+verified deadline for other programmes.
 
 The stable ID is `at-grants-at-<StipFoeID>-<HZGID>`. Categories sharing that
 pair become tags on one record. The original title, available institution and

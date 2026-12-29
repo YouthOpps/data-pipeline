@@ -34,12 +34,14 @@ def partition(rows, categories):
     for row in rows:
         key = row["StipFoeID"], row["HZGID"], row["FoerderArtID"]
         if (any(type(n) is not int or n < 0 for n in key)
-                or not key[0] or key in result
+                or not key[0]
                 or clean(row["FoerderArtText"]) != categories[key[2]]):
-            raise ValueError("Invalid or duplicate STIMA result")
+            raise ValueError("Invalid STIMA result")
         title = clean(row["StipName"])
         institution = " ".join(row.get("PubOrgName", "").split())
-        result[key] = title, institution
+        facts = title, institution
+        if result.setdefault(key, facts) != facts:
+            raise ValueError("Conflicting STIMA results")
     return result
 
 
@@ -134,12 +136,15 @@ def format_records(data, previous, checked):
     for (number, group), ((title, institution), labels) in programmes.items():
         native = base64.b64encode(f"{number}_{group}_0".encode()).decode()
         identifier = f"{SOURCE}-{number}-{group}"
-        if re.search(
+        old = prior.get(identifier, {})
+        closed = re.search(
             r"(?:[-–—]\s*|\()(?:discontinued|closed|terminated|expired)"
             r"(?:\s*\))?(?:\s*\([^)]*\))?$", title, re.I
-        ):
+        )
+        if closed:
             print("Closed", identifier)
-            continue
+            if not old or ((number, group) != FH and not old.get("deadline")):
+                continue
         record = {
             "id": identifier, "title": title, "url": SOURCE_URL + "?=" + native,
             "source": SOURCE, "source_url": SOURCE_URL, "published_at": None,
@@ -161,6 +166,9 @@ def format_records(data, previous, checked):
         }
         if institution:
             record["institution"] = institution
+        if closed:
+            record["status"] = "expired"
+            record["deadline"] = old.get("deadline")
         if (number, group) == FH:
             closing = apply_faq(record, faq)
             if closing <= datetime.fromisoformat(checked):
@@ -170,7 +178,6 @@ def format_records(data, previous, checked):
                 record["status"] = "expired"
         if len(record["summary"]) > 600:
             raise ValueError("Summary exceeds site limit")
-        old = prior.get(identifier, {})
         unchanged = all(old.get(key) == value for key, value in record.items())
         unchanged &= ("institution" in old) == ("institution" in record)
         record.update(
