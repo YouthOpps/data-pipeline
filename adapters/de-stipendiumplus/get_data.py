@@ -4,6 +4,7 @@ import gzip
 import html
 import json
 import re
+import zlib
 from http.client import HTTPException
 from time import monotonic, time
 from urllib.error import HTTPError, URLError
@@ -88,7 +89,14 @@ class Publisher(Client):
                                      time() + limit.physical_gap)
 
             if headers.get("Content-Encoding") == "gzip":
-                body = gzip.decompress(body)
+                try:
+                    body = gzip.decompress(body)
+                except (OSError, EOFError, zlib.error) as error:
+                    if status in (404, 410, 429):
+                        return status, headers, b""
+                    if attempt or not 500 <= status < 600:
+                        raise PageFailure("Invalid gzip response") from error
+                    continue
             if challenge(body):
                 raise Blocked("Publisher challenge")
             if attempt or not (status == 429 or 500 <= status < 600):
@@ -110,7 +118,15 @@ def start(*sources):
 
 
 class PageFailure(RuntimeError):
-    """A transport failure after the bounded request attempts."""
+    """A failure confined to one inventory request."""
+
+
+def pagination(headers):
+    count = int(headers["X-WP-Total"])
+    pages = int(headers["X-WP-TotalPages"])
+    if count <= 0 or pages != (count + 99) // 100:
+        raise ValueError("Invalid WordPress pagination")
+    return count, pages
 
 
 def get_data(client):
@@ -122,48 +138,62 @@ def get_data(client):
     page = 0
     pages = 1
     rows = []
-    failures = []
+    failure = None
     while page < pages:
         page += 1
         client.stage = f"collection page {page}"
         try:
             body, headers = client.get(f"{API}&page={page}", inventory=True)
-        except RuntimeError as error:
+        except (RuntimeError, UnicodeDecodeError) as error:
             # The shared client reports terminal HTTP errors after checking
             # for challenges. Never defer a refusal, cooldown or time limit.
             status = re.match(
                 r"HTTP (?:404|410|5\d\d)\b", str(error))
-            if page == 1 or not (status or isinstance(error, PageFailure)):
+            if page == 1 or not (
+                status or isinstance(error, (PageFailure, UnicodeDecodeError))
+            ):
                 raise
-            reason = status.group() if status else "transport failure"
+            reason = status.group() if status else type(error).__name__
             print(f"{client.stage} {client.route}: {reason}")
-            failures.append((client.stage, error))
+            failure = failure or (client.stage, error)
             continue
-        batch = json.loads(body)
-        count = int(headers["X-WP-Total"])
-        pages = int(headers["X-WP-TotalPages"])
         if page == 1:
-            expected = count, pages
-        if (count, pages) != expected or not batch:
-            raise ValueError("Incomplete WordPress inventory")
+            count, pages = pagination(headers)
+        try:
+            if page > 1 and pagination(headers) != (count, pages):
+                raise ValueError("Changed WordPress pagination")
+            batch = json.loads(body)
+            if not isinstance(batch, list) or not batch:
+                raise ValueError("Incomplete WordPress inventory")
+        except (KeyError, ValueError) as error:
+            print(f"{client.stage} {client.route}: invalid batch or pagination")
+            failure = failure or (client.stage, error)
+            continue
         rows.extend(batch)
         print(f"Page {page}/{pages}: {len(batch)} pages")
-    if failures:
-        client.stage, error = failures[0]
+    if failure:
+        client.stage, error = failure
         raise error
     client.stage = "inventory reconciliation"
     return reconcile(rows, count)
 
 
 def reconcile(rows, count):
-    if len(rows) != count or len({r["id"] for r in rows}) != count:
-        raise ValueError("Missing or repeated WordPress pages")
+    seen = {}
     result = {}
     for row in rows:
+        page_id = row["id"]
         url = row["link"]
+        content = row["content"]["rendered"]
+        if page_id in seen:
+            if seen[page_id] != (url, content):
+                raise ValueError("Conflicting WordPress page")
+            continue
         if not url.startswith(HOME) or url in result:
             raise ValueError("Invalid page address")
-        content = row["content"]["rendered"]
+        seen[page_id] = url, content
         text = html.unescape(re.sub(r"<[^>]+>", " ", content))
         result[url] = " ".join(text.replace("\xad", "").split())
+    if len(seen) != count:
+        raise ValueError("Missing WordPress pages")
     return result
