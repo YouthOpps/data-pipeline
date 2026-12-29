@@ -20,11 +20,16 @@ listed with full details. No page showed a deadline or closure. A missing
 button alone leaves availability unknown.
 
 Project IDs use the first 24 hexadecimal characters of the SHA-256 hash of
-the official URL. A complete refresh removes withdrawals, closed projects and
-elapsed deadlines. Date-only deadlines run through the end of the day in
-Saudi Arabia (UTC+3). A publication date or internship duration cannot establish
-a deadline. The formatter preserves creation and first-seen dates, advances
-last-seen and last-checked dates and changes updated dates only on content edits.
+the official URL. Previously published projects with elapsed deadlines remain
+marked expired for six calendar months after the deadline. Early closure marks
+a project expired immediately and uses the same cutoff. If the closure notice
+omits the application deadline, the formatter uses the last published deadline.
+Closed projects without a deadline are removed.
+A current renewal takes precedence. Date-only deadlines run through the end
+of the day in Asia/Riyadh (UTC+3). A publication date or internship duration
+cannot establish a deadline. The formatter preserves creation and first-seen
+dates, advances last-seen and last-checked dates and changes updated dates
+only on content edits.
 
 The [ordinary workflow](../../.github/workflows/fetch-sa-kaust-vsrp.yml) runs
 daily at 14:28 UTC in the shared KAUST queue. It checks robots first and spaces
