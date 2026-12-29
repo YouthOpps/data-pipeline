@@ -30,9 +30,12 @@ The separate NSP source remains blocked. Its records do not supply facts
 for this catalogue.
 
 The host pass found 96 English entries on ten pages and 267 Slovak entries
-on 27 pages. These are observations. The collector checks terminal pages,
-duplicate IDs and detail coverage. It preserves the hash of the source slug
-and original detail URL for identity. Host countries come from destination
+on 27 pages. These are observations. The collector follows the next native
+postback even when a programme repeats. Identical cards share one detail
+request. Conflicting cards and IDs shared across catalogues leave the
+numeric reconciliation ambiguous. The collector reads both catalogues'
+permitted details before reporting that gap. It preserves the hash of the
+source slug and original detail URL for identity. Host countries come from destination
 evidence. The home-country filter alone does not establish citizenship.
 
 A recoverable inventory failure leaves the other catalogue and known
@@ -40,15 +43,22 @@ detail links available for scanning within the shared timing limits.
 Interrupted response reads get one paced retry. A direct HTTP 410 on
 a programme detail confirms removal. Previously published entries with
 a known deadline are then marked expired even before that deadline.
-Unresolved inventory or detail
-gaps prevent publication of a replacement dataset. Refusals and
-challenges stop collection.
+Unresolved inventory or detail gaps prevent publication of a replacement
+dataset. A refusal or challenge stops requests to that origin for the
+current run. The other origin can continue within the shared budget.
+
+On 29 December 2026 the scheduled scan received HTTP 403 on the Slovak
+postback after 16 pages. The response gave no challenge or retry header.
+The Slovak inventory now waits at least 45 seconds after the preceding
+inventory response, up from 30 seconds. The source saves this minimum
+with its timing backups and honors longer shared waits. The quota remains
+unknown.
 
 The last reviewed SAIA noncommercial reuse terms, clause 5, require
 attribution to **SAIA, n. o. – www.saia.sk** and the UTC time copied. Public
 programme facts carry both. A current policy recheck was unavailable. The
 collector uses YouthOppsBot and checks robots on each catalogue. It refuses
-cross-origin redirects. A current denial stops the run.
+cross-origin redirects. Each new run starts with fresh robots checks.
 
 ## Publication
 

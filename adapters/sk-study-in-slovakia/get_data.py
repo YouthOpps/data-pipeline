@@ -27,6 +27,10 @@ class GoneDetail(RuntimeError):
     """The listed programme URL explicitly returned HTTP 410."""
 
 
+class PublisherDeferred(Exception):
+    """The shared wait exceeds the remaining collection window."""
+
+
 def utc_now():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -38,11 +42,18 @@ class Catalogue(Client):
         super().__init__(EN_LIST_URL)
         self.opener.add_handler(HTTPCookieProcessor(CookieJar()))
         self.policies = {}
+        self.blocked = {}
         self.epoch_starts = []
         self.limiter.physical_gap = 12.2
         self.limiter.inventory_gap = 30
         self.limiter.inventory_at = 0
         apply(self.limiter, *timings)
+        # The scheduled Slovak scan was refused at the 30-second cadence.
+        self.slovak_gap = 45
+        for timing in timings:
+            gap = timing.get("slovak_gap")
+            if type(gap) in (int, float) and 45 < gap < 253402300799:
+                self.slovak_gap = max(self.slovak_gap, gap)
         self.limiter.collect_until = time.monotonic() + 6 * 3600 - 300
 
     def request(self, url, inventory, data=None, referer=None):
@@ -55,9 +66,17 @@ class Catalogue(Client):
         path = parts.netloc + parts.path
         for attempt in range(2):
             if inventory:
-                page_at = limit.inventory_at + limit.inventory_gap
+                gap = limit.inventory_gap
+                if parts.netloc == urlsplit(SK_LIST_URL).netloc:
+                    gap = max(gap, self.slovak_gap)
+                page_at = limit.inventory_at + gap
                 limit.retry_at = max(limit.retry_at, page_at)
-            limit.wait(inventory)
+            try:
+                limit.wait(inventory)
+            except RuntimeError as error:
+                if self.blocked:
+                    raise Blocked("; ".join(self.blocked.values())) from error
+                raise PublisherDeferred(str(error)) from error
             self.epoch_starts.append(time.time())
             self.epoch_starts = self.epoch_starts[-5:]
             denied = challenge = False
@@ -157,6 +176,8 @@ class Catalogue(Client):
             parts = urlsplit(url)
             if parts.scheme != "https" or parts.netloc not in HOSTS:
                 raise Blocked("Outside permitted SAIA origins")
+            if parts.netloc in self.blocked:
+                raise Blocked(self.blocked[parts.netloc])
             if policy and (
                 parts.path != "/robots.txt" or parts.query or parts.fragment
             ):
@@ -269,7 +290,8 @@ def nodes(node, tag=None, class_name=None):
         for n in node.walk()
         if (tag is None or n.tag == tag)
         and (
-            class_name is None or class_name in n.attrs.get("class", "").split()
+            class_name is None
+            or class_name in (n.attrs.get("class") or "").split()
         )
     ]
 
@@ -345,30 +367,49 @@ def listing_page(body, url, headers=None):
                  and n.attrs.get("id") == "ctl00_CphContent_gvProgramy"],
                 "programme listing")
     entries, pager = [], []
+    incomplete = False
     for link in nodes(table, "a"):
-        href = link.attrs.get("href", "")
-        match = re.fullmatch(r"ProgramDetail\.aspx\?Program=(\d+)", href)
+        href = link.attrs.get("href") or ""
+        match = re.fullmatch(r"ProgramDetail\.aspx\?Program=([0-9]+)", href)
         if match:
-            entries.append({"id": match[1], "title": link.text(),
+            title = link.text()
+            if not title:
+                incomplete = True
+            entries.append({"id": match[1], "title": title,
                             "url": urljoin(url, href)})
+        elif "ProgramDetail" in href or "Program=" in href or not href:
+            incomplete = True
         elif "Page$" in href:
             match = re.fullmatch(
-                r"javascript:__doPostBack\('([^']+)','Page\$(\d+)'\)", href
+                r"javascript:__doPostBack\('([^']+)','Page\$([0-9]+)'\)", href
             )
             if not match:
-                raise ValueError("Unreviewed public pager control")
-            pager.append((match[1], int(match[2])))
-    if not entries or len({x["id"] for x in entries}) != len(entries):
-        raise ValueError("Empty or duplicate catalogue page")
-    return root, entries, pager
+                incomplete = True
+                continue
+            try:
+                pager.append((match[1], int(match[2])))
+            except ValueError:
+                incomplete = True
+    # GridView renders the current page as a span beside the postback links.
+    current = []
+    for row in nodes(table, "tr"):
+        cells = [cell for cell in row.children
+                 if isinstance(cell, Node) and cell.tag == "td"]
+        if not any("Page$" in (link.attrs.get("href") or "")
+                   for cell in cells for link in nodes(cell, "a")):
+            continue
+        current.extend(span.text() for cell in cells for span in cell.children
+                       if isinstance(span, Node) and span.tag == "span"
+                       and span.text().isdecimal())
+    return root, entries, pager, current, incomplete or not entries
 
 
 def public_form(root, url):
     form = one([n for n in root.walk() if n.tag == "form"
                 and n.attrs.get("id") == "aspnetForm"], "public listing form")
-    action = urljoin(url, form.attrs.get("action", ""))
+    action = urljoin(url, form.attrs.get("action") or "")
     parsed, origin = urlsplit(action), urlsplit(url)
-    if (parsed.hostname != origin.hostname
+    if (parsed.scheme != origin.scheme or parsed.netloc != origin.netloc
             or parsed.path != "/Pages/ProgramZoznam.aspx"):
         raise ValueError("Public listing form action changed")
     fields = []
@@ -377,7 +418,7 @@ def public_form(root, url):
         if not name or "disabled" in node.attrs:
             continue
         if node.tag == "input":
-            kind = node.attrs.get("type", "text").lower()
+            kind = (node.attrs.get("type") or "text").lower()
             if kind in ("button", "submit", "image", "reset", "file"):
                 continue
             if kind in ("checkbox", "radio") and "checked" not in node.attrs:
@@ -408,74 +449,85 @@ def navigate(client, root, url, replacements):
     return listing_page(body, action, headers)
 
 
-def inventory(client, url, entries, initial=None):
+def inventory(client, url, entries, errors, initial=None):
     body, headers = initial or client.fetch(url, True)
-    root, batch, pager = listing_page(body, url, headers)
+    root, batch, pager, current, incomplete = listing_page(body, url, headers)
     page = 1
+    host = urlsplit(url).netloc
     while True:
-        print(urlsplit(url).netloc, page, len(batch))
+        print(host, page, len(batch))
+        if incomplete:
+            errors.append(f"{host} page {page}: incomplete listing")
         for entry in batch:
-            if entry["id"] in entries:
-                raise ValueError("Repeated catalogue member")
-            entries[entry["id"]] = entry
+            pid = entry["id"]
+            previous = entries.setdefault(pid, entry)
+            if previous != entry:
+                errors.append(f"{host} page {page}: conflicting programme {pid}")
         if page == 1 and url == EN_LIST_URL and not any(
             item.attrs.get("href") == SK_LIST_URL for item in nodes(root, "a")
         ):
-            raise ValueError("Missing linked Slovak catalogue")
-        targets = [key for key, number in pager if number == page + 1]
+            errors.append("Missing linked Slovak catalogue")
+        if (page > 1 or pager) and current != [str(page)]:
+            errors.append(f"{host} page {page}: unverified pager position")
+            return
+        targets = {key for key, number in pager if number == page + 1}
         if not targets:
             if any(number >= page for _, number in pager):
                 raise ValueError("Unverified terminal page")
             return
         page += 1
-        root, batch, pager = navigate(client, root, url, {
+        root, batch, pager, current, incomplete = navigate(client, root, url, {
             "__EVENTTARGET": one(targets, "next page"),
             "__EVENTARGUMENT": f"Page${page}",
         })
 
 
-def details(client, entries, pages, withdrawn):
-    errors = []
+def details(client, entries, pages, withdrawn, errors):
     for pid, entry in list(entries.items()):
         try:
             body, headers = client.fetch(entry["url"])
-            pages[pid] = body, headers, utc_now()
+            pages.setdefault(pid, (body, headers, utc_now()))
         except GoneDetail:
             print(pid, "HTTP 410 Gone")
             withdrawn.add(entry["url"])
             del entries[pid]
         except Blocked:
             raise
-        except (OSError, RuntimeError, HTTPException) as error:
-            if client.limiter.retry_at > time.time() + 90:
-                raise
-            errors.append(pid)
-            print(pid, type(error).__name__)
-    if errors:
-        raise RuntimeError(f"Unresolved detail pages: {errors}")
+        except (OSError, RuntimeError, HTTPException, ValueError) as error:
+            host = urlsplit(entry["url"]).netloc
+            errors.append(f"{host} programme {pid}: {type(error).__name__}")
 
 
 def get_data(client, pages, initial=None, *, withdrawn):
     english, slovak = {}, {}
     errors = []
-    for url, inventory_entries, first in (
+    catalogues = (
         (EN_LIST_URL, english, initial),
         (SK_LIST_URL, slovak, None),
-    ):
+    )
+    for url, inventory_entries, first in catalogues:
+        host = urlsplit(url).netloc
         try:
-            inventory(client, url, inventory_entries, first)
-        except Blocked:
-            raise
+            inventory(client, url, inventory_entries, errors, first)
+        except Blocked as error:
+            client.blocked[host] = str(error)
         except (OSError, RuntimeError, HTTPException, ValueError) as error:
-            if client.limiter.retry_at > time.time() + 90:
-                raise
-            host = urlsplit(url).netloc
-            print(host, type(error).__name__, error)
-            errors.append(host)
-    if english.keys() & slovak.keys():
-        raise ValueError("Overlapping catalogue identifiers")
-    entries = english | slovak
-    details(client, entries, pages, withdrawn)
+            errors.append(f"{host} listing: {type(error).__name__}")
+    overlap = english.keys() & slovak.keys()
+    if overlap:
+        errors.append(f"Overlapping catalogue identifiers: {sorted(overlap)}")
+    for url, entries, _ in catalogues:
+        host = urlsplit(url).netloc
+        if host in client.blocked:
+            continue
+        try:
+            details(client, entries, pages, withdrawn, errors)
+        except Blocked as error:
+            client.blocked[host] = str(error)
+    for error in errors:
+        print(error)
+    if client.blocked:
+        raise Blocked("; ".join(client.blocked.values()))
     if errors:
-        raise RuntimeError(f"Incomplete catalogues: {errors}")
-    return entries
+        raise RuntimeError("Incomplete SAIA collection")
+    return english | slovak

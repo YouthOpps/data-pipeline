@@ -14,7 +14,7 @@ from common.data_source import read, snapshot
 from common.robots import Blocked
 from common.timing import api, github_request, restore
 from common.timing import snapshot as timing_snapshot
-from get_data import Catalogue, get_data, utc_now
+from get_data import Catalogue, PublisherDeferred, get_data, utc_now
 from publish import SOURCE, format_records
 
 SIBLING = "sk-national-scholarship-programme"
@@ -169,12 +169,13 @@ def collect():
         blocked = isinstance(error, Blocked)
         state = "blocked" if blocked else "failed"
         reason = type(error).__name__
-        if isinstance(error, Blocked):
+        if isinstance(error, (Blocked, PublisherDeferred)):
             reason = str(error)
         result = dict(state=state, error=reason, failure_stage=stage)
         print(state, stage, result["error"])
     finally:
         timing = timing_snapshot(client.limiter)
+        timing["slovak_gap"] = client.slovak_gap
         (folder / "timing.json").write_text(json.dumps(timing))
         legacy = legacy_envelope(client, blocked)
         (folder / "pacing-state.json").write_text(json.dumps(legacy))
