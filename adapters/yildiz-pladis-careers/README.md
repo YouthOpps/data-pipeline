@@ -8,6 +8,16 @@ it preserves JR identities and first-seen timestamps and counts every published
 record. Previously published vacancies with actual deadlines remain as expired
 for six calendar months after expiry. Failed scans preserve the last good data.
 
+Under [#1002](https://github.com/YouthOpps/data-pipeline/issues/1002), a
+confirmed unavailable JR posting retains its original deadline. If the prior
+record lacked a deadline, the collector uses the verified `validThrough`.
+Unseen and undated closures are excluded. A complete empty inventory still
+passes prior dated history through the shared retention policy.
+
+The collector retries a settled HTTP 408 or 5xx once with the same pacing.
+It continues independent details after an unreadable entry or a repeated
+transient detail failure. Any unresolved gap prevents publication. A pending
+transaction, access refusal, challenge or quota stop ends collection immediately.
 
 Development issue: https://github.com/YouthOpps/data-pipeline/issues/379.
 Independent review accepted the complete native evidence and qualified defensive
@@ -65,7 +75,7 @@ change actual native identity. Nationality, pay and eligibility are not inferred
 Missing deadlines remain unknown. A timezone-qualified deadline uses its exact
 instant; an unqualified date is conservatively retained through the final
 possible local end of that date (UTC−12). Complete successful refresh validates
-raw nonempty retrieval before reconciling expiry and preserving existing first-seen
+the complete inventory before reconciling expiry and preserving existing first-seen
 timestamps. Failure preserves last-good publication. The activated hosted handoff
 retains the exact independently reviewed final-native state and constraints.
 
@@ -246,7 +256,7 @@ source's pair is unchanged; another source's updates are retained. Ambiguous
 writes are verified before any retry. First-run failure creates no published
 files. After first success, failure preserves data and the previous success time,
 recording sanitized failure metadata when it can be atomically saved. Successful
-refresh validates nonempty raw collection before applying the shared retention
+refresh validates the reconciled inventory before applying the shared retention
 window. The success message counts the final dataset, including retained history.
 
 The fourth local native continuation was separately reviewed and consumed once.
