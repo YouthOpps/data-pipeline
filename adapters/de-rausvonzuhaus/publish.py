@@ -25,8 +25,17 @@ def format_records(cards, previous, attempt):
             raise ValueError("Duplicate vacancy identity")
         seen.add(key)
         old = prior.get(key, {})
-        if record["status"] == "expired" and not (old and record["deadline"]):
-            continue
+        if record["status"] == "expired":
+            if not old:
+                continue
+            # A blank deadline beside a closure omits the last reported date.
+            if (not record["deadline"] and old.get("deadline")
+                    and old.get("deadline_precision") == "date"):
+                record["deadline"] = old["deadline"]
+                record["deadline_precision"] = "date"
+                record["classification"]["evidence"].append(
+                    f"Last reported application deadline: {old['deadline']}"
+                )
         record.update(
             created_at=old.get("created_at", attempt),
             first_seen_at=old.get("first_seen_at", attempt),

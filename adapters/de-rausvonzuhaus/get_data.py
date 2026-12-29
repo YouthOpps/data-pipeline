@@ -249,6 +249,9 @@ def card_record(card, today):
         closing + "; closing clock and time zone unspecified"
         if closing else "No application deadline supplied",
     ]
+    closing_label = closing or (
+        "Bewerbung geschlossen" if closed else "Keine Bewerbungsfrist"
+    )
     record = dict(
         title=card["title"],
         url=url,
@@ -287,7 +290,7 @@ def card_record(card, today):
         ),
         summary=(
             f"{programme}; {paragraphs[1]}; {paragraphs[2]}. "
-            f"Projekt: {paragraphs[3]}. {closing or 'Keine Bewerbungsfrist'}. "
+            f"Projekt: {paragraphs[3]}. {closing_label}. "
             f"{age_note}"
             "Nationalitätsvoraussetzungen, Kosten und Leistungen sind "
             "in der Angebotskarte nicht angegeben. Quelle: rausvonzuhaus.de."
@@ -295,7 +298,7 @@ def card_record(card, today):
     )
     if len(record["summary"].encode("utf-16-le")) > 1200:
         record["summary"] = (
-            f"Projekt: {paragraphs[3]}. {closing or 'Keine Bewerbungsfrist'}. "
+            f"Projekt: {paragraphs[3]}. {closing_label}. "
             f"{age_note}Quelle: rausvonzuhaus.de."
         )
     return record
