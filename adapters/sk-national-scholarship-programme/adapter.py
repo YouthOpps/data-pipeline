@@ -34,6 +34,7 @@ LANGUAGE = "en"
 PUBLISHER_COUNTRY = "SK"
 PUBLISHER_TYPE = "nonprofit"
 ATTRIBUTION = "SAIA, n. o. – www.saia.sk"
+MIN_PUBLISHER_INTERVAL = 12.2
 
 
 class Node:
@@ -1140,6 +1141,14 @@ def open_budget(url):
                 raise AdapterError(
                     "Invalid publisher pacing JSON", "access"
                 ) from None
+            # Legacy deadlines already include the old completion interval.
+            if (
+                publisher_host(url)
+                and prior["interval"] < MIN_PUBLISHER_INTERVAL
+            ):
+                if prior["until"]:
+                    prior["until"] += MIN_PUBLISHER_INTERVAL - prior["interval"]
+                prior["interval"] = MIN_PUBLISHER_INTERVAL
             budget = merge_budget(budget, prior)
         return files, validate_budget(budget)
     except BaseException:
@@ -1177,7 +1186,9 @@ def pace(url, interval=6):
                 "Retained publisher rate-limit pause", "access", 429
             )
         budget["interval"] = max(
-            budget["interval"], interval, 12.1 if source else 6.1
+            budget["interval"],
+            interval,
+            MIN_PUBLISHER_INTERVAL if source else 6.1,
         )
         if source:
             budget["page_gap"] = max(budget.get("page_gap", 30), 30)
@@ -1339,7 +1350,7 @@ def request_bytes(
                 multiplier = 2**count
                 budget["rate_limit_count"] = count
                 budget["interval"] = max(
-                    budget["interval"] * 2, 12.1 * multiplier
+                    budget["interval"] * 2, MIN_PUBLISHER_INTERVAL * multiplier
                 )
                 budget["page_gap"] = max(
                     budget.get("page_gap", 30) * 2, 30 * multiplier
@@ -1380,7 +1391,11 @@ def request_bytes(
             return response.status, response.headers, body
     finally:
         primary = budget_primary()
-        budget["until"] = max(budget["until"], time.time() + budget["interval"])
+        # Close the response before starting the quiet period under the lock.
+        completed_at = time.time()
+        budget["until"] = max(
+            budget["until"], completed_at + budget["interval"]
+        )
         try:
             save_budget(state, budget)
         except BaseException:
@@ -1548,7 +1563,10 @@ def check_robots(url):
             raise AdapterError(
                 "Robots policy disallows this source endpoint", "access"
             )
-    return max([12.1] + [g["delay"] for policy in policies for g in policy])
+    return max(
+        [MIN_PUBLISHER_INTERVAL]
+        + [g["delay"] for policy in policies for g in policy]
+    )
 
 
 def make_record(
@@ -2065,7 +2083,9 @@ def restore_family_state():
     files, local = open_budget(SOURCE_URL)
     try:
         combined = merge_budget(local, incoming)
-        combined["interval"] = max(combined["interval"], 12.1)
+        combined["interval"] = max(
+            combined["interval"], MIN_PUBLISHER_INTERVAL
+        )
         combined["page_gap"] = max(combined.get("page_gap", 30), 30)
         combined["until"] = max(combined["until"], time.time() + 60)
         save_budget(files, combined)
