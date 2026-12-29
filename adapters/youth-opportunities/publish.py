@@ -134,8 +134,9 @@ CYCLE = re.compile(
     r"(?:apply (?:at )?)?any time before \d{1,2}(?:st|nd|rd|th)? \w+)"
     r"\s*(?P<year>\d{4})\b", re.I
 )
+APPLICATION_YEAR = "elapsed titled application cycle"
 TITLE_PERIOD = re.compile(
-    r"\b(?:applications? for|(?:for )?academic year|"
+    r"\b(?:(?P<application>applications? for)|(?:for )?academic year|"
     r"(?:spring|summer|autumn|fall|winter)"
     r"(?: (?:volunteer )?(?:programme|program|internship|round|cohort))?)"
     r"\s+(?P<year>\d{4})\b",
@@ -164,13 +165,15 @@ RELATIVE_ROUND = re.compile(
 )
 
 
-def _past_windows(body, title, today, event_end, internship):
+def _past_windows(body, title, today, event_end, internship, evidence):
     """Keep ambiguous cycles when another window may still be current."""
     if event_end and event_end >= today:
+        evidence.append("current event end")
         return None
     windows = []
     for source in (title, body):
         if REOPENED.search(source):
+            evidence.append("reopened applications")
             return None
         for match in RELATIVE_ROUND.finditer(source):
             if not match["year"]:
@@ -179,6 +182,7 @@ def _past_windows(body, title, today, event_end, internship):
                 if re.search(r"\b(?:(?:apply|register|sign up|join)(?: now)?|"
                              r"applications? (?:are|is) (?:now )?open) "
                              r"(?:for|to|in) (?:the )?$", prefix, re.I):
+                    evidence.append("renewed intake")
                     return None
                 continue
             windows.append((int(match["year"]), "elapsed application cycle"))
@@ -192,6 +196,7 @@ def _past_windows(body, title, today, event_end, internship):
         # A range or alternative can extend the named period into a later year.
         years = re.findall(r"\b\d{4}\b", title)
         if any(int(year) >= today.year for year in years):
+            evidence.append("current or later title year")
             return None
         for match in periods:
             year = int(match["year"])
@@ -203,7 +208,9 @@ def _past_windows(body, title, today, event_end, internship):
                 year += 1
                 if year >= today.year:
                     continue
-            windows.append((year, "elapsed title period"))
+            reason = (APPLICATION_YEAR if match.groupdict().get("application")
+                      else "elapsed title period")
+            windows.append((year, reason))
     for pattern in (EVENT_PERIOD, EVENT_WINDOW):
         for match in pattern.finditer(body):
             windows.append((int(match["year"]), "elapsed event"))
@@ -217,14 +224,16 @@ def _past_windows(body, title, today, event_end, internship):
     for match in CYCLE.finditer(body):
         windows.append((int(match["year"]), "elapsed application cycle"))
     if any(year >= today.year for year, _ in windows):
+        evidence.append("current or later dated window")
         return None
     if not windows and not event_end:
         return None
-    # Rolling applications alone cannot extend a completed event or placement.
+    # Generic availability cannot extend a named application year.
     reasons = {reason for _, reason in windows}
     bounded = (event_end is not None or "elapsed event" in reasons
                or (internship and "elapsed title period" in reasons)
-               or "elapsed internship" in reasons)
+               or "elapsed internship" in reasons
+               or APPLICATION_YEAR in reasons)
     if not bounded and (CONTINUATION.search(body) or CONTINUATION.search(title)):
         return None
     if re.search(r"\b(?:membership|join the .{1,60} association)\b",
@@ -244,19 +253,18 @@ def _past_windows(body, title, today, event_end, internship):
                 r"intern|mentors?|call|spring|summer|autumn|fall|winter|"
                 r"extended until|rescheduled)\b",
                 nearby, re.I):
+            evidence.append("current or later year in article context")
             return None
     if event_end:
         return "elapsed event"
+    if APPLICATION_YEAR in reasons:
+        return APPLICATION_YEAR
     return windows[0][1]
 
 
-def exclusion(row, checked):
+def exclusion(row, title, now, today, deadline, evidence):
     """Check invitation periods separately from application deadlines."""
     body = _article_text(row)
-    title = text(row["title"]["rendered"])
-    now = datetime.fromisoformat(checked)
-    today = now.astimezone(data_source.LATEST_DAY).date()
-    deadline = _deadline(row)
     if deadline and (date.fromisoformat(deadline) < today if len(deadline) == 10
                      else datetime.fromisoformat(deadline) < now):
         return "elapsed application deadline"
@@ -272,7 +280,8 @@ def exclusion(row, checked):
         internship = ("Internships" in row["category_names"] or bool(
             re.search(r"\b(?:internships?|intern)\b", title, re.I)
         ))
-        return _past_windows(body, title, today, end, internship)
+        return _past_windows(body, title, today, end, internship, evidence)
+    evidence.append("current application deadline")
     return None
 
 
@@ -307,6 +316,10 @@ def _records(rows, previous, checked, elapsed):
     existing = {item["id"].replace(SOURCE + ":", SOURCE + "-", 1): item
                 for item in previous}
     records = []
+    excluded = Counter()
+    diagnostics = 0
+    now = datetime.fromisoformat(checked)
+    today = now.astimezone(data_source.LATEST_DAY).date()
     for native_id, deadline in elapsed.items():
         old = existing.get(SOURCE + "-" + native_id)
         if old:
@@ -322,13 +335,31 @@ def _records(rows, previous, checked, elapsed):
         native_id = str(row["id"])
         record_id = SOURCE + "-" + native_id
         old = existing.get(record_id, {})
-        reason = exclusion(row, checked)
+        title = text(row["title"]["rendered"])
         deadline = _deadline(row)
+        evidence = []
+        reason = exclusion(row, title, now, today, deadline, evidence)
+        if reason:
+            excluded[reason] += 1
         closed = reason == "explicitly closed"
         expired = closed or reason == "elapsed application deadline"
         if closed and not deadline:
             deadline = old.get("deadline")
-        if reason and not (expired and old and deadline):
+        omit = bool(reason and not (expired and old and deadline))
+        if diagnostics < 20 and any(
+                match["application"] and int(match["year"]) < today.year
+                for match in TITLE_PERIOD.finditer(title)):
+            value = row.get("end_date")
+            end = _event_date(value) if isinstance(value, str) else None
+            decision = "omit" if omit else "keep"
+            why = reason or (evidence[0] if evidence else "undated invitation")
+            renewed = why in ("renewed intake", "reopened applications")
+            later = ("later" in why or bool(end and end.year > today.year)
+                     or bool(deadline and int(deadline[:4]) > today.year))
+            print(f"Application period ID {row['id']} {decision}, reason={why}, "
+                  f"event_end={end}, later_year={later}, renewed={renewed}")
+            diagnostics += 1
+        if omit:
             continue
         status = "open" if deadline else "unknown"
         if expired:
@@ -342,7 +373,7 @@ def _records(rows, previous, checked, elapsed):
         published = datetime.fromisoformat(row["date_gmt"])
         published = published.replace(tzinfo=timezone.utc)
         record = {
-            "id": record_id, "title": text(row["title"]["rendered"]),
+            "id": record_id, "title": title,
             "url": row["link"],
             "source": SOURCE, "source_url": POSTS, "publisher_country": "BD",
             "language": "en", "kind": "opportunity",
@@ -367,6 +398,7 @@ def _records(rows, previous, checked, elapsed):
                                   if same else checked),
                       last_checked_at=checked, last_seen_at=checked)
         records.append(record)
+    print(f"Checked {len(rows)} candidates, exclusions: {dict(excluded)}")
     return sorted(records, key=lambda item: item["id"])
 
 
@@ -380,11 +412,6 @@ def publish(outcome):
             files["data.json"] = _records(
                 outcome["rows"], previous, checked, outcome["elapsed"]
             )
-            scanned = len(outcome["rows"])
-            excluded = Counter(exclusion(row, checked)
-                               for row in outcome["rows"])
-            excluded.pop(None, None)
-            print(f"Checked {scanned} candidates, exclusions: {dict(excluded)}")
         except Exception as error:
             outcome.update(state="failed", stage="format",
                            error=str(error)[:250])

@@ -12,6 +12,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
+import zlib
 
 from common import data_source, timing
 from common.http_access import Blocked, Client, USER_AGENT
@@ -97,7 +98,14 @@ class PublisherClient(Client):
                     if not refusal:
                         body = response.read()
                         if body.startswith(b"\x1f\x8b"):
-                            body = gzip.decompress(body)
+                            try:
+                                body = gzip.decompress(body)
+                            except (EOFError, zlib.error) as error:
+                                if response.status != 200:
+                                    raise
+                                raise Unavailable(
+                                    f"Invalid gzip body at {path}"
+                                ) from error
                         if CHALLENGE.search(body):
                             refusal = f"Publisher challenge at {path}"
                 if refusal:

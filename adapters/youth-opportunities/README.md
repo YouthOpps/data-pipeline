@@ -31,8 +31,8 @@ root on PYTHONPATH.
    elapsed windows and invitations. Explicit application cycles, academic
    years and dated seasonal or monthly placements can identify completed
    rounds. A later round or direct renewal invitation can supersede an
-   elapsed period. Rolling applications alone cannot extend a completed
-   event or a dated internship.
+   elapsed period. Rolling applications or a missing deadline cannot extend
+   a named application year, completed event or dated internship.
    These periods never supply a deadline. Publication dates and bare title
    years alone cannot establish expiry. Date-only deadlines remain valid
    through the last possible publisher day when the timezone is unknown. A missing
