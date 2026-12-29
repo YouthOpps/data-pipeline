@@ -174,23 +174,28 @@ def availability(title, document, headers):
             or " ".join("".join(page.title).split()) != title):
         raise ValueError("Incomplete or mismatched KAUST project")
     text = " ".join(" ".join(page.text).split())
-    if re.search(
+    closed = re.search(
         r"\b(?:applications? (?:are |is )?closed|"
         r"(?:this )?project is (?:closed|no longer available)|"
         r"no longer accepting applications)\b", text, re.I
-    ):
-        return "closed", None
-    if not page.apply:
+    )
+    if not closed and not page.apply:
         print(f"No project application link: {title}")
+    # A closed project may still list unrelated publication deadlines.
+    label = (
+        r"application deadline" if closed else r"(?:application |submission )?deadline"
+    )
     match = re.search(
-        r"\b(?:application |submission )?deadline\s*:?\s*"
+        rf"\b{label}\s*:?\s*"
         r"(\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2})?"
         r"(?:Z|[+-]\d{2}:\d{2}))?)(?![\dT])", text, re.I
     )
     if match:
         deadline = match.group(1)
         datetime.fromisoformat(deadline)
-        return "open", deadline
+        return ("closed" if closed else "open"), deadline
+    if closed:
+        return "closed", None
     if re.search(r"\bapplication deadline\b", text, re.I):
         raise ValueError("Unrecognized KAUST application deadline")
     return "unknown", None

@@ -8,7 +8,7 @@ import sys
 from common import data_source, timing
 from common.robots import Blocked
 from .get_data import Admissions, get_data
-from .publish import IDENTITY, SOURCE, format_records, timestamp
+from .publish import DATE_ZONE, IDENTITY, SOURCE, format_records, timestamp
 
 WORKFLOW = 432499407
 ARTIFACT = "sa-kaust-vsrp-timing-v1"
@@ -38,7 +38,7 @@ def collect(directory):
         state = "success"
         message = (
             f"Read one grid and {len(projects)} project pages, "
-            f"excluded {len(projects) - len(records)}, retained {len(records)}"
+            f"excluded {len(projects) - len(records)}, formatted {len(records)}"
         )
         files["data.json"] = records
     except Exception as error:
@@ -77,7 +77,10 @@ def publish(directory):
     files = payload["files"]
     metadata = files["metadata.json"]
     try:
-        revision = data_source.commit(SOURCE, baseline, files)
+        revision = data_source.commit(
+            SOURCE, baseline, files,
+            date_zone=DATE_ZONE if metadata["state"] == "success" else None,
+        )
     except Exception:
         if baseline["files"] and "data.json" in files:
             current = data_source.snapshot(SOURCE)

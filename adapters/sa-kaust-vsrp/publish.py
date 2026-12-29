@@ -1,11 +1,13 @@
 """Map KAUST project facts to the public opportunity contract."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from hashlib import sha256
+from zoneinfo import ZoneInfo
 
 from .get_data import ENTRY, WEBSITE
 
 SOURCE = "sa-kaust-vsrp"
+DATE_ZONE = ZoneInfo("Asia/Riyadh")
 NAME = "King Abdullah University of Science and Technology"
 IDENTITY = {
     "display_name": NAME,
@@ -28,19 +30,23 @@ def format_records(projects, availability, previous, checked_at):
     if projects.keys() != availability.keys():
         raise ValueError("Incomplete project availability check")
     now = datetime.fromisoformat(checked_at)
-    today = now.astimezone(timezone(timedelta(hours=3))).date()
+    today = now.astimezone(DATE_ZONE).date()
     old = {row["id"]: row for row in previous}
     records = []
     for url, title in projects.items():
         status, deadline = availability[url]
-        if status == "closed":
-            continue
-        if deadline:
-            cutoff = datetime.fromisoformat(deadline)
-            expired = cutoff < now if cutoff.tzinfo else cutoff.date() < today
-            if expired:
-                continue
         key = SOURCE + "-" + sha256(url.encode()).hexdigest()[:24]
+        before = old.get(key, {})
+        if status == "closed":
+            deadline = deadline or before.get("deadline")
+            status = "expired"
+        elif deadline:
+            cutoff = datetime.fromisoformat(deadline)
+            expired = cutoff <= now if cutoff.tzinfo else cutoff.date() < today
+            if expired:
+                status = "expired"
+        if status == "expired" and (not before or not deadline):
+            continue
         record = {
             "id": key,
             "title": title,
@@ -69,7 +75,6 @@ def format_records(projects, availability, previous, checked_at):
                 "evidence": [url] if deadline else [ENTRY],
             },
         }
-        before = old.get(key, {})
         unchanged = all(before.get(k) == v for k, v in record.items())
         record.update(
             created_at=before.get("created_at", checked_at),
