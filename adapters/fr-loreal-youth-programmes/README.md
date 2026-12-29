@@ -42,6 +42,12 @@ requests, with the shared rolling limit and stronger publisher delays.
 Restore timing from the trusted workflow backup and source metadata. Save
 the timing backup before requesting the publication token.
 
+On success the shared writer retains previously published records with
+elapsed deadlines as expired until six calendar months after expiry. It
+uses UTC−12 for date-only deadlines because the overviews specify no
+closing zone. Undated overviews stay undated. The final count comes from
+the committed metadata.
+
 The workflow publishes the source pair atomically on success. A failed or
 blocked refresh updates only last-good metadata. A first failure leaves the
 source absent. For an authorized host check use the same Careers client,
