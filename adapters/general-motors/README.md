@@ -11,8 +11,10 @@ sitemap advertised by robots does not establish featured membership. The
 hub provides visible requisition links and teams. Each detail provides
 structured JobPosting data, a canonical URL and a visible application action.
 The collector follows explicit featured pagination and checks the full hub
-again after reading the details. Conflicting identities, missing pages and
-unresolved changes fail the refresh. An empty section requires explicit
+again after reading the details. Identical cards count once. After a malformed
+card or link, the collector continues with valid siblings and known permitted
+pages and details. Conflicting identities, missing pages and unresolved
+changes fail the refresh. An empty section requires explicit
 empty-state evidence.
 
 Only the Students & Recent Graduates team with a US postal location qualifies.

@@ -1,5 +1,6 @@
 """Collect the official GM featured vacancies and their structured details."""
 
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import date, datetime
 import gzip
@@ -9,6 +10,7 @@ import json
 import re
 import ssl
 import time
+import zlib
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request
@@ -96,7 +98,7 @@ class GMClient(http_access.Client):
                     body = response.read()
                     if body.startswith(b'\x1f\x8b'):
                         body = gzip.decompress(body)
-            except (OSError, HTTPException, EOFError) as error:
+            except (OSError, HTTPException, EOFError, zlib.error) as error:
                 phase = f'HTTP {status} response' if status else 'connection'
                 raise RequestError(
                     f'{path}: {phase} {type(error).__name__}'
@@ -111,12 +113,19 @@ class GMClient(http_access.Client):
                     now + limiter.robots_delay,
                     now + (limiter.quota_interval or 0))
                 print(f'Completed {path} at {now}', flush=True)
-            if re.search(
-                    rb'\b(access denied|verify (?:that )?you are human|'
-                    rb'checking your browser|enable cookies to continue|'
-                    rb'request blocked|unusual traffic)\b|just a moment\.\.\.',
-                    body, re.I):
+            refusal = (
+                rb'\b(access denied|verify (?:that )?you are human|'
+                rb'checking your browser|enable cookies to continue|'
+                rb'request blocked|unusual traffic)\b|just a moment\.\.\.')
+            missing_policy = path == '/robots.txt' and status in (404, 410)
+            if missing_policy:
+                # Ignore incidental text on ordinary missing-policy pages.
+                refusal = (rb'<(title|h1)\b[^>]*>\s*(?:' + refusal +
+                           rb')\s*</\1>')
+            if re.search(refusal, body, re.I):
                 raise Blocked(f'Publisher refusal at {path}')
+            if missing_policy:
+                return status, headers, body
             if status == 429 or 500 <= status < 600:
                 print(f'HTTP {status} {path}, retry_at={limiter.retry_at}')
                 reason = 'HTTP 429 quota' if status == 429 else f'HTTP {status}'
@@ -128,8 +137,7 @@ class GMClient(http_access.Client):
                 target = urlsplit(urljoin(url, headers['Location']))
                 if target.scheme != 'https' or target.netloc != self.host:
                     raise RequestError(f'{path}: HTTP {status} outside origin')
-            if status >= 400 and not (
-                    path == '/robots.txt' and status in (404, 410)):
+            if status >= 400:
                 raise RequestError(f'{path}: HTTP {status}')
             return status, headers, body
 
@@ -150,6 +158,7 @@ class InventoryError(ValueError):
 
 @dataclass
 class Card:
+    invalid: bool = False
     identifier: str = ''
     href: str = ''
     team: list[str] = field(default_factory=list)
@@ -222,6 +231,7 @@ class InventoryParser(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.tags = []
         self.cards = []
+        self.errors = []
         self.current = None
         self.grid = False
 
@@ -231,32 +241,34 @@ class InventoryParser(HTMLParser):
         role = None
         if self.has('results') and tag == 'div' and 'card-job' in classes:
             if self.current:
-                raise InventoryError('Nested job card')
+                self.errors.append('Nested job card')
+                while self.tags[-1][1] != 'card':
+                    self.tags.pop()
+                self.tags.pop()
             self.current = Card()
             role = 'card'
         elif self.current:
             if 'js-job' in classes:
-                identifier = attrs.get('data-id', '')
-                if self.current.identifier or not NATIVE_ID.fullmatch(
-                        identifier):
-                    raise InventoryError('Invalid job card identity')
-                self.current.identifier = identifier.upper()
+                identifier = (attrs.get('data-id') or '').upper()
+                if (not NATIVE_ID.fullmatch(identifier) or
+                        self.current.identifier not in ('', identifier)):
+                    self.current.invalid = True
+                self.current.identifier = identifier
             elif tag == 'li' and 'list-inline-item' in classes:
                 role = 'metadata'
             elif tag == 'use' and (attrs.get('xlink:href') or attrs.get(
-                    'href', '')).endswith('#briefcase'):
+                    'href') or '').endswith('#briefcase'):
                 self.current.team_markers += 1
                 if self.current.team_markers != 1:
-                    raise InventoryError(
-                        'Conflicting team markers on a job card')
+                    self.current.invalid = True
                 for frame in reversed(self.tags):
                     if frame[1] == 'metadata':
                         frame[1] = 'team'
                         break
             elif tag == 'a' and 'stretched-link' in classes:
                 if self.current.href:
-                    raise InventoryError('Duplicate job card link')
-                self.current.href = attrs.get('href', '')
+                    self.current.invalid = True
+                self.current.href = attrs.get('href') or ''
                 role = 'title'
         if tag not in VOID:
             self.tags.append([tag, role])
@@ -272,8 +284,6 @@ class InventoryParser(HTMLParser):
                 removed = self.tags[index:]
                 del self.tags[index:]
                 if any(frame[1] == 'card' for frame in removed):
-                    if self.current.team_markers != 1:
-                        raise InventoryError('Missing job card team')
                     self.cards.append(self.current)
                     self.current = None
                 return
@@ -304,7 +314,7 @@ class FeaturedParser(InventoryParser):
         classes = (values.get('class') or '').split()
         if tag == 'section' and 'js-jobs-block' in classes:
             if self.grid or 'section-jobs' not in classes:
-                raise InventoryError('Ambiguous featured-jobs section')
+                self.errors.append('Ambiguous featured-jobs section')
             self.grid = True
             self.tags.append([tag, 'results'])
             return
@@ -327,38 +337,43 @@ class FeaturedParser(InventoryParser):
         super().handle_data(value)
 
 
-def parse_featured_hub(body):
-    """Return every featured card, without imposing a count or title filter."""
+def parse_featured_hub(body, cards, errors):
+    """Keep valid siblings and pagination even when a card is unreadable."""
     parser = FeaturedParser()
     parser.feed(visible_markup(body))
     parser.close()
+    errors.extend(parser.errors)
     if (not parser.grid or parser.current or parser.has('results') or
             (not parser.cards and not text(parser.empty))):
-        raise InventoryError(
-            'Incomplete official featured early-career section')
-    rows = {}
+        errors.append('Incomplete official featured early-career section')
     for card in parser.cards:
         title, team = text(card.title), text(card.team)
-        link = urlsplit(card.href)
+        try:
+            link = urlsplit(card.href)
+        except ValueError:
+            errors.append('Malformed featured requisition link')
+            continue
         path = JOB_PATH.fullmatch(link.path)
-        if (not path or link.query or link.fragment or
+        if (card.invalid or card.team_markers != 1 or not path or
+                link.query or link.fragment or
                 link.scheme not in ('', 'https') or
                 link.netloc not in ('', 'search-careers.gm.com') or
                 card.identifier != path[1].upper() or
                 not title or not team):
-            raise InventoryError('Invalid featured requisition identity')
-        if card.identifier in rows:
-            raise InventoryError('Duplicate requisition')
-        rows[card.identifier] = {
+            errors.append('Invalid featured requisition identity')
+            continue
+        row = {
             'title': title,
             'team': team,
-            'url': 'https://search-careers.gm.com' + link.path,
+            'url': ORIGIN + link.path,
         }
+        if cards.setdefault(card.identifier, row) != row:
+            errors.append(f'Conflicting featured requisition {card.identifier}')
     if len(parser.next_links) > 1 or '' in parser.next_links:
-        raise InventoryError('Ambiguous featured pagination')
+        errors.append('Ambiguous featured pagination')
     if parser.pagination and not parser.next_links and not parser.last_page:
-        raise InventoryError('Unverified end of featured pagination')
-    return rows, next(iter(parser.next_links), None)
+        errors.append('Unverified end of featured pagination')
+    return len(parser.cards), parser.next_links
 
 
 class DetailError(ValueError):
@@ -566,28 +581,43 @@ def validate_application_link(apply_url, identifier):
 
 def inventory(client, cards):
     """Keep validated cards as each featured page is read."""
-    url = FEATURED_URL
+    pending = deque([FEATURED_URL])
     visited = set()
-    while url:
+    errors = []
+    while pending:
+        url = pending.popleft()
         if url in visited:
-            raise InventoryError('Repeated featured page')
+            errors.append('Repeated featured page')
+            continue
         visited.add(url)
         try:
             body, _ = client.get(url, inventory=True)
-        except (Blocked, RequestError):
+        except Blocked:
             raise
+        except RequestError as error:
+            errors.append(str(error))
+            continue
         except (ValueError, RuntimeError, OSError, HTTPException) as error:
-            raise InventoryError(
-                f'{urlsplit(url).path}: {type(error).__name__}') from error
-        rows, following = parse_featured_hub(body)
-        print(f'Featured page {len(visited)}: {len(rows)} cards')
-        for identifier, card in rows.items():
-            if identifier in cards and cards[identifier] != card:
-                raise InventoryError('Conflicting featured requisition')
-            cards[identifier] = card
-        url = urljoin(url, following) if following else None
-        if url and urlsplit(url).path != urlsplit(FEATURED_URL).path:
-            raise InventoryError('Unexpected featured pagination target')
+            errors.append(f'{urlsplit(url).path}: {type(error).__name__}')
+            continue
+        count, links = parse_featured_hub(body, cards, errors)
+        print(f'Featured page {len(visited)}: {count} cards')
+        for href in sorted(links):
+            if not href:
+                continue
+            try:
+                target = urljoin(url, href)
+                parts = urlsplit(target)
+            except ValueError:
+                errors.append('Malformed featured pagination link')
+                continue
+            if (parts.scheme != 'https' or parts.netloc != client.host or
+                    parts.path != urlsplit(FEATURED_URL).path or parts.fragment):
+                errors.append('Unexpected featured pagination target')
+                continue
+            pending.append(target)
+    if errors:
+        raise InventoryError('; '.join(errors))
 
 
 def get_data(client):
