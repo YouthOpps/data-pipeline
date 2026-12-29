@@ -8,6 +8,7 @@ import re
 import ssl
 import time
 import urllib.parse
+import zlib
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
@@ -99,7 +100,9 @@ class Publisher(Client):
                         body = response.read()
                         if body.startswith(b"\x1f\x8b"):
                             body = gzip.decompress(body)
-                    except (OSError, EOFError, HTTPException) as error:
+                    except (
+                        OSError, EOFError, HTTPException, zlib.error
+                    ) as error:
                         if status != 200 or isinstance(error, ssl.SSLError):
                             raise
                         self.backoff()
