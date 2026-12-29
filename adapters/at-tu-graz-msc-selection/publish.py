@@ -28,7 +28,12 @@ def day_label(day):
 def format_record(cohort, opening, deadline, checked_at):
     stamp = checked_time(checked_at)
     current_day = checked_at.astimezone(VIENNA).date()
-    status = "open" if opening <= current_day <= deadline else "unknown"
+    if current_day > deadline:
+        status = "expired"
+    elif current_day >= opening:
+        status = "open"
+    else:
+        status = "unknown"
     cycle = f"{cohort}/{(cohort + 1) % 100:02d}"
     return {
         "id": f"{SOURCE_ID}-{cycle.replace('/', '-')}",
@@ -70,16 +75,14 @@ def format_record(cohort, opening, deadline, checked_at):
 
 
 def format_records(windows, previous, checked_at):
-    """Keep each programme year through its last Vienna registration day."""
+    """Include revised elapsed deadlines only for previously published years."""
     old = {item["id"]: item for item in previous}
-    today = checked_at.astimezone(VIENNA).date()
     records = []
     for year, (opening, deadline) in windows.items():
-        if deadline < today:
-            print(f"{year}: expired")
-            continue
         record = format_record(year, opening, deadline, checked_at)
         prior = old.get(record["id"])
+        if record["status"] == "expired" and not prior:
+            continue
         if prior:
             record["created_at"] = prior["created_at"]
             record["first_seen_at"] = prior["first_seen_at"]
@@ -89,7 +92,6 @@ def format_records(windows, previous, checked_at):
             ):
                 record["updated_at"] = prior["updated_at"]
         records.append(record)
-    print(f"{len(windows) - len(records)} expired, {len(records)} current")
     return records
 
 
@@ -98,7 +100,7 @@ def publish(baseline, previous, records, attempt, checked_at, timing, failure):
     if failure and not baseline["files"]:
         return
     state, stage, message = failure or (
-        "success", None, f"Collected {len(records)} current selection records"
+        "success", None, f"Collected {len(records)} selection records"
     )
     metadata = {
         "display_name": DISPLAY_NAME,
@@ -129,5 +131,8 @@ def publish(baseline, previous, records, attempt, checked_at, timing, failure):
     files = {"metadata.json": metadata}
     if not failure:
         files["data.json"] = records
-    revision = data_source.commit(SOURCE_ID, baseline, files)
-    print(f"Published {state} at {revision}")
+    revision = data_source.commit(
+        SOURCE_ID, baseline, files, date_zone=None if failure else VIENNA
+    )
+    count = files["metadata.json"]["record_count"]
+    print(f"Published {state} at {revision} with {count} records")
