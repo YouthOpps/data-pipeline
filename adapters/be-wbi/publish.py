@@ -15,7 +15,7 @@ TIMESTAMPS = {
 }
 
 
-def format_records(records, previous, attempt, checked):
+def format_records(records, previous, attempt, checked, closures):
     prior = {row["id"]: row for row in previous}
     now = datetime.fromisoformat(checked)
     today = now.astimezone(data_source.LATEST_DAY).date()
@@ -43,7 +43,28 @@ def format_records(records, previous, attempt, checked):
         key = row["id"]
         if key in result:
             raise ValueError(f"{path}: duplicate WBI opportunity identity")
-        row = dict(row, summary_language="en")
+        result[key] = dict(row, summary_language="en")
+    # Current calls already include reconciled programme aliases.
+    matches = {marker: [] for marker in closures}
+    for old in prior.values():
+        evidence = old.get("classification", {}).get("evidence", [])
+        for marker in evidence:
+            if marker in matches:
+                matches[marker].append(old)
+                break
+    for marker, rows in matches.items():
+        for old in rows:
+            key = old["id"]
+            if key in result:
+                continue
+            deadline = old.get("deadline")
+            if len(rows) == 1 and (
+                not deadline or old.get("status") != "expired"
+            ):
+                deadline = closures[marker] or deadline
+            if deadline:
+                result[key] = dict(old, status="expired", deadline=deadline)
+    for key, row in result.items():
         old = prior.get(key, {})
         unchanged = all(
             old.get(field) == value for field, value in row.items()
@@ -58,7 +79,7 @@ def format_records(records, previous, attempt, checked):
     return [result[key] for key in sorted(result)]
 
 
-def publish(attempt, timing, records=None, failure=None):
+def publish(attempt, timing, records=None, failure=None, closures=None):
     baseline = data_source.snapshot(SOURCE_ID)
     previous = data_source.read(SOURCE_ID, baseline, "metadata.json", {})
     old = data_source.read(SOURCE_ID, baseline, "data.json", [])
@@ -76,7 +97,9 @@ def publish(attempt, timing, records=None, failure=None):
     if not failure:
         checked = utc_now()
         try:
-            result = format_records(records, old, attempt, checked)
+            result = format_records(
+                records, old, attempt, checked, closures or {}
+            )
         except Exception as error:
             format_failed = True
             cause = str(error) if isinstance(error, ValueError) else (

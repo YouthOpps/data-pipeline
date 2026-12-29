@@ -285,12 +285,16 @@ def wbi_explicit_deadline(text):
     return next(iter(matches), None)
 
 
+def article_evidence(native):
+    return "Publisher article node " + native
+
+
 def wbi_record(native, title, url, category, kind, summary,
                *, slot=None, legacy_track=None, deadline=None):
     record = make_record(
         title, url, [category], kind=kind,
         method="official-structured-facts",
-        evidence=[ATTRIBUTION, "Publisher article node " + native],
+        evidence=[ATTRIBUTION, article_evidence(native)],
     )
     identity = "node:" + native
     if slot is not None:
@@ -616,18 +620,23 @@ def wbi_single_record(native, title, body, url):
     return record
 
 
-def wbi_dynamic_records(root, url):
-    native, title, body = wbi_article(root, url)
+def wbi_dynamic_records(root, url, article, closures):
+    native, title, body = article
+    parsers = {
+        "665": wbi_world_records, "1271": wbi_excellence_in_records,
+        "5214": wbi_mobility_records, "705": wbi_specialisation_records,
+        "24910": lambda *args: wbi_unesco_records(*args, root),
+    }
     if re.search(
         r"\b(?:candidatures?|appel) (?:sont |est )?"
         r"(?:clôturé[es]*|fermé[es]*|terminé[es]*)\b", body.text(), re.I
     ):
         print("Closed", native)
+        # A shared article's date cannot identify an individual track.
+        closures[article_evidence(native)] = (
+            None if native in parsers else wbi_explicit_deadline(body.text())
+        )
         return []
-    parsers = {
-        "665": wbi_world_records, "1271": wbi_excellence_in_records,
-        "5214": wbi_mobility_records, "705": wbi_specialisation_records,
-    }
     if (re.match(r"emploi\b", title, re.I)
             and not EARLY_CAREER.search(body.text())
             and not re.search(
@@ -636,22 +645,22 @@ def wbi_dynamic_records(root, url):
             )):
         print("Excluded general recruitment", native)
         return []
-    if native == "24910":
-        return wbi_unesco_records(native, title, body, url, root)
     if native in parsers:
         return parsers[native](native, title, body, url)
     return [wbi_single_record(native, title, body, url)]
 
 
-def wbi_complete_records(pages):
+def wbi_complete_records(pages, closures):
     """Reconcile only publisher-linked calls with equal explicit deadlines."""
     parsed = {}
     for url, root in pages.items():
-        native, _, _ = wbi_article(root, url)
+        article = wbi_article(root, url)
+        native = article[0]
         if native in parsed:
             raise AdapterError("Duplicate WBI canonical article")
         try:
-            parsed[native] = (url, root, wbi_dynamic_records(root, url))
+            records = wbi_dynamic_records(root, url, article, closures)
+            parsed[native] = (url, root, records)
         except AdapterError as error:
             raise AdapterError(
                 f"{urllib.parse.urlsplit(url).path}: {error}"
@@ -753,10 +762,12 @@ def make_record(
     }
 
 
-def get_data(client, pages=None):
+def get_data(client, pages=None, *, closures=None):
     """Walk complete public index pagination, then fetch all detail evidence."""
     if pages is None:
         pages = {}
+    if closures is None:
+        closures = {}
     pending = list(_WBI_DYNAMIC_ROOTS)
     attempted = set()
     visited, seen_pages, candidates = set(), set(), set()
@@ -810,7 +821,7 @@ def get_data(client, pages=None):
     if failures:
         raise AdapterError("Incomplete WBI scan: " + ", ".join(failures))
 
-    records = wbi_complete_records(pages)
+    records = wbi_complete_records(pages, closures)
     print(json.dumps({
         "event": "dynamic_inventory_complete",
         "inventory_pages": len(visited), "candidates": len(candidates),

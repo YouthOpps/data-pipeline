@@ -42,7 +42,11 @@ timezone use the website's conservative end-of-day UTC−12 bound.
 After a complete refresh, the shared writer keeps previously published
 calls with elapsed deadlines as expired through the day six calendar
 months after the deadline. A current renewal takes precedence. The
-published count includes retained expiries. Unchanged content retains
+published count includes retained expiries. Explicit closure expires
+prior records for the same article node when a deadline is known.
+A single call can first state its deadline at closure. Shared articles
+retain each track's own deadline.
+Unchanged content retains
 its update date. All retained identities keep creation and first-seen dates.
 
 ## Access and publication

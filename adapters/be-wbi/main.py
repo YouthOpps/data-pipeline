@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import sys
 import time
+import zlib
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request
@@ -110,7 +111,12 @@ class WbiClient(Client):
 
                     body = response.read()
                     if headers.get("Content-Encoding") == "gzip":
-                        body = gzip.decompress(body)
+                        try:
+                            body = gzip.decompress(body)
+                        except (OSError, EOFError, zlib.error):
+                            if status == 429 and attempt:
+                                return status, headers, b""
+                            raise
                     if (status in (429, 503) and re.search(
                         rb"\b(?:captcha|recaptcha|hcaptcha)\b", body, re.I
                     )) or re.search(
@@ -138,7 +144,7 @@ class WbiClient(Client):
                         ):
                             raise PageError(f"HTTP {status} at {path}")
                     return status, headers, body
-            except (OSError, HTTPException, EOFError) as error:
+            except (OSError, HTTPException, EOFError, zlib.error) as error:
                 if not attempt:
                     continue
                 raise PageError(
@@ -187,6 +193,7 @@ def collect():
     timing.apply(client.limiter, timing.restore(WORKFLOW, BACKUP))
     failure = None
     records = None
+    closures = {}
     stage = "snapshot"
     try:
         baseline = data_source.snapshot(SOURCE_ID)
@@ -195,7 +202,7 @@ def collect():
         stage = "access"
         client.start()
         stage = "collection"
-        records = get_data(client)
+        records = get_data(client, closures=closures)
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
         message = str(error) if isinstance(error, RuntimeError) else (
@@ -205,7 +212,7 @@ def collect():
         print(state, stage, message)
     payload = dict(
         attempt=attempt, timing=timing.snapshot(client.limiter),
-        records=records, failure=failure,
+        records=records, closures=closures, failure=failure,
     )
     Path(os.environ["WBI_TIMING"]).write_text(
         json.dumps(payload["timing"]), encoding="utf8"
