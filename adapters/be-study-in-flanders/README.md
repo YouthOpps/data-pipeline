@@ -61,8 +61,15 @@ check found exclusions for /cpresources/, /vendor/ and /.env.
 Requests wait at least 12.2 seconds after completion, with at least
 30 seconds between inventory completion and the next inventory request.
 Stronger publisher delays and active cooldowns take precedence.
-An explicit refusal stops collection. Transient errors allow one paced
-retry. A failed response read or close ends that request.
+An explicit refusal stops collection. The 29 December run lost both
+robots connections before receiving a response. Transport failures,
+truncated responses and HTTP 5xx allow up to three paced retries.
+Each failure doubles the request and inventory gaps up to 600 and
+900 seconds respectively, preserving any longer publisher delays.
+An unresolved robots check prevents collection. Later page failures
+leave independent queued pages eligible within the remaining budget.
+Identical US sections count once. Conflicting evidence or missing
+required content prevents replacement.
 
 The workflow restores source timing from metadata and its main-branch
 timing artifact. It uploads operational timing before requesting the
