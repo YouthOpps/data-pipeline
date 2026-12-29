@@ -12,6 +12,11 @@ canonical links, UTC dates, titles and full notice bodies. The December
 in the [RSS feed](https://febalumni.org/feed/). The API covers older
 calls and edits without separate article requests. Each run checks
 WordPress totals, page sizes and unique IDs throughout the archive.
+Once the API establishes the page count, a local page failure leaves
+later known pages eligible for scanning. Every page is required, so an
+unresolved gap fails the refresh. Transport failures before a response
+and server errors get one paced retry. A failed response read ends
+that page without replay.
 
 The collector checks robots before content and redirects. A missing
 robots file permits access. The bot waits at least 12.2 seconds between
@@ -26,6 +31,14 @@ Explicit closing dates remain eligible through the local day in Sofia.
 An unreadable clause leaves confirmed dates intact. An explicit extension
 can replace the original deadline. An undated extension keeps the call
 eligible with an unknown closing date.
+After a complete scan, the shared writer retains previously published
+calls as expired through the Sofia closing day six calendar months
+after their deadline, even if the notice disappears. A renewal takes
+precedence. For multiple confirmed deadlines, the last date determines
+expiry. The published count includes retained history.
+An explicit early closure uses the current confirmed deadline or the
+previously published deadline when the notice gives no date.
+
 The ID is the first 24 SHA-256 hex digits of the source slug, a vertical
 bar and the notice URL. Records link to FEBA Alumni and preserve the
 original creation and first-seen dates. An unchanged refresh advances
