@@ -187,11 +187,14 @@ def deadline_time(value):
 def normalize_ad(item, now, old):
     ad = item["facts"]
     deadline = publisher_date(ad.get("application_deadline"), deadline=True)
-    if deadline and deadline_time(deadline) <= now:
+    removed = ad.get("removed") is True
+    if removed and deadline is None:
+        deadline = old.get("deadline")
+    if deadline and (removed or deadline_time(deadline) <= now):
         if old:
             return dict(old, deadline=deadline, status="expired"), "expired"
         return None, "expired"
-    if ad.get("removed") is True:
+    if removed:
         return None, "removed"
     decision = role_decision(ad)
     kind = decision["kind"]

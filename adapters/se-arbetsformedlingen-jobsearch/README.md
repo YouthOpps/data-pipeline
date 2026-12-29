@@ -28,8 +28,11 @@ It includes employer, location and experience information where supplied.
 The stable ID is `se-arbetsformedlingen-jobsearch-<agency-id>`. Creation and
 first-seen times survive refreshes. Only changed facts advance the update
 time. Previously published ads with elapsed deadlines remain indexed as
-expired for six calendar months after closing. A renewed ad takes precedence.
-Removal alone does not establish expiry. Explicit offsets preserve the
+expired for six calendar months after closing. Explicit removal marks a
+previously published ad with a verified deadline as expired immediately.
+If the publisher omits the deadline, the adapter uses the matching record's
+deadline. Undated withdrawals are excluded. A renewed ad takes precedence.
+Explicit offsets preserve the
 closing instant, including midnight. Date-only deadlines and unzoned midnight
 placeholders stay open through the end of the Europe/Stockholm day. Other
 unzoned closing times use Swedish local time. Calendar labels stay date-only
