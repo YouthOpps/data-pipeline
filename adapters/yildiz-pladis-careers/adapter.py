@@ -29,6 +29,10 @@ import ipaddress
 import sys
 import zipfile
 
+# The pinned Action runs this file directly from the repository root.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from common.data_source import retain_expired
+
 FAMILY = 'research-yildiz-pladis'
 SOURCE = 'yildiz-pladis-careers'
 ORIGIN = 'https://pladis.wd3.myworkdayjobs.com'
@@ -687,7 +691,7 @@ class Transport:
                         state['until'] = max(
                             state['until'],
                             now + 1800 * 2**(state['strikes'] - 1))
-                    elif status in (401, 403, 451) and not robots:
+                    elif status in (401, 403, 451):
                         retain_refusal(state, 'content_refusal', url, status,
                                        now)
                     # Rate limits and status refusals are durable BEFORE body
@@ -719,16 +723,17 @@ class Transport:
                     challenge = any(
                         value.lower() == 'challenge' for value in
                         self.header_values(response.headers, 'cf-mitigated'))
-                    if visible_refusal(text,
-                                       human_only=(robots and
-                                                   400 <= status < 500 and
-                                                   status != 429),
-                                       challenge=challenge):
+                    if visible_refusal(
+                            text,
+                            human_only=robots and status in (404, 410),
+                            challenge=challenge):
                         retain_refusal(state, 'visible_refusal', url, status,
                                        self.time.time())
                         self.journal.save(state)
                         assessed = True
                         raise ScopeError('Visible publisher refusal retained')
+                    require(not challenge,
+                            'Unrecognized publisher challenge remains pending')
                     if status == 429:
                         assessed = True
                         raise ScopeError(
@@ -746,7 +751,7 @@ class Transport:
                                 state['interval'] = max(
                                     state['interval'],
                                     rate.seconds / rate.requests)
-                        elif 400 <= status < 500:
+                        elif status in (404, 410):
                             policy.parse(['User-agent: *', 'Allow: /'])
                         else:
                             raise ScopeError(
@@ -754,6 +759,8 @@ class Transport:
                         self.robots = policy
                     assessed = True
                     self.remaining()
+                    if not robots and not inventory and status in (404, 410):
+                        return status, text
                     if not robots and status != 200:
                         raise ScopeError(
                             'Content HTTP failure; no redirect/retry')
@@ -914,7 +921,8 @@ def visible_refusal(text, human_only=False, challenge=False):
     body = ' '.join(' '.join(page.visible_body).split())
     if challenge and re.search(r'\bsecurity check\b', body, re.I):
         return True
-    human = r'\b(?:verify (?:that )?you are human|captcha verification|unusual traffic)\b'
+    human = (r'\b(?:verify (?:that )?you are (?:a )?human|'
+             r'captcha verification|unusual traffic)\b')
     generic = r'\b(?:access denied|request blocked|automated access (?:is )?(?:denied|prohibited))\b'
     return bool(
         re.search(human if human_only else human + '|' + generic, visible,
@@ -1172,22 +1180,8 @@ def validate_records(records, allow_empty=False):
     return records
 
 
-def expired(record, now):
-    """Date-only deadlines close after the final possible local calendar day."""
-    value = record.get('deadline')
-    if value is None:
-        return False
-    if re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
-        cutoff = datetime.datetime.combine(
-            datetime.date.fromisoformat(value), datetime.time.max,
-            datetime.timezone(datetime.timedelta(hours=-12)))
-    else:
-        cutoff = datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
-    return cutoff < now
-
-
 def successful_refresh(fresh, previous, now):
-    """Complete fresh snapshot only; all previous expired items disappear."""
+    """Reconcile identities and dated history after a complete inventory."""
     validate_records(fresh)
     validate_records(previous, allow_empty=True)
     old = {record['id']: record for record in previous}
@@ -1196,7 +1190,7 @@ def successful_refresh(fresh, previous, now):
         if record['id'] in old:
             for field in ('created_at', 'first_seen_at'):
                 record[field] = old[record['id']][field]
-    result = [record for record in result if not expired(record, now)]
+    result = retain_expired(result, previous, now)
     return validate_records(result, allow_empty=True)
 
 
@@ -1209,9 +1203,14 @@ def collect_body(transport):
     urls = sitemap_urls(inventory, transport.journal.load())
     records = []
     observed = {}
+    missing = set()
     for url in urls:
         transport.collection_stage = 'detail_request'
-        _, text = transport.request(url)
+        status, text = transport.request(url)
+        if status in (404, 410):
+            # Only the closing sitemap can confirm that this job was removed.
+            missing.add(url)
+            continue
         transport.collection_stage = 'detail_parse'
         checked_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
         identifier, record = parse_job(text, url, checked_at)
@@ -1226,7 +1225,7 @@ def collect_body(transport):
     _, closing = transport.request(SITEMAP)
     closing_urls = sitemap_urls(closing, transport.journal.load())
     require(
-        set(closing_urls) == set(urls),
+        set(closing_urls) == set(urls) - missing,
         'Inventory changed during complete scan; preserve last-good data')
     return validate_records(records)
 
@@ -1590,7 +1589,7 @@ def metadata(records, attempt, previous=None, error=None):
     if error is None:
         validate_records(records, allow_empty=True)
         result.update(status='success',
-                      message=f'{len(records)} current opportunities',
+                      message=f'{len(records)} published opportunities',
                       last_success_at=attempt,
                       error=None)
         result.pop('failure_stage', None)
