@@ -1000,7 +1000,15 @@ def vacancy(row, root):
         r"no longer accepting applications|vacancy (?:is|has been) closed)\b",
         text, re.I
     ):
-        return {"id": identity, "status": "expired", "deadline": deadline}
+        now = utc_now()
+        return {
+            "id": identity,
+            "status": "expired",
+            "deadline": deadline,
+            "last_seen_at": now,
+            "last_checked_at": now,
+            "updated_at": now,
+        }
     if not re.search(
         r"salary|stipend|scholarship|appointment and payment", text, re.I
     ):
