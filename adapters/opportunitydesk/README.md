@@ -44,7 +44,11 @@ Changes that leave all observed counts and page boundaries intact may escape
 detection until the next refresh.
 
 The collector checks RSS links against the archive and rechecks the feed
-when a previously observed post disappears. It reads a public article's
+when a previously observed post disappears. A recoverable feed failure
+leaves homepage discovery and archive collection available. Invalid links
+are recorded separately so readable siblings can continue. Identical
+duplicates count once. Unresolved feed, archive or sitemap gaps and
+conflicting records prevent publication. The collector reads a public article's
 `post-content` when its rendered API body or title is missing. A missing
 article gets a paced retry. Other articles continue before unresolved
 required details fail the refresh. Password-protected content stays private.
@@ -91,7 +95,9 @@ distinct linked listings or separate item deadlines support exclusion.
 For counted collections, the collector also checks
 numbered entries, including entries flattened into one paragraph. The count
 only bounds the entries checked. Distinct entries require separate application
-instructions or distinct named providers. One link can belong to one entry.
+instructions, separate linked headings or distinct named providers. A role
+title with its employer can identify a listing without the word "job".
+One link can belong to one entry.
 Repeated links to the same application do not establish separate applications.
 Single-employer recruitment and numbered application steps are insufficient.
 The collector checks list items, headings and numbered entries in memory.
@@ -100,7 +106,9 @@ Differences in track eligibility, repeated identical deadlines and guidance
 links are insufficient. Counts,
 funding amounts and edition years alone cannot establish a roundup. The
 Action reports aggregate exclusions by evidence type and the number of
-retained calls with collection-like titles by reason. Explicit job IDs distinguish
+retained calls with collection-like titles by reason. Up to 120 previously
+published candidates receive a short public ID and structural counts or a
+placement decision. Explicit job IDs distinguish
 application links on a shared path. Tracking parameters are ignored.
 Publisher categories
 and application content identify
@@ -135,7 +143,8 @@ whether the article explicitly ties the advertised placement or applications
 to the same past season as the title. Another term, later year or evidence
 of rolling or recurring intake keeps the call eligible. A missing fixed
 deadline alone gives no evidence of recurring intake. The schedule must
-identify the same placement type and season in a complete statement.
+identify the same placement type and season in an explicit schedule or
+application statement, including within a longer paragraph.
 Winter and current-year terms remain unresolved. The Action counts
 concluded placements separately.
 An ended placement supplies no application deadline.

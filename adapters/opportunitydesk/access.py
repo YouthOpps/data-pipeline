@@ -8,6 +8,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
+import zlib
 
 from common.http_access import Blocked, Client, USER_AGENT
 from common.rate_limit import RateLimit
@@ -82,10 +83,16 @@ class DeskClient(Client):
                     if (data.startswith(b"\x1f\x8b")
                             or headers.get("Content-Encoding") == "gzip"):
                         data = gzip.decompress(data)
-            except (OSError, HTTPException) as error:
+            except (OSError, HTTPException, EOFError, zlib.error) as error:
                 reason = error.reason if isinstance(error, URLError) else error
                 if isinstance(reason, ssl.SSLError):
                     raise RuntimeError(f"TLS failure at {path}") from error
+                # An unreadable body must never turn a quota response into
+                # a recoverable URL gap. The limiter already observed it.
+                if received and status == 429:
+                    raise RuntimeError(
+                        f"HTTP 429 at {path} — publisher cooldown"
+                    ) from error
                 if received or attempt:
                     raise RuntimeError(
                         f"{path} failed with {type(reason).__name__}"
