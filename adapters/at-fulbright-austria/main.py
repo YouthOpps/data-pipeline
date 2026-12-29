@@ -13,11 +13,14 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
+import zlib
 
 from common import data_source, timing
 from common.http_access import Client, USER_AGENT
 from common.robots import Blocked, Robots
-from get_data import SOURCE_ID, WEBSITE_URL, get_data, utc_now
+from get_data import (
+    IncompleteScan, SOURCE_ID, TransportError, WEBSITE_URL, get_data, utc_now,
+)
 
 
 class Publisher(Client):
@@ -72,7 +75,7 @@ class Publisher(Client):
                     reason = (error.reason if isinstance(error, URLError)
                               else error)
                     if attempt or isinstance(reason, ssl.SSLError):
-                        raise RuntimeError(
+                        raise TransportError(
                             f"{path} failed with {type(reason).__name__}"
                         ) from error
                     continue
@@ -104,9 +107,21 @@ class Publisher(Client):
                         raise Blocked(f"HTTP {status} at {path}")
                     if headers.get("cf-mitigated") == "challenge":
                         raise Blocked(f"Publisher challenge at {path}")
-                    body = response.read()
-                    if headers.get("Content-Encoding") == "gzip":
-                        body = gzip.decompress(body)
+                    try:
+                        body = response.read()
+                        if headers.get("Content-Encoding") == "gzip":
+                            body = gzip.decompress(body)
+                    except (OSError, HTTPException, EOFError, zlib.error) as error:
+                        if status == 429:
+                            raise RuntimeError(
+                                f"HTTP 429 at {path} — publisher cooldown"
+                            ) from error
+                        if (attempt or status in (404, 410)
+                                or isinstance(error, ssl.SSLError)):
+                            raise TransportError(
+                                f"{path} failed with {type(error).__name__}"
+                            ) from error
+                        continue
                 if re.search(
                     rb"(?is)<(?:title|h1)\b[^>]*>\s*(?:access denied|"
                     rb"request blocked|verify (?:that )?you are human|"
@@ -150,12 +165,13 @@ def run(folder):
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
         cause = type(error).__name__
-        if isinstance(error, Blocked):
+        if isinstance(error, (Blocked, IncompleteScan)):
             cause = str(error)
         elif str(error).startswith(("HTTP ", "Publisher requests deferred")):
             cause = str(error)
         path = getattr(client, "path", "/robots.txt")
-        message = f"Collection at {path}: {cause}"
+        message = (cause if isinstance(error, IncompleteScan)
+                   else f"Collection at {path}: {cause}")
         metadata.update(state=state, status="fail", message=message,
                         error=message)
         raise

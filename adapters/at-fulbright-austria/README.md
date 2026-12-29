@@ -12,6 +12,9 @@ API or RSS/Atom feed. Embedded JSON-LD provided breadcrumbs. The HTML
 sitemap and programme navigation exposed the full linked inventory, including
 the US-AT Bridge Award. The directories had no pagination links. Follow
 explicit next links and fail on missing directories or repeated pages.
+After a local failure, scan other known permitted URLs. A detail returning
+404 or 410 is gone. Unresolved pages and missing inventory prevent publication.
+Refusals, challenges and exhausted cooldowns stop collection immediately.
 
 The award pages supply the application period, funding and eligibility.
 Explicitly unavailable cycles are excluded. A separately documented eligible
@@ -21,6 +24,11 @@ timezone when the publisher gives no closing zone. Citizenship comes from
 requirements in eligibility answers. Institutional applicants have separate
 classification. Preserve slug identities, Expert and prize aliases, the shared
 Schuman identity and the independent Arts Specialist track.
+
+After a complete scan, the shared writer retains previously published calls
+as expired for six calendar months after their deadline, including calls
+missing from the inventory. It uses UTC−12 for unzoned dates. Renewals
+take precedence, and the published count includes retained records.
 
 Use attributed excerpts and official programme links under the
 [imprint](https://www.fulbright.at/about/imprint). External application
