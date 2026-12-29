@@ -5,6 +5,7 @@ from html.parser import HTMLParser
 from http.client import HTTPException
 import re
 import time
+import zlib
 from urllib.error import HTTPError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import Request
@@ -50,22 +51,18 @@ class Publisher(Client):
         limit = self.limiter
         path = urlsplit(url).path
         request = Request(url, headers={"User-Agent": USER_AGENT})
-        for attempt in range(2):
+        for attempt in range(4):
             if inventory:
                 limit.retry_at = max(limit.retry_at, limit.inventory_at)
             limit.wait(inventory)
             print(f"GET {path} (attempt {attempt + 1})", flush=True)
+            status = None
+            reason = None
             try:
                 try:
                     response = self.opener.open(request, timeout=60)
                 except HTTPError as error:
                     response = error
-                except (OSError, HTTPException) as error:
-                    if attempt:
-                        raise RuntimeError(
-                            f"{path}: {type(error).__name__}"
-                        ) from error
-                    continue
                 with response:
                     status, headers = response.status, response.headers
                     strikes = limit.strikes
@@ -76,19 +73,15 @@ class Publisher(Client):
                                 limit.retry_at,
                                 time.time() + 1800 * 2 ** strikes,
                             )
-                        limit.physical_gap = max(
-                            limit.physical_gap, min(600, limit.physical_gap * 2)
-                        )
-                        limit.inventory_gap = max(
-                            limit.inventory_gap,
-                            min(900, limit.inventory_gap * 2),
-                        )
                     if status in (401, 403, 451):
                         raise Blocked(f"HTTP {status} at {path}")
                     if headers.get("cf-mitigated", "").lower() == "challenge":
                         raise Blocked(f"Publisher challenge at {path}")
                     body = response.read()
-                    if body.startswith(b"\x1f\x8b"):
+                    encoding = headers.get("Content-Encoding", "").lower()
+                    if body.startswith(b"\x1f\x8b") or encoding == "gzip":
+                        if not body:
+                            raise EOFError("Empty gzip response")
                         body = gzip.decompress(body)
                     if re.search(
                         rb"challenge-platform/|<form[^>]+(?:captcha|challenge)"
@@ -99,16 +92,28 @@ class Publisher(Client):
                         body, re.I,
                     ):
                         raise Blocked(f"Publisher challenge at {path}")
-                    if not attempt and (status == 429 or 500 <= status < 600):
-                        print(f"HTTP {status} {path}, retry pending")
+                if status == 429:
+                    if not attempt:
                         continue
-                    if status == 429:
-                        raise RuntimeError(f"HTTP 429 at {path}, cooldown")
+                    raise RuntimeError(f"HTTP 429 at {path}, cooldown")
+                if not 500 <= status < 600:
                     return status, headers, body
-            except (OSError, HTTPException) as error:
-                raise RuntimeError(f"{path}: response failed") from error
+                reason = f"HTTP {status}"
+            except (OSError, HTTPException, EOFError, zlib.error) as error:
+                if status == 429:
+                    raise RuntimeError(
+                        f"HTTP 429 at {path}, cooldown"
+                    ) from error
+                reason = type(error).__name__
             finally:
                 limit.complete(inventory)
+                if reason or status == 429:
+                    limit.physical_gap = max(
+                        limit.physical_gap, min(600, limit.physical_gap * 2)
+                    )
+                    limit.inventory_gap = max(
+                        limit.inventory_gap, min(900, limit.inventory_gap * 2)
+                    )
                 now = time.time()
                 gap = max(limit.physical_gap, limit.robots_delay)
                 if limit.quota_until > now:
@@ -116,6 +121,9 @@ class Publisher(Client):
                 limit.retry_at = max(limit.retry_at, now + gap)
                 if inventory:
                     limit.inventory_at = now + limit.inventory_gap
+            if attempt == 3:
+                raise RuntimeError(f"{path}: {reason}")
+            print(f"{path}: {reason}, retry pending", flush=True)
 
 
 class Article(HTMLParser):
@@ -130,13 +138,14 @@ class Article(HTMLParser):
         self.notice = []
         self.parts = []
         self.links = []
+        self.incomplete = False
         self.headings = []
         self.starts = []
         self.heading = None
         self.feed(document)
         self.close()
         if not self.finished or not self.parts or self.canonical != url:
-            raise ValueError(f"Incomplete or noncanonical article at {url}")
+            self.incomplete = True
         self.text = " ".join(" ".join(self.parts).split())
         visible = " ".join(" ".join(self.notice).split())
         if re.search(
@@ -151,14 +160,18 @@ class Article(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag == "link" and attrs.get("rel") == "canonical":
-            self.canonical = urljoin(self.url, attrs["href"])
+            try:
+                self.canonical = urljoin(self.url, attrs["href"])
+            except (KeyError, TypeError, ValueError):
+                self.incomplete = True
         if (tag == "meta"
-                and attrs.get("name", "").lower() in ("robots", "youthoppsbot")
+                and (attrs.get("name") or "").lower()
+                in ("robots", "youthoppsbot")
                 and re.search(r"\b(?:noindex|none)\b",
-                              attrs.get("content", ""), re.I)):
+                              attrs.get("content") or "", re.I)):
             raise Blocked(f"Indexing prohibited at {self.url}")
-        if tag in ("link", "a") and "next" in attrs.get("rel", "").split():
-            raise ValueError(f"Unresolved pagination at {self.url}")
+        if tag in ("link", "a") and "next" in (attrs.get("rel") or "").split():
+            self.incomplete = True
         if tag == "main":
             self.main = True
         if self.ignore:
@@ -170,15 +183,20 @@ class Article(HTMLParser):
         if tag in ("h1", "h2", "h3", "h4"):
             self.heading = len(self.parts)
         if tag == "a" and attrs.get("href"):
-            target = urljoin(self.url, attrs["href"]).split("#")[0]
-            self.links.append((target, len(self.parts)))
+            try:
+                target = urljoin(self.url, attrs["href"]).split("#")[0]
+                _ = urlsplit(target).port  # Validate the port before queuing.
+            except ValueError:
+                self.incomplete = True
+            else:
+                self.links.append((target, len(self.parts)))
         if tag == "form" or (
             tag == "button" and re.search(
                 r"load more|show more|next page",
-                attrs.get("aria-label", ""), re.I,
+                attrs.get("aria-label") or "", re.I,
             )
         ):
-            raise ValueError(f"Unresolved inventory control at {self.url}")
+            self.incomplete = True
 
     def handle_endtag(self, tag):
         if tag == self.ignore:
@@ -238,13 +256,15 @@ def get_data(client):
             )
             failures.append(f"{urlsplit(url).path}: {reason}")
             failed_urls.add(url)
-            if (url == HUB or client.limiter.strikes > strikes
+            if (client.limiter.strikes > strikes
                     or client.limiter.retry_at >= time.time() + (
                         client.limiter.collect_until - time.monotonic() - 90
                     )):
                 raise
             continue
         articles[url] = article
+        if article.incomplete:
+            failures.append(f"{urlsplit(url).path}: incomplete article")
         print(f"Read {urlsplit(url).path}, {len(article.links)} links")
         for target, _ in article.links:
             if (target.startswith(HUB + "/") and target not in articles

@@ -182,7 +182,12 @@ def master_deadline(*articles):
 def us_tracks(article):
     """Match each award section to its own provider and application links."""
     seen = set()
+    sections = set()
     for heading, parts, links in article.sections():
+        section = (heading, tuple(parts), tuple(links))
+        if section in sections:
+            continue
+        sections.add(section)
         text = " ".join(parts)
         providers = [(url, index) for url, index in links
                      if urlsplit(url).scheme in ("https", "http")
