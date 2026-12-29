@@ -95,8 +95,11 @@ Keep mixed calls that explicitly recruit doctoral candidates.
 One numeric show ID identifies one notice across edits and applicant routes.
 Hash the legacy /phd/ identity and link the actual all-vacancies notice.
 Keep explicit closing instants and interpret date-only deadlines through
-the Copenhagen calendar day. Conflicting dates stay unknown. Remove closed
-or expired notices and retire removals only after a complete scan.
+the Copenhagen calendar day. Conflicting dates stay unknown. After a complete
+scan, the shared writer retains previously published notices with elapsed
+deadlines as expired for six calendar months after expiry. Renewals take
+precedence. The final count includes retained history and comes from the
+confirmed publication metadata.
 
 Both origins share a YouthOppsBot budget. Check robots per origin and
 redirect, with 404 and 410 treated as missing policies. Apply at least
