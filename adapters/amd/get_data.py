@@ -244,6 +244,8 @@ def _scan(client, kind, stats):
         reads["rows"] += len(batch)
         if expected is None:
             expected = total, limit
+            # Later pages get their own retry even if page one needed a retry.
+            retry = False
             last_page = (total + limit - 1) // limit
             pending = iter(range(2, last_page + 1))
         if expected != (total, limit) or jobs.keys() & batch.keys():

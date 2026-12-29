@@ -106,7 +106,9 @@ def publish(outcome):
         metadata["rate_limit_strikes"] = outcome["rate_limit_strikes"]
     if outcome["retry_at"] > time.time():
         metadata["retry_at"] = outcome["retry_at"]
-    outcome["data_revision"] = data_source.commit(SOURCE, baseline, files)
+    outcome["data_revision"] = data_source.commit(
+        SOURCE, baseline, files, date_zone=LATEST_DAY
+    )
     outcome["stats"]["published_records"] = metadata["record_count"] if success else 0
     if success:
         previous_ids = {record["id"] for record in previous}
