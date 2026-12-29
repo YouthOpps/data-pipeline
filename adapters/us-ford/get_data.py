@@ -11,6 +11,7 @@ import urllib.parse
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.robots import Blocked
@@ -52,6 +53,7 @@ class FordClient(Client):
                 raise Deferred(f'Publisher wait until {limit.retry_at}')
             limit.wait(inventory)
             print(f'GET {path} attempt {attempt + 1}', flush=True)
+            status = None
             try:
                 try:
                     response = self.opener.open(request, timeout=90)
@@ -80,20 +82,24 @@ class FordClient(Client):
                     elif 500 <= status < 600:
                         self.backoff()
                     body = response.read()
-                    if (getattr(response, 'length', 0) or 0) > 0:
-                        raise HTTPException('Truncated Ford response')
-                    if body.startswith(b'\x1f\x8b'):
+                    truncated = (getattr(response, 'length', 0) or 0) > 0
+                    if (body.startswith(b'\x1f\x8b') or
+                            headers.get('Content-Encoding', '').lower() == 'gzip'):
                         body = gzip.decompress(body)
                 if visible_refusal(body.decode('utf-8', 'replace')):
                     raise Blocked(f'Publisher challenge at {path}')
+                if truncated:
+                    raise HTTPException('Truncated Ford response')
                 if status != 429 and not 500 <= status < 600:
                     return status, headers, body
                 if attempt and status == 429:
                     raise Deferred(f'HTTP 429 at {path}')
                 if attempt:
                     raise RuntimeError(f'HTTP {status} at {path}')
-            except (OSError, HTTPException) as error:
-                raise Deferred(f'Unreadable response at {path}') from error
+            except (OSError, HTTPException, EOFError, zlib.error) as error:
+                if status == 429:
+                    raise Deferred(f'HTTP 429 at {path}') from error
+                raise RuntimeError(f'Unreadable response at {path}') from error
             finally:
                 limit.complete(inventory)
                 now = time.time()
@@ -194,7 +200,7 @@ class Document(HTMLParser):
 
 
 def has_class(node, name):
-    return name in node.attrs.get("class", "").split()
+    return name in (node.attrs.get("class") or "").split()
 
 
 def inventory_url(page):
@@ -235,7 +241,7 @@ def parse_inventory(text, requested):
     if (requested == 1 and payload.get("hasJobs") is False
             and payload.get("results") == ""
             and payload.get("hasContent") is False):
-        return {}, 0, 1
+        return [], 0, 1, True
     if (payload.get("hasJobs") is not True or
             not isinstance(payload.get("results"), str)):
         raise AdapterError("Ford search no longer exposes nonempty job results")
@@ -249,7 +255,7 @@ def parse_inventory(text, requested):
     values = {}
     for key in ("current-page", "total-pages", "total-results",
                 "records-per-page"):
-        value = section.attrs.get("data-" + key, "")
+        value = section.attrs.get("data-" + key) or ""
         if not re.fullmatch(r"[1-9][0-9]*", value):
             raise AdapterError("Ford pagination field is missing or invalid")
         values[key] = int(value)
@@ -260,59 +266,71 @@ def parse_inventory(text, requested):
             pages != (total + size - 1) // size or
             pages < 1 or requested > pages):
         raise AdapterError("Ford pagination semantics changed")
-    cards = {}
+    cards = []
+    complete = True
     for node in section.nodes(lambda n: n.tag == "li" and has_class(
             n, "search-results-list__item")):
         links = list(
             node.nodes(lambda n: n.tag == "a" and has_class(
                 n, "search-results-list__job-link")))
         if len(links) != 1:
-            raise AdapterError("Ford card has ambiguous identity")
+            complete = False
+            continue
         link = links[0]
-        native_id, url = canonical_job(
-            urllib.parse.urljoin("https://" + HOST, link.attrs.get("href", "")))
+        try:
+            native_id, url = canonical_job(urllib.parse.urljoin(
+                "https://" + HOST, link.attrs.get("href") or ""))
+        except ValueError:
+            complete = False
+            continue
         title = link.text()
-        if (link.attrs.get("data-job-id") != native_id or not title or
-                native_id in cards):
-            raise AdapterError("Ford card native identity or title differs")
-        cards[native_id] = {"id": native_id, "url": url, "title": title}
+        if link.attrs.get("data-job-id") != native_id or not title:
+            complete = False
+            continue
+        cards.append({"id": native_id, "url": url, "title": title})
     expected = min(size, total - (requested - 1) * size)
-    if len(cards) != expected:
-        raise AdapterError("Ford page has missing or duplicated records")
-    return cards, total, pages
+    return cards, total, pages, complete and len(cards) >= expected
 
 
 def catalog(client):
     """Collect known cards and track whether every advertised page agrees."""
-    body, _ = client.get(inventory_url(1), inventory=True)
-    cards, total, pages = parse_inventory(body, 1)
-    print(f'Page 1/{pages}: {len(cards)} of {total}')
+    cards = {}
+    total, pages = 0, 1
     complete = True
-    for page in range(2, pages + 1):
+    page = 1
+    while page <= pages:
         try:
             body, _ = client.get(inventory_url(page), inventory=True)
-            batch, count, page_count = parse_inventory(body, page)
-            if ((count, page_count) != (total, pages)
-                    or cards.keys() & batch.keys()):
-                raise AdapterError('Inventory changed during pagination')
+            batch, count, page_count, valid = parse_inventory(body, page)
         except (Blocked, Deferred):
             raise
         except (RuntimeError, ValueError, OSError) as error:
             print(f'Incomplete page {page}/{pages}: {type(error).__name__}')
             complete = False
-            continue
-        print(f'Page {page}/{pages}: {len(batch)} of {total}')
-        cards.update(batch)
-    return cards, complete and len(cards) == total
+        else:
+            if page == 1:
+                total, pages = count, page_count
+            if not valid or (count, page_count) != (total, pages):
+                print(f'Incomplete page {page}/{pages}: invalid cards or totals')
+                complete = False
+            print(f'Page {page}/{pages}: {len(batch)} of {total}')
+            for card in batch:
+                if cards.setdefault(card['url'], card) != card:
+                    complete = False
+        page += 1
+    # Read each distinct URL even when two URLs claim the same native ID.
+    ids = {card['id'] for card in cards.values()}
+    return cards, complete and len(cards) == len(ids) == total
 
 
 def get_data(client):
     """Read every job and reconcile against a second complete inventory."""
     cards, complete = catalog(client)
     details = {}
-    for key, card in cards.items():
+    for url, card in cards.items():
+        key = card['id']
         try:
-            details[key] = client.get(card['url'])[0]
+            details[key] = client.get(url)[0]
         except (Blocked, Deferred):
             raise
         except (RuntimeError, ValueError, OSError) as error:
@@ -324,4 +342,4 @@ def get_data(client):
     confirmed, complete = catalog(client)
     if not complete or confirmed != cards:
         raise AdapterError('Ford inventory changed during collection')
-    return cards, details
+    return {card['id']: card for card in cards.values()}, details

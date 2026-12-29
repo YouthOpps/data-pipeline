@@ -13,8 +13,10 @@ that search.
 The collector reads every advertised page and checks each job, including
 titles without “intern”. It compares the full set of IDs, titles and URLs
 after reading details. After a local page failure, the collector checks the
-remaining advertised pages and known jobs. Missing pages, unresolved details
-and changed inventory fail the refresh. A missing detail for a job still
+remaining advertised pages and known jobs. A damaged card leaves its page
+count and valid siblings available. Identical cards count once across pages.
+Conflicting identities, missing pages, unresolved details and changed
+inventory fail the refresh. A missing detail for a job still
 listed in the search leaves its availability unresolved.
 Each job's structured `JobPosting` supplies location, employer, dates and
 description. Visible application links confirm the current vacancy and match
@@ -41,7 +43,9 @@ expired records.
 queue serializes runs. Each run checks robots with YouthOppsBot before
 collection. Requests wait at least 12.2 seconds after completion, with at
 least 30 seconds between inventory pages. Longer publisher delays take
-precedence. Active refusals stop collection. A clean transient response can
+precedence. Active refusals stop collection. A truncated body fails its URL.
+An unreadable HTTP 429 still stops collection and preserves the cooldown.
+A clean transient response can
 receive one paced retry. Timing is recovered from the last trusted workflow
 backup and source metadata and uploaded before publication credentials are
 created.
