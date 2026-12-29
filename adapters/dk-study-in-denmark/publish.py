@@ -97,7 +97,11 @@ def _records(rows, previous, checked):
         deadline, expired = _deadline(row.get("deadline"), datetime.fromisoformat(checked))
         key = row["track"]
         record_id = hashlib.sha256((SOURCE + "|" + key).encode()).hexdigest()[:24]
-        if row.get("closed") or (expired and record_id not in existing):
+        old = existing.get(record_id, {})
+        if row.get("closed"):
+            deadline = deadline or old.get("deadline")
+            expired = True
+        if expired and (not old or not deadline):
             continue
         title = PROGRAMMES.get(key, row["heading"])
         if key == "government" and re.search(
@@ -130,7 +134,6 @@ def _records(rows, previous, checked):
                 "evidence": [ATTRIBUTION, row["url"], row["heading"]],
             },
         }
-        old = existing.get(record_id, {})
         same = record == {key: value for key, value in old.items() if key not in TIMES}
         record.update(created_at=old.get("created_at", checked),
                       first_seen_at=old.get("first_seen_at", checked),
@@ -150,7 +153,7 @@ def publish(outcome):
             files["data.json"] = _records(outcome["rows"], previous, checked)
             scanned = len(outcome["rows"])
             print(f"Scanned {scanned} records, excluded {scanned - len(files['data.json'])} "
-                  "closed or previously unseen expired records.")
+                  "unseen or undated closures and unseen expired records.")
         except Exception as error:
             outcome.update(state="failed", stage="format", error=str(error)[:250])
     success = outcome["state"] == "success"

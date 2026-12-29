@@ -23,11 +23,17 @@ It uses one serialized Python 3.12 job with no paid dependencies.
    and discover other named funding sections from their headings and context.
    There is no fixed record count. Course directories, general tuition policies,
    editorial news and events do not define the funding inventory.
+   After scanning the other articles, retry each article returning HTTP 404,
+   410 or 5xx once. Any unresolved article fails the refresh because even
+   supplementary pages can list unique programmes. Access blocks and
+   cooldowns stop collection immediately.
 4. [Publication](publish.py) keeps the existing track-based IDs and first-seen
    times. Ministry framework overviews are not dated individual awards.
-   Where no specific closing date is provided, deadline and status stay unknown.
-   Only an explicit award application deadline or closed notice can expire a
-   section. Date-only deadlines run through the stated day in Europe/Copenhagen.
+   Undated programmes without a closure notice keep an unknown status.
+   An explicit closure expires a previously published programme using its
+   current deadline or, if absent, its stored deadline. Exclude unseen
+   closures and closures without either date. Date-only deadlines run
+   through the stated day in Europe/Copenhagen.
    The writer retains previously published records as expired for six calendar
    months after an elapsed deadline, even if the listing disappears. A current
    renewal takes precedence. The Actions summary reports the stored count,
