@@ -23,17 +23,24 @@ Individual deadlines take precedence over section and regular competition
 dates. Calendar dates run through the end of the day in Europe/Tallinn.
 Special awards without a stated deadline remain unknown. Dates in the
 special competition's accounting rules do not set a closing date.
-Explicit closures and expired awards are excluded. The autumn 2026
+Explicit closures leave the current inventory. The shared writer retains
+previously published awards as expired for six calendar months after their
+deadline. A renewed award takes precedence. The autumn 2026
 Golubjatnikov section gives 10 December at 23:59, later than the overview's
 2 December. The spring 2027 calendar alone does not establish an award.
 
 The ordinary Action runs at **18:28 UTC** with manual dispatch and scoped
 main pushes. It uses YouthOppsBot, checks robots before content and observes
 publisher limits, including at least 12.2 seconds after each response and
-30 seconds between inventory requests. The timing backup precedes token
+30 seconds between inventory requests. A local failure leaves the other
+discovery route and known seasons available for scanning. Missing required
+pages, including HTTP 404 or 410, leave the inventory incomplete. Refusals,
+challenges and cooldowns beyond the run window stop collection.
+The timing backup precedes token
 creation. A complete refresh atomically replaces the source pair. Incomplete
 scans preserve the previous records and success timestamp. Unchanged awards
-retain their creation, first-seen and update timestamps.
+retain their creation, first-seen and update timestamps. The publication log
+reports the confirmed record count, including retained expiries.
 
 For an authorized host check, use `Client`, `check_access`, `check_robots`,
 `get_data` and `format_records` from the repository root with the current

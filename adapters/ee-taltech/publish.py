@@ -20,13 +20,21 @@ def format_records(awards, previous, now):
     records = []
     for award in awards:
         closing = award["deadline"]
-        if award["closed"] or (closing and local > closing):
-            continue
         statute = award["url"]
         key = unicodedata.normalize("NFC", unquote(statute))
         cycle = award["tags"][0]
         identity = sha256(f"{SOURCE}|{cycle}|{key}".encode()).hexdigest()[:24]
         prior = old.get(identity, {})
+        if closing and local >= closing:
+            if not prior:
+                continue
+            status = "expired"
+        elif award["closed"]:
+            continue
+        elif closing and award["start"] and award["start"] <= local.date():
+            status = "open"
+        else:
+            status = "unknown"
         categories = award["categories"]
         record = {
             "id": identity, "title": award["title"], "url": statute,
@@ -42,9 +50,7 @@ def format_records(awards, previous, now):
             "updated_at": stamp,
             "first_seen_at": prior.get("first_seen_at", stamp),
             "last_seen_at": stamp, "last_checked_at": stamp,
-            "status": "open" if (
-                closing and award["start"] and award["start"] <= local.date()
-            ) else "unknown",
+            "status": status,
             "classification": {
                 "method": "publisher-award-html", "status": "classified",
                 "evidence": award["evidence"],
@@ -84,5 +90,7 @@ def publish(baseline, previous, metadata, result):
     files = {"metadata.json": details}
     if success:
         files["data.json"] = result["records"]
-    revision = data_source.commit(SOURCE, baseline, files)
-    print("Published", revision, count, "records")
+        revision = data_source.commit(SOURCE, baseline, files, date_zone=TALLINN)
+    else:
+        revision = data_source.commit(SOURCE, baseline, files)
+    print("Published", revision, files["metadata.json"]["record_count"], "records")
