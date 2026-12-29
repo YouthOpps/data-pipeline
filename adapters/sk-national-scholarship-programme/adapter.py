@@ -3,7 +3,7 @@
 import argparse
 import contextlib
 import base64
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import fcntl
 import hashlib
@@ -22,6 +22,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+
+from common.data_source import retain_expired
 
 SOURCE_ID = "sk-national-scholarship-programme"
 SOURCE_URL = "https://www.scholarships.sk/en/main/o-programe"
@@ -224,7 +226,14 @@ def read_pages():
     """Read the complete two-direction programme and current call evidence."""
     pages = {}
     for key, url in PAGES.items():
-        root = page(url)
+        try:
+            root = page(url)
+        except AdapterError as error:
+            # The Slovak article supplies the full outgoing conditions.
+            if key != "outgoing" or error.status not in (404, 410):
+                raise
+            print(safe_error(error), file=sys.stderr)
+            continue
         if (
             hashlib.sha256(source_facts(key, root).encode()).hexdigest()
             != CONDITIONS[key]
@@ -327,7 +336,7 @@ def outgoing_funding(pages):
 
 def parse_inventory(pages):
     """Normalize all six genuine tracks; changed required facts fail closed."""
-    if set(pages) != set(PAGES):
+    if set(pages) | {"outgoing"} != set(PAGES):
         raise AdapterError("Incomplete two-way NSP inventory", "parse")
     for key, root in pages.items():
         if (
@@ -1264,7 +1273,6 @@ def request_bytes(
     method="GET",
     headers=None,
     payload=None,
-    robots=False,
     byte_limit=5_000_000,
 ):
     state, budget = pace(url, interval)
@@ -1318,7 +1326,15 @@ def request_bytes(
                     save_budget(state, budget)
                 except (ValueError, TypeError, OverflowError, OSError):
                     pass
-            if publisher_host(url) and response.status == 429:
+            publisher = publisher_host(url)
+            challenge = (
+                response.headers.get("cf-mitigated", "").lower() == "challenge"
+            )
+            refused = response.status in (401, 403, 451)
+            if publisher and (refused or challenge):
+                budget["blocked"] = True
+                save_budget(state, budget)
+            if publisher and response.status == 429:
                 count = budget.get("rate_limit_count", 0) + 1
                 multiplier = 2**count
                 budget["rate_limit_count"] = count
@@ -1341,21 +1357,21 @@ def request_bytes(
                 raise AdapterError(
                     "Publisher rate limited collection", "access", 429
                 )
-            if (
-                publisher_host(url)
-                and response.status in (401, 403)
-                and not robots
-            ):
-                budget["blocked"] = True
-                save_budget(state, budget)
+            if publisher and challenge:
+                raise AdapterError(
+                    "Publisher returned an access challenge", "access"
+                )
+            if publisher and refused:
+                raise AdapterError(
+                    f"Publisher returned HTTP {response.status} "
+                    f"for {parsed.path}",
+                    "access",
+                    response.status,
+                )
             body = response.read(byte_limit + 1)
             if len(body) > byte_limit:
                 raise AdapterError("Response exceeds 5 MB", "fetch")
-            if (
-                publisher_host(url)
-                and not robots
-                and visible_access_challenge(body)
-            ):
+            if publisher and visible_access_challenge(body):
                 budget["blocked"] = True
                 save_budget(state, budget)
                 raise AdapterError(
@@ -1406,13 +1422,7 @@ def fetch_source(url, min_interval=6, *, robots=False):
             for hop in range(4):
                 checked(current)
                 status, headers, body = request_bytes(
-                    current,
-                    interval=min_interval,
-                    robots=(
-                        robots
-                        and urllib.parse.urlsplit(current).path
-                        == "/robots.txt"
-                    ),
+                    current, interval=min_interval
                 )
                 if status in (301, 302, 303, 307, 308):
                     if hop == 3 or not headers.get("Location"):
@@ -1432,7 +1442,7 @@ def fetch_source(url, min_interval=6, *, robots=False):
                     if not robots:
                         min_interval = max(min_interval, check_robots(current))
                     continue
-                if robots and 400 <= status < 500 and status != 429:
+                if robots and status in (404, 410):
                     return ""
                 if status != 200:
                     raise AdapterError(
@@ -1583,37 +1593,6 @@ def make_record(
             "evidence": evidence or [],
         },
     }
-
-
-def remove_expired_records(records, checked_at):
-    """Filter a validated refresh before its atomic replacement publication."""
-    checked = datetime.fromisoformat(checked_at.replace("Z", "+00:00"))
-    if checked.tzinfo is None:
-        raise AdapterError("Cleanup requires an aware check time", "validate")
-    retained = []
-    for record in records:
-        value = record.get("deadline")
-        expired = False
-        if isinstance(value, str):
-            try:
-                if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-                    # An undocumented zone cannot justify an earlier cutoff.
-                    closing_date = datetime.strptime(value, "%Y-%m-%d").date()
-                    latest_zone = timezone(timedelta(hours=-12))
-                    expired = (
-                        checked.astimezone(latest_zone).date() > closing_date
-                    )
-                else:
-                    deadline = datetime.fromisoformat(
-                        value.replace("Z", "+00:00")
-                    )
-                    expired = deadline.tzinfo is not None and checked > deadline
-            except (ValueError, TypeError):
-                # Missing or ambiguous deadlines never imply expiry.
-                pass
-        if not expired:
-            retained.append(record)
-    return retained
 
 
 def validate_records(records, published=False):
@@ -2029,7 +2008,7 @@ def download_publisher_artifact(identity, artifact):
 
 
 def restore_family_state():
-    """Restore real family state; only the pinned robots403 hold may migrate."""
+    """Restore family timing and refusals, including pinned robots holds."""
     global _STATE_TRUSTED
     budget_available()
     latest = latest_family_attempt()
@@ -2071,8 +2050,6 @@ def restore_family_state():
             )
         # Both recorded18 attempts stopped at the same robots403 before any
         # content. Their pinned artifact is real history, not a new allowance.
-        incoming = dict(incoming)
-        incoming["blocked"] = False
         marker = _REVIEWED_MIGRATION_NATIVE
         if (
             marker.get("schema") != 1
@@ -2328,9 +2305,7 @@ def metadata(attempt, previous, records, error=None, checked_at=None):
             "Collection failed; last-good data preserved"
             if error
             else (
-                f"Validated refresh retains {len(records)} "
-                "validated two-way NSP "
-                f"scholarship tracks"
+                f"Validated refresh retains {len(records)} NSP records"
             )
         ),
         "error": safe_error(error) if error else None,
@@ -2406,13 +2381,16 @@ def main():
                 last_seen_at=attempt,
                 last_checked_at=checked_at,
             )
+        validate_records(records)
+        if args.publish:
+            records = retain_expired(
+                records, old, datetime.fromisoformat(checked_at)
+            )
+        validate_records(records, published=True)
         records.sort(key=lambda record: record["id"])
         records.sort(
             key=lambda record: record["published_at"] or "", reverse=True
         )
-        validate_records(records)
-        records = remove_expired_records(records, checked_at)
-        validate_records(records, published=True)
     except Exception as error:
         failure, records = error, old
     outcome = metadata(
