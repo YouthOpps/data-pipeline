@@ -1,5 +1,6 @@
 """Format Copenhagen records and publish one atomic source update."""
 
+from datetime import datetime
 import json
 from zoneinfo import ZoneInfo
 
@@ -16,6 +17,26 @@ from get_data import (
 )
 
 
+DATE_ZONE = ZoneInfo("Europe/Copenhagen")
+
+
+def expiry_deadline(current, previous):
+    """Keep a verified clock when the closure repeats only its local date."""
+    if not current:
+        return previous
+    if not previous or len(current) != 10:
+        return current
+    try:
+        instant = datetime.fromisoformat(previous)
+    except ValueError:
+        return current
+    if instant.tzinfo and (
+        instant.astimezone(DATE_ZONE).date().isoformat() == current
+    ):
+        return previous
+    return current
+
+
 def format_records(records, previous):
     """Preserve first sightings and distinguish a refresh from an edit."""
     old = {item["id"]: item for item in previous}
@@ -28,6 +49,12 @@ def format_records(records, previous):
             raise ValueError("Duplicate opportunity identity")
         prior = old.get(key)
         if prior:
+            if record["status"] == "expired":
+                # An early closure may replace the full notice with a stub.
+                deadline = expiry_deadline(
+                    record["deadline"], prior.get("deadline")
+                )
+                record = {**prior, **record, "deadline": deadline}
             for field in ("created_at", "first_seen_at"):
                 record[field] = prior[field]
             timestamps = {"last_seen_at", "last_checked_at", "updated_at"}
@@ -85,7 +112,7 @@ def publish(directory):
     )
     revision = data_source.commit(
         SOURCE_ID, baseline, files,
-        date_zone=ZoneInfo("Europe/Copenhagen") if state == "success" else None,
+        date_zone=DATE_ZONE if state == "success" else None,
     )
     count = files["metadata.json"]["record_count"]
     print(f"{state}: {count} records at {revision}")

@@ -1,5 +1,6 @@
 """Collect UCPH scholarship programmes and funded doctoral vacancies."""
 
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import gzip
 import hashlib
@@ -13,6 +14,7 @@ import urllib.parse
 from urllib.request import Request
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.rate_limit import RateLimit, _retry_delay
@@ -34,6 +36,22 @@ ATTRIBUTION = "University of Copenhagen"
 
 class AdapterError(ValueError):
     """An incomplete or ambiguous publisher inventory."""
+
+
+class PublisherStop(RuntimeError):
+    """The shared budget cannot accommodate another request."""
+
+
+@contextmanager
+def coverage(failures, route):
+    """Defer local failures until independent work is complete."""
+    try:
+        yield
+    except (ValueError, ElementTree.ParseError) as error:
+        reason = type(error).__name__
+        if isinstance(error, AdapterError):
+            reason = str(error)
+        failures.append(f"{route}: {reason}")
 
 
 def utc_now():
@@ -93,7 +111,7 @@ class Node:
 
     def __init__(self, tag="", attrs=()):
         self.tag = tag
-        self.attrs = dict(attrs)
+        self.attrs = {key: value or "" for key, value in attrs}
         self.children = []
         self.closed = False
 
@@ -530,7 +548,7 @@ def additional_programmes(main):
     ]
     if len(sections) != 2:
         raise AdapterError("External funding sections changed")
-    found = set()
+    found = {}
     records = []
     for section in sections:
         items = nodes(section, "div", "accordion-item")
@@ -556,9 +574,13 @@ def additional_programmes(main):
                     [link.attrs.get("href", "") for link in nodes(body, "a")],
                 ])
             for name, paragraphs, links in blocks:
+                anchor = heading.attrs.get("id")
+                block = (anchor, paragraphs, links)
                 if name in found:
+                    if found[name] == block:
+                        continue
                     raise AdapterError("Repeated funding identity")
-                found.add(name)
+                found[name] = block
                 if name in _EXCLUDED_FUNDING:
                     continue
                 targets = set()
@@ -585,7 +607,7 @@ def additional_programmes(main):
                         "Legacy programme canonical identity changed"
                     )
                 text = " ".join(paragraphs).strip()
-                if not name or len(name) > 300 or len(text) < 20:
+                if not name or len(name) > 300 or len(text) < 20 or not anchor:
                     raise AdapterError("Incomplete named funding block")
                 reviewed = _FUNDING_PROGRAMMES.get(name)
                 supported = reviewed is not None and all(
@@ -604,7 +626,7 @@ def additional_programmes(main):
                     countries, tags = [], []
                 record = programme(
                     title,
-                    heading.attrs["id"],
+                    anchor,
                     summary,
                     [
                         "UCPH-published programme identity: " + name,
@@ -773,59 +795,59 @@ def scholarships(root):
     return records
 
 
-def vacancy_rows(root, url):
+def vacancy_rows(root, url, failures):
     """Validate every row of the complete official all-vacancies table."""
     table = one(nodes(root, "table", "vacancies"), "vacancy table")
     if not table.closed:
-        raise AdapterError("Truncated vacancy table")
+        failures.append("Truncated vacancy table")
     headers = [cell.text().lower() for cell in nodes(table, "th")]
     if headers != ["title", "faculty", "location", "deadline"]:
         raise AdapterError("Unknown vacancy columns")
     rows = []
     for row in nodes(table, "tr"):
-        cells = nodes(row, "td")
-        if not cells:
-            if not nodes(row, "th"):
-                raise AdapterError("Empty vacancy row")
-            continue
-        if len(cells) != 4 or any(
-            cell.attrs.get("colspan", "1") != "1"
-            or cell.attrs.get("rowspan", "1") != "1" for cell in cells
-        ):
-            raise AdapterError("Unknown vacancy table layout")
-        link = one(nodes(cells[0], "a"), "vacancy detail link")
-        target = urllib.parse.urljoin(url, link.attrs.get("href", ""))
-        parsed = urllib.parse.urlsplit(target)
-        if (
-            parsed.scheme != "https"
-            or parsed.netloc != "employment.ku.dk"
-            or parsed.path != "/all-vacancies/"
-            or parsed.fragment
-            or not re.fullmatch(r"show=[0-9]+", parsed.query)
-        ):
-            raise AdapterError("Unreviewed vacancy detail URL")
-        try:
-            date = datetime.strptime(cells[3].text(), "%d-%m-%Y").date()
-        except ValueError as error:
-            raise AdapterError("Invalid vacancy calendar date") from error
-        if not link.text() or not cells[2].text():
-            raise AdapterError("Missing vacancy title or location")
-        rows.append(
-            (target, link.text(), cells[1].text(), cells[2].text(), date)
-        )
+        with coverage(failures, "Vacancy row"):
+            cells = nodes(row, "td")
+            if not cells:
+                if not nodes(row, "th"):
+                    raise AdapterError("Empty vacancy row")
+                continue
+            if len(cells) != 4 or any(
+                cell.attrs.get("colspan", "1") != "1"
+                or cell.attrs.get("rowspan", "1") != "1" for cell in cells
+            ):
+                raise AdapterError("Unknown vacancy table layout")
+            link = one(nodes(cells[0], "a"), "vacancy detail link")
+            target = urllib.parse.urljoin(url, link.attrs.get("href", ""))
+            parsed = urllib.parse.urlsplit(target)
+            if (
+                parsed.scheme != "https"
+                or parsed.netloc != "employment.ku.dk"
+                or parsed.path != "/all-vacancies/"
+                or parsed.fragment
+                or not re.fullmatch(r"show=[0-9]+", parsed.query)
+            ):
+                raise AdapterError("Unreviewed vacancy detail URL")
+            try:
+                date = datetime.strptime(cells[3].text(), "%d-%m-%Y").date()
+            except ValueError as error:
+                raise AdapterError("Invalid vacancy calendar date") from error
+            if not link.text() or not cells[2].text():
+                raise AdapterError("Missing vacancy title or location")
+            rows.append(
+                (target, link.text(), cells[1].text(), cells[2].text(), date)
+            )
     if not rows:
         raise AdapterError("Empty all-vacancies table")
     linked = set()
     for link in nodes(root, "a"):
-        target = urllib.parse.urljoin(url, link.attrs.get("href", ""))
-        parts = urllib.parse.urlsplit(target)
-        if "show" in urllib.parse.parse_qs(parts.query, keep_blank_values=True):
-            linked.add(target)
-    identities = {row[0] for row in rows}
-    if len(identities) != len(rows):
-        raise AdapterError("Duplicate vacancy")
-    if linked != identities:
-        raise AdapterError("Unmatched vacancy detail links")
+        with coverage(failures, "Vacancy link"):
+            target = urllib.parse.urljoin(url, link.attrs.get("href", ""))
+            parts = urllib.parse.urlsplit(target)
+            query = urllib.parse.parse_qs(parts.query, keep_blank_values=True)
+            if "show" in query:
+                linked.add(target)
+    if linked != {row[0] for row in rows}:
+        failures.append("Unmatched vacancy detail links")
     return rows
 
 
@@ -966,17 +988,23 @@ def vacancy(row, root):
     text = body.text()
     if title != listing_title:
         raise AdapterError("Detail title differs from listing title")
+    # Preserve the legacy identity across listing routes and early closures.
+    native = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["show"][0]
+    legacy_identity = "https://employment.ku.dk/phd/?show=" + native
+    identity = hashlib.sha256(
+        (SOURCE_ID + "|" + legacy_identity).encode()
+    ).hexdigest()[:24]
+    deadline, status, dates = application_deadline(body, date)
     if re.search(
         r"\b(?:applications? (?:are|is) (?:now )?closed|"
         r"no longer accepting applications|vacancy (?:is|has been) closed)\b",
         text, re.I
     ):
-        return None
+        return {"id": identity, "status": "expired", "deadline": deadline}
     if not re.search(
         r"salary|stipend|scholarship|appointment and payment", text, re.I
     ):
         raise AdapterError("Detail lacks verified funding evidence")
-    deadline, status, dates = application_deadline(body, date)
     evidence = [
         "Official current PhD listing: " + VACANCIES_URL,
         "Listing faculty: " + faculty,
@@ -1099,13 +1127,7 @@ def vacancy(row, root):
         location=department + ", Denmark",
     )
     record["tags"] = ["PhD", "University of Copenhagen"]
-    # The native show identifier survives the listing-route change. Preserve
-    # previously published IDs while linking to the actual current detail URL.
-    native = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query)["show"][0]
-    legacy_identity = "https://employment.ku.dk/phd/?show=" + native
-    record["id"] = hashlib.sha256(
-        (SOURCE_ID + "|" + legacy_identity).encode()
-    ).hexdigest()[:24]
+    record["id"] = identity
     return record
 
 
@@ -1161,7 +1183,10 @@ class PublisherBudget(RateLimit):
             )
         if self.quota_until > now and not self.starts:
             self.retry_at = max(self.retry_at, now + self.quota_interval)
-        super().wait(inventory)
+        try:
+            super().wait(inventory)
+        except RuntimeError as error:
+            raise PublisherStop(str(error)) from error
 
     def complete(self, inventory, transport_error=False):
         super().complete(inventory, transport_error)
@@ -1178,12 +1203,21 @@ class PublisherBudget(RateLimit):
 class UniversityClient(Client):
     """Read error bodies before deciding whether a retry is permitted."""
 
+    def _get(self, url, inventory, policy):
+        try:
+            return super()._get(url, inventory, policy)
+        except (Blocked, PublisherStop, RecursionError):
+            raise
+        except RuntimeError as error:
+            raise AdapterError(str(error)) from error
+
     def _request(self, url, inventory):
         request = Request(url, headers={"User-Agent": USER_AGENT})
         for attempt in range(2):
             self.limiter.wait(inventory)
             path = urllib.parse.urlsplit(url).path
             print(f"GET {path} (attempt {attempt + 1})")
+            status = None
             try:
                 try:
                     response = self.opener.open(request, timeout=30)
@@ -1200,22 +1234,32 @@ class UniversityClient(Client):
                 with response:
                     status, headers = response.status, response.headers
                     self.limiter.observe(status, headers)
+                    if status in (401, 403, 451):
+                        raise Blocked(f"HTTP {status} at {path}")
+                    if headers.get("cf-mitigated", "").lower() == "challenge":
+                        raise Blocked(f"Publisher challenge at {path}")
                     body = response.read()
-                    if body.startswith(b"\x1f\x8b"):
+                    encoding = headers.get("Content-Encoding", "").lower()
+                    if body.startswith(b"\x1f\x8b") or encoding == "gzip":
                         body = gzip.decompress(body)
-            except (HTTPException, OSError) as error:
+            except (HTTPException, OSError, EOFError, zlib.error) as error:
+                if path == "/robots.txt" and status in (404, 410):
+                    return status, headers, b""
+                if status == 429:
+                    raise PublisherStop(f"HTTP 429 at {path}") from error
                 raise RuntimeError(
                     f"{path}: response failed with {type(error).__name__}"
                 ) from error
             finally:
                 self.limiter.complete(inventory)
-            if status in (401, 403, 451):
-                raise Blocked(f"HTTP {status} at {path}")
-            if headers.get("cf-mitigated", "").lower() == "challenge":
-                raise Blocked(f"Publisher challenge at {path}")
             visible = body.decode("utf-8-sig", "replace")
             if visible.lstrip().startswith("<"):
-                tree = PublisherHTML(visible).root
+                try:
+                    tree = PublisherHTML(visible).root
+                except ValueError as error:
+                    if status == 429:
+                        raise PublisherStop(f"HTTP 429 at {path}") from error
+                    raise
                 for node in nodes(tree):
                     if node.tag in ("script", "style", "template"):
                         node.children.clear()
@@ -1228,6 +1272,8 @@ class UniversityClient(Client):
                 r"enable javascript and cookies to continue", visible, re.I
             ):
                 raise Blocked(f"Publisher challenge at {path}")
+            if attempt and status == 429:
+                raise PublisherStop(f"HTTP 429 at {path} — publisher cooldown")
             if attempt or not (status == 429 or 500 <= status < 600):
                 return status, headers, body
             print(f"HTTP {status} {path}, retry after publisher wait")
@@ -1240,37 +1286,34 @@ def page(client, url, inventory=False):
 
 def get_data(budget):
     """Read both inventories before checking individual doctoral notices."""
-    clients = []
+    failures = []
+    clients = {}
     for url in (SOURCE_URL, VACANCIES_URL):
         client = UniversityClient(url)
         client.limiter = budget
-        client.check_robots(client.check_access())
-        clients.append(client)
-    study, jobs = clients
-    awards = page(study, SOURCE_URL, inventory=True)
-    rows = vacancy_catalog(jobs)
-    records = scholarships(awards)
+        with coverage(failures, client.host + "/robots.txt"):
+            client.check_robots(client.check_access())
+            clients[url] = client
+    records = []
+    if SOURCE_URL in clients:
+        with coverage(failures, SOURCE_URL):
+            awards = page(clients[SOURCE_URL], SOURCE_URL, inventory=True)
+            records = scholarships(awards)
     profiles = len(records)
     print(f"Programme profiles: {profiles}")
-    failures = []
+    jobs = clients.get(VACANCIES_URL)
+    rows = vacancy_catalog(jobs, failures) if jobs else []
     for row in rows:
         if not doctoral(row[1]):
             continue
         print(f"Doctoral notice: {row[0]}")
-        try:
+        with coverage(failures, row[0]):
             detail = page(jobs, row[0])
-            record = vacancy(row, detail)
-            if record is None:
-                print(f"Closed notice: {row[0]}")
-            else:
-                records.append(record)
-        except Blocked:
-            raise
-        except (ValueError, RuntimeError, HTTPException, OSError) as error:
-            print(f"{row[0]}: {type(error).__name__}")
-            failures.append(row[0])
+            records.append(vacancy(row, detail))
     if failures:
-        raise AdapterError(f"Incomplete doctoral notices: {len(failures)}")
+        for failure in failures:
+            print(failure)
+        raise AdapterError(f"Incomplete collection: {len(failures)} gaps")
     print(f"Doctoral notices before expiry: {len(records) - profiles}")
     return records
 
@@ -1279,19 +1322,21 @@ def check_feed(client, url, rows):
     """Compare native IDs only. RSS item hostnames are not usable links."""
     document, _ = client.get(url, inventory=True)
     items = ElementTree.fromstring(document).findall("./channel/item")
-    ids = set()
+    ids = {}
     for item in items:
         query = urllib.parse.urlsplit(item.findtext("link", "")).query
         match = re.fullmatch(r"show=([0-9]+)", query)
-        if not match or match[1] in ids:
-            raise AdapterError("Invalid or repeated RSS vacancy identifier")
-        ids.add(match[1])
-    if ids != {url.split("show=")[1] for url in rows}:
+        if not match:
+            raise AdapterError("Invalid RSS vacancy identifier")
+        evidence = ElementTree.tostring(item, encoding="unicode").strip()
+        if ids.setdefault(match[1], evidence) != evidence:
+            raise AdapterError("Conflicting RSS vacancy identifier")
+    if ids.keys() != {url.split("show=")[1] for url in rows}:
         raise AdapterError("Vacancy table and RSS identifiers differ")
     print(f"RSS matched {len(ids)} vacancy IDs")
 
 
-def vacancy_catalog(client):
+def vacancy_catalog(client, failures):
     """Read the entire server table and any publisher-provided pages."""
     pending = [VACANCIES_URL]
     visited = set()
@@ -1300,13 +1345,18 @@ def vacancy_catalog(client):
     while pending:
         url = pending.pop(0)
         visited.add(url)
-        root = page(client, url, inventory=True)
-        batch = vacancy_rows(root, url)
-        print(f"Vacancy page {len(visited)}: {len(batch)} rows")
-        for row in batch:
-            if row[0] in rows:
-                raise AdapterError("Duplicate vacancy")
-            rows[row[0]] = row
+        root = None
+        with coverage(failures, "Vacancy page " + str(len(visited))):
+            root = page(client, url, inventory=True)
+            batch = vacancy_rows(root, url, failures)
+            print(f"Vacancy page {len(visited)}: {len(batch)} rows")
+            for row in batch:
+                if rows.setdefault(row[0], row) != row:
+                    failures.append("Conflicting vacancy " + row[0])
+                    if doctoral(row[1]):
+                        rows[row[0]] = row
+        if root is None:
+            continue
         for node in nodes(root):
             if node.tag not in ("link", "a", "button"):
                 continue
@@ -1315,13 +1365,18 @@ def vacancy_catalog(client):
                 continue
             relation = node.attrs.get("rel", "").lower().split()
             href = node.attrs.get("href", "")
-            target = urllib.parse.urljoin(url, href)
-            parts = urllib.parse.urlsplit(target)
+            try:
+                target = urllib.parse.urljoin(url, href)
+                parts = urllib.parse.urlsplit(target)
+            except ValueError:
+                failures.append("Malformed vacancy link")
+                continue
             if ("alternate" in relation
                     and node.attrs.get("type") == "application/rss+xml"
                     and url == VACANCIES_URL):
-                if feed and target != feed:
-                    raise AdapterError("Ambiguous vacancy feed")
+                if not href or (feed and target != feed):
+                    failures.append("Ambiguous vacancy feed")
+                    continue
                 feed = target
                 continue
             label = node.attrs.get("aria-label", node.text()).lower()
@@ -1339,11 +1394,13 @@ def vacancy_catalog(client):
                     or parts.fragment or "show" in query
                     or parts.scheme != "https"
                     or parts.netloc != "employment.ku.dk"):
-                raise AdapterError("Unexpected vacancy pagination")
+                failures.append("Unexpected vacancy pagination")
+                continue
             if next_page and target in visited:
-                raise AdapterError("Repeated vacancy page")
+                failures.append("Repeated vacancy page")
             if target not in visited and target not in pending:
                 pending.append(target)
     if feed:
-        check_feed(client, feed, rows)
+        with coverage(failures, "Vacancy RSS"):
+            check_feed(client, feed, rows)
     return list(rows.values())
