@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from .get_data import APPLY, HOSTS, HUB, MASTER, POLICIES, US, WEBSITE
 
 SOURCE = "be-study-in-flanders"
+DATE_ZONE = ZoneInfo("Europe/Brussels")
 ATTRIBUTION = (
     "Study in Flanders (VLUHR) https://www.studyinflanders.be/ "
     "and the named programme administrators"
@@ -61,7 +62,7 @@ def expired(deadline, now):
     if "T" in deadline:
         return now > datetime.fromisoformat(deadline)
     day = date.fromisoformat(deadline)
-    return now.astimezone(ZoneInfo("Europe/Brussels")).date() > day
+    return now.astimezone(DATE_ZONE).date() > day
 
 
 def award(key, title, url, summary, evidence, *, countries=(),
@@ -356,10 +357,11 @@ def format_records(articles, previous, attempt, checked):
     now = datetime.fromisoformat(checked)
     result = []
     for record in sorted(records, key=lambda row: row["id"]):
-        if expired(record["deadline"], now):
-            print(f"Expired {record['id']}")
-            continue
         prior = old.get(record["id"], {})
+        if expired(record["deadline"], now):
+            if not prior:
+                continue
+            record["status"] = "expired"
         same = all(prior.get(k) == v for k, v in record.items())
         record.update(
             created_at=prior.get("created_at", attempt),
@@ -368,6 +370,6 @@ def format_records(articles, previous, attempt, checked):
             last_seen_at=attempt, last_checked_at=checked,
         )
         result.append(record)
-    print(f"Read {len(records)}, expired {len(records) - len(result)}, "
-          f"retained {len(result)}")
+    print(f"Read {len(records)} awards, skipped {len(records) - len(result)} "
+          "previously unseen expiries")
     return result
