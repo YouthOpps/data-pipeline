@@ -11,6 +11,7 @@ import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request
+import zlib
 
 from common import http_access, rate_limit, timing
 from common.robots import Blocked
@@ -84,11 +85,18 @@ class Client(http_access.Client):
                         raise Blocked(f"Publisher challenge at {path}")
                     try:
                         body = response.read()
-                    except (OSError, HTTPException):
+                        if body.startswith(b"\x1f\x8b"):
+                            body = gzip.decompress(body)
+                    except (OSError, HTTPException, EOFError,
+                            zlib.error) as error:
+                        if self.rules is None and status in (404, 410):
+                            return status, headers, b""
                         self._slow_down()
-                        raise
-                    if body.startswith(b"\x1f\x8b"):
-                        body = gzip.decompress(body)
+                        if attempt or isinstance(error, ssl.SSLError):
+                            raise RuntimeError(
+                                f"{path}: {type(error).__name__}"
+                            ) from error
+                        continue
                     if re.search(
                         rb"verify (?:that )?you are human|"
                         rb"checking your browser|"
@@ -142,7 +150,8 @@ class Element:
         for child in self.children:
             if isinstance(child, Element):
                 if (tag is None or child.tag == tag) and (
-                    css is None or css in child.attrs.get("class", "").split()
+                    css is None
+                    or css in (child.attrs.get("class") or "").split()
                 ):
                     result.append(child)
                 result.extend(child.find(tag, css))
@@ -247,12 +256,16 @@ def inventory_url(route, offset):
 def parse_inventory_page(text):
     root = NativeHTML(text).root
     table = single(root.find(css="grp-jobfinder__table"), "inventory table")
-    total_text = table.attrs.get("data-counter", "")
+    total_text = table.attrs.get("data-counter") or ""
     if not re.fullmatch(r"[0-9]+", total_text):
         raise ValueError("Missing inventory total")
+    return int(total_text), table
+
+
+def parse_rows(table):
     rows = []
     for wrapper in table.find(css="grp-jobfinder__wrapper"):
-        identifier = wrapper.attrs.get("data-job-id", "")
+        identifier = wrapper.attrs.get("data-job-id") or ""
         if not re.fullmatch(r"[1-9][0-9]*", identifier):
             raise ValueError("Invalid native job identity")
         cell = single(
@@ -286,10 +299,10 @@ def parse_inventory_page(text):
                 "Invalid native publication date"
             ) from None
         rows.append((identifier, expected) + facts)
-    return int(total_text), rows
+    return rows
 
 
-def read_frontier(client, route):
+def read_frontier(client, route, previous_total=None):
     records = {}
     total = None
     offset = 0
@@ -298,21 +311,25 @@ def read_frontier(client, route):
         url = inventory_url(route, offset)
         try:
             text, _ = client.get(url, inventory=True)
-            count, rows = parse_inventory_page(text)
+            count, table = parse_inventory_page(text)
             if total is None:
                 total = count
-            if count != total or len(rows) != min(PAGE_SIZE, total - offset):
+            before = len(records)
+            for row in parse_rows(table):
+                if records.setdefault(row[0], row) != row:
+                    raise ValueError("Conflicting vacancy ID")
+            added = len(records) - before
+            if count != total or added != min(PAGE_SIZE, total - offset):
                 raise ValueError("Inconsistent total or partial page")
-            for row in rows:
-                if row[0] in records:
-                    raise ValueError("Duplicate vacancy ID")
-                records[row[0]] = row
-            print(f"Offset {offset}: {len(rows)} of {total}", flush=True)
+            print(f"Offset {offset}: {added} of {total}", flush=True)
         except Blocked:
             raise
         except (ValueError, RuntimeError, OSError, HTTPException) as error:
             print(f"Offset {offset}: {type(error).__name__}", flush=True)
             failures.append(offset)
+            if total is None:
+                # The first pass established these offsets for reconciliation.
+                total = previous_total
             if total is None or (
                     client.limiter.retry_at - time.time() + 90
                     > client.limiter.collect_until - time.monotonic()):
@@ -328,6 +345,6 @@ def get_data(client):
     home, _ = client.get(SOURCE_URL, inventory=True)
     route, locations = home_configuration(home)
     first = read_frontier(client, route)
-    if first != read_frontier(client, route):
+    if first != read_frontier(client, route, previous_total=len(first)):
         raise ValueError("BMW inventory changed during collection")
     return first, locations

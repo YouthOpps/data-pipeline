@@ -15,8 +15,11 @@ The global filters cover Apprenticeship, Internship, Recent Graduate and
 Talent Programs. General careers are outside the selection. Working
 students and dual study roles follow BMW's classification. Each run reads
 all 50-row pages twice, including older postings. Both passes must agree
-on the complete set of native IDs and facts. A missing page, a repeated
-ID or an inconsistent total fails the refresh. An empty result requires
+on the complete set of native IDs and facts. Identical rows count once.
+Conflicting facts, missing pages or inconsistent unique counts fail the
+refresh. A truncated response gets the existing paced retry. If a page
+still fails, collection continues through known permitted offsets within
+the run budget. An empty result requires
 an explicit zero total and no rows on both passes.
 
 The stable ID is `de-bmw-group-<native ID>`. The index attributes each
