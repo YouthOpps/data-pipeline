@@ -10,6 +10,7 @@ import time
 import urllib.parse
 from urllib.error import HTTPError
 from urllib.request import Request
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.robots import Blocked
@@ -63,9 +64,15 @@ class Publisher(Client):
                     if (status in (401, 403, 451)
                             or headers.get("cf-mitigated") == "challenge"):
                         raise Blocked(f"Refused {path} (HTTP {status})")
-                    body = response.read()
-                    if headers.get("Content-Encoding") == "gzip":
-                        body = gzip.decompress(body)
+                    try:
+                        body = response.read()
+                        if headers.get("Content-Encoding") == "gzip":
+                            body = gzip.decompress(body)
+                    except (EOFError, OSError, HTTPException,
+                            zlib.error) as error:
+                        self.backoff(30)
+                        raise RuntimeError(
+                            f"{path}: {type(error).__name__}") from error
             finally:
                 limit.complete(inventory)
                 now = time.time()
@@ -181,7 +188,8 @@ def nodes(node, tag=None, class_name=None):
         for n in node.walk()
         if (tag is None or n.tag == tag)
         and (
-            class_name is None or class_name in n.attrs.get("class", "").split()
+            class_name is None
+            or class_name in (n.attrs.get("class") or "").split()
         )
     ]
 
@@ -212,11 +220,18 @@ def document_root(text):
     return root
 
 
-def links(root, base):
+def links(root, base, failures=None):
     for node in nodes(root, "a"):
         href = node.attrs.get("href", "")
-        if href:
-            yield node.text(), urllib.parse.urljoin(base, href)
+        if href and href.strip():
+            try:
+                target = urllib.parse.urljoin(base, href)
+            except ValueError:
+                if failures is None:
+                    raise
+                failures.append(f"Invalid link at {base}")
+                continue
+            yield node.text(), target
 
 
 def calendar_parameters(body, page):
@@ -244,59 +259,78 @@ def material_root(body):
                "official material content region")
 
 
-def api_pages(client, name):
+def api_pages(client, name, collect, failures):
     """Require the full WordPress collection, including its advertised total."""
     found = {}
-    page = 1
-    while True:
+    page, pages, total = 0, 1, None
+    while page < pages:
+        page += 1
         url = WEBSITE_URL + f"wp-json/wp/v2/{name}?per_page=100"
         if page > 1:
             url += f"&page={page}"
-        body, headers = client.get(url, inventory=True)
-        rows = json.loads(body)
-        total = int(headers["X-WP-Total"])
-        pages = int(headers["X-WP-TotalPages"])
-        print(f"{name} page {page}/{pages}: {len(rows)}")
+        route = f"{name} page {page}"
+        response = collect(lambda: client.get(url, inventory=True), route)
+        if response is None:
+            continue
+        body, headers = response
+        last = pages
+        try:
+            last = int(headers["X-WP-TotalPages"])
+            count = int(headers["X-WP-Total"])
+        except (KeyError, ValueError):
+            failures.append(f"Invalid totals for {route}")
+        else:
+            if total is not None and (count != total or last != pages):
+                failures.append(f"Changed totals for {route}")
+            total = count
+        pages = max(pages, last)
+        rows = collect(lambda: json.loads(body), route)
+        if not isinstance(rows, list) or (not rows and page < pages):
+            failures.append(f"Invalid {route}")
+            continue
+        print(f"{route}/{pages}: {len(rows)}")
         for row in rows:
-            if row["id"] in found:
-                raise AdapterError(f"Repeated {name} item")
-            found[row["id"]] = row
-        if page >= pages:
-            if len(found) != total:
-                raise AdapterError(f"Incomplete {name} collection")
-            return list(found.values())
-        if not rows:
-            raise AdapterError(f"Empty {name} page")
-        page += 1
+            if not isinstance(row, dict) or type(row.get("id")) is not int:
+                failures.append(f"Invalid item on {route}")
+                continue
+            key = row["id"]
+            if found.setdefault(key, row) != row:
+                failures.append(f"Conflicting {name} item {key}")
+    if len(found) != total:
+        failures.append(f"Incomplete {name} collection")
+    return list(found.values())
 
 
-def archive_links(client):
+def archive_links(html, failures):
     base = WEBSITE_URL + "nea-anakoinoseis/"
     pending = [base]
     seen, notices = set(), set()
     while pending:
         url = pending.pop(0)
         seen.add(url)
-        root = material_root(client.get(url, inventory=True)[0])
+        root = html(url, inventory=True)
+        if root is None:
+            continue
         cards = nodes(root, "div", "blog-inner")
         if not cards:
-            raise AdapterError("Missing announcements at " + url)
+            failures.append("Missing announcements at " + url)
         print(f"Archive page {len(seen)}: {len(cards)} notices")
         for card in cards:
-            title = one(nodes(card, "div", "entry-title"), "news title")
-            _, target = one(list(links(title, url)), "news detail link")
-            if target in notices:
-                raise AdapterError("Repeated archive item: " + target)
-            notices.add(target)
-        for _, target in links(root, url):
+            targets = {target for title in nodes(card, "div", "entry-title")
+                       for _, target in links(title, url, failures)}
+            if len(targets) != 1:
+                failures.append("Ambiguous announcement at " + url)
+                continue
+            notices.update(targets)
+        for _, target in links(root, url, failures):
             if (re.fullmatch(re.escape(base) + r"page/\d+/", target)
                     and target not in seen and target not in pending):
                 pending.append(target)
     return notices
 
 
-def programme_links(body):
-    urls = {url for _, url in links(material_root(body), WEBSITE_URL)
+def programme_links(body, failures):
+    urls = {url for _, url in links(material_root(body), WEBSITE_URL, failures)
             if re.fullmatch(re.escape(WEBSITE_URL) + r"services/[^/]+/", url)}
     if not urls:
         raise AdapterError("No funding programmes discovered")
@@ -322,24 +356,39 @@ def notice_data(posts, categories, archive):
     return notices
 
 
-def calendar_links(client, body):
+def calendar_links(client, body, collect, failures):
     """Page the public listing until the publisher explicitly returns empty."""
     found = set()
-    page = 1
-    while True:
-        result = client.listing(body, page)
-        fragment = PublisherHTML(result["html"]).root
-        urls = {url for _, url in links(fragment, WEBSITE_URL)
+    page, last = 0, 1
+    while page < last:
+        page += 1
+        route = f"Calendar page {page}"
+        result = collect(lambda: client.listing(body, page), route)
+        if result is None:
+            continue
+        if not isinstance(result, dict):
+            failures.append(f"Invalid {route}")
+            continue
+        advertised = result.get("max_num_pages")
+        if type(advertised) is int:
+            last = max(last, advertised)
+        if not isinstance(result.get("html"), str):
+            failures.append(f"Invalid {route}")
+            continue
+        root = PublisherHTML(result["html"]).root
+        urls = {url for _, url in links(root, WEBSITE_URL, failures)
                 if "/ekdilosi/" in url}
         print(f"Calendar page {page}: {len(urls)} events")
-        if result["found_events"] is False:
-            if urls or result["max_num_pages"] != 0:
-                raise AdapterError("Inconsistent empty calendar page")
-            return sorted(found)
-        if result["found_events"] is not True or urls <= found:
-            raise AdapterError("Calendar pagination did not advance")
+        if result.get("found_events") is False:
+            if urls or advertised != 0 or page < last:
+                failures.append("Inconsistent empty calendar page")
+        elif result.get("found_events") is not True or urls <= found:
+            failures.append("Calendar pagination did not advance")
+        else:
+            # A productive page warrants the next request until explicit empty.
+            last = max(last, page + 1)
         found.update(urls)
-        page += 1
+    return sorted(found)
 
 
 def get_data(client):
@@ -361,18 +410,20 @@ def get_data(client):
 
     def html(url, inventory=False):
         return collect(lambda: material_root(client.get(url, inventory)[0]),
-                       url)
+                       urllib.parse.urlsplit(url).path)
 
-    posts = collect(lambda: api_pages(client, "posts"), "posts")
-    categories = collect(lambda: api_pages(client, "categories"), "categories")
-    archive = collect(lambda: archive_links(client), "announcements")
+    posts = api_pages(client, "posts", collect, failures)
+    categories = api_pages(client, "categories", collect, failures)
+    archive = archive_links(html, failures)
     directory = WEBSITE_URL + "programmata/"
-    urls = collect(lambda: programme_links(client.get(directory, True)[0]),
-                   directory)
+    urls = collect(
+        lambda: programme_links(client.get(directory, True)[0], failures),
+        directory)
     programmes = {url: html(url, True) for url in urls or []}
     calendar = WEBSITE_URL + "imerologio-draseon/"
     events = collect(
-        lambda: calendar_links(client, client.get(calendar, True)[0]), calendar)
+        lambda: calendar_links(client, client.get(calendar, True)[0],
+                               collect, failures), calendar)
     details = {url: html(url) for url in events or []}
     if failures:
         raise AdapterError("Incomplete inventory: " + ", ".join(failures))

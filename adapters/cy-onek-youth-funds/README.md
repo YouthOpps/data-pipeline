@@ -21,6 +21,11 @@ The calendar uses the public listing form and its current nonce. Pagination
 ends at an explicit empty page. The calendar and the event API both returned
 zero listings during the route check.
 
+The collector counts identical API rows and repeated archive links once.
+After a local failure it finishes known pages and details within the
+publisher's limits. Conflicting rows, missing pages and unresolved coverage
+gaps prevent publication.
+
 ## Records
 
 Programme, edition and round determine the existing SHA-256 identity. Stable
