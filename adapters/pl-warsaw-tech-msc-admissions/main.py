@@ -36,7 +36,7 @@ def collect(folder):
         step = 'formatting'
         records = format_records(pages, previous, utc_now())
         result.update(state='success', records=records,
-                      message=f'Collected {len(records)} current MSc rounds')
+                      message='Completed the MSc calendar scan')
     except Exception as error:
         state = 'blocked' if isinstance(error, Blocked) else 'failed'
         reason = type(error).__name__

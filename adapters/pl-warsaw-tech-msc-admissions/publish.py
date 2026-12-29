@@ -173,12 +173,16 @@ def format_records(pages, previous, checked):
                 raise AdmissionError(f'Ambiguous intake {key}')
             seen.add(identifier)
             print(f'{key}: registration {opening}, cutoff {deadline}')
-            if (today >= classes or (deadline and today > deadline)
-                    or (closing and checked > closing)):
+            elapsed = (checked > closing if closing else
+                       deadline is not None and today > deadline)
+            if (elapsed and identifier not in prior) or (
+                    not elapsed and today >= classes):
                 print(f'Excluded past intake {key}')
                 continue
             is_open = opening and opening <= today and deadline
             status = 'open' if is_open else 'unknown'
+            if elapsed:
+                status = 'expired'
             record = {
                 'id': identifier,
                 'title': f'{name} for international applicants',
@@ -242,6 +246,10 @@ def publish(result):
     files = {'metadata.json': metadata}
     if success:
         files['data.json'] = result['records']
-    revision = data_source.commit(SOURCE, result['baseline'], files)
-    print(f'{state}: {message} ({revision})')
+        revision = data_source.commit(
+            SOURCE, result['baseline'], files, date_zone=WARSAW)
+    else:
+        revision = data_source.commit(SOURCE, result['baseline'], files)
+    print(f"{state}: {metadata['message']} "
+          f"({metadata['record_count']} stored, {revision})")
     return 0 if success else 1
