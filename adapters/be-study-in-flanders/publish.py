@@ -82,21 +82,65 @@ def award(key, title, url, summary, evidence, *, countries=(),
     )
 
 
+def closure(programme_id, url, deadline):
+    """Carry only the evidence needed to update a previously published call."""
+    return dict(
+        id=programme_id, url=url, status="expired", deadline=deadline
+    )
+
+
+RENEWAL = re.compile(r"\b(?:(?<!no longer )open|reopen\w*)\b", re.I)
+
+
+def closed(text, *, joint=False, qualifier=None):
+    subject = (r"Fulbright (?:applications?|call)" if joint else
+               r"(?:call|applications?|fellowships?|programmes?|programs?)")
+    if qualifier:
+        subject += rf"(?: for (?:the )?{qualifier})?"
+    match = re.search(
+        rf"\b{subject} "
+        r"(?:is |are )?(?:now |currently )?"
+        r"(?:closed|cancelled|suspended|no longer open)\b"
+        r"(?!\s+(?:until|from|on|to|for|in|by)\b)", text, re.I,
+    )
+    if match and not joint and not match.groups() and re.search(
+        r"\b(?:(?:is|are) (?:now |currently )?open|reopened)\b", text, re.I,
+    ):
+        raise ValueError("Conflicting programme status")
+    return match
+
+
 def master_mind(articles):
     text = articles[MASTER].text
-    if re.search(
-        r"\b(?:call|applications?)\b[^.]{0,80}\b"
-        r"(?:closed|cancelled|suspended|no longer open)\b", text, re.I,
-    ):
-        print("Excluded closed Master Mind call")
-        return
-    edition = re.search(
+    year_pair = r"(20\d\d)\s*[-–/]\s*(20\d\d)"
+    editions = re.findall(
         r"\b(?:academic year|call|master mind scholarship)\b[^.]{0,45}"
-        r"\b(20\d\d)\s*[-–/]\s*(20\d\d)\b", text, re.I,
+        rf"\b{year_pair}\b", text, re.I,
     )
-    if not edition or int(edition[2]) != int(edition[1]) + 1:
+    if not editions or int(editions[0][1]) != int(editions[0][0]) + 1:
         raise ValueError("Missing Master Mind academic year")
-    year = "–".join(edition.groups())
+    year = "–".join(editions[0])
+    key = "master-mind-" + "-".join(editions[0])
+    notice = closed(text, qualifier=year_pair)
+    pages = [articles[url] for url in (MASTER, APPLY) if url in articles]
+    dates = master_deadlines(pages, year_pair, editions[0])
+    if notice and notice[1] and notice.groups() != editions[0]:
+        renewed = re.search(
+            rf"\b(?:call|applications?) for (?:the )?{year_pair} "
+            r"(?:(?:is|are) (?:now )?open|(?:has|have) reopened)\b",
+            text, re.I,
+        )
+        if not renewed or renewed.groups() != editions[0]:
+            raise ValueError("Master Mind closure refers to another edition")
+        yield closure(SOURCE + "-master-mind-" + "-".join(notice.groups()),
+                      MASTER, dates.get(notice.groups()))
+    elif notice:
+        if RENEWAL.search(text):
+            raise ValueError("Conflicting Master Mind status")
+        if len(set(editions)) > 1:
+            raise ValueError("Ambiguous closed Master Mind edition")
+        yield closure(SOURCE + "-" + key, MASTER, dates.get(editions[0]))
+        return
     title = f"Master Mind Scholarship {year}"
     if not all(word in text.lower() for word in (
         "master mind", "tuition", "host institution",
@@ -108,7 +152,7 @@ def master_mind(articles):
     apply = articles[APPLY].text.lower()
     if "institution" not in hosts or "application" not in apply:
         raise ValueError("Incomplete Master Mind instructions")
-    status = "open" if re.search(
+    status = "open" if notice or re.search(
         r"\b(?:call|applications?)\b[^.]{0,80}\b"
         r"(?:is|are)\s+(?:now\s+)?open\b", text, re.I,
     ) else "unknown"
@@ -139,18 +183,20 @@ def master_mind(articles):
                 " Current enrolment generally rules out applicants, with an "
                 "exception for a qualifying preparatory programme."
             )
-    deadline = master_deadline(articles[MASTER], articles[APPLY])
     yield award(
-        "master-mind-" + "-".join(edition.groups()), title, MASTER, summary,
+        key, title, MASTER, summary,
         "Study in Flanders Master Mind call, host institutions and application "
         "instructions. Institution dates apply to individual hosts.",
-        status=status, deadline=deadline,
+        status=status, deadline=dates.get(editions[0]),
     )
 
 
-def master_deadline(*articles):
+def master_deadlines(articles, year_pair, current):
     """Only a shared cutoff can expire the entire Master Mind edition."""
-    dates = set()
+    dates = {}
+    editions = {current}
+    for article in articles:
+        editions.update(re.findall(year_pair, article.text))
     for article in articles:
         for heading, parts, _ in article.sections():
             if re.search(r"\b(?:host|institution|university)\b", heading, re.I):
@@ -172,14 +218,20 @@ def master_deadline(*articles):
                 ):
                     continue
                 day = closing(sentence)
-                if day:
-                    dates.add(day)
-    if len(dates) > 1:
-        raise ValueError("Conflicting Master Mind programme deadlines")
-    return next(iter(dates), None)
+                if not day:
+                    continue
+                scope = set(re.findall(year_pair, sentence))
+                if not scope:
+                    scope = set(re.findall(year_pair, heading)) or editions
+                if len(scope) != 1:
+                    raise ValueError("Ambiguous Master Mind deadline edition")
+                edition = scope.pop()
+                if dates.setdefault(edition, day) != day:
+                    raise ValueError("Conflicting Master Mind programme deadlines")
+    return dates
 
 
-def us_tracks(article):
+def us_tracks(article, previous):
     """Match each award section to its own provider and application links."""
     seen = set()
     sections = set()
@@ -196,7 +248,7 @@ def us_tracks(article):
                      r"\bB\.?A\.?E\.?F\.?", heading, re.I):
             awards = baef_awards(text, providers)
         elif "fulbright" in heading.lower():
-            awards = fulbright_awards(parts, providers)
+            awards = fulbright_awards(parts, providers, previous)
         elif providers or re.search(
             r"\b(?:fellowships?|programs?|scholarships?|awards?)\b",
             heading, re.I,
@@ -212,8 +264,8 @@ def us_tracks(article):
 
 
 def baef_awards(baef, providers):
-    if re.search(r"\b(?:closed|cancelled|suspended)\b", baef, re.I):
-        print("Excluded closed BAEF fellowships")
+    if closed(baef, qualifier=r"B\.?A\.?E\.?F\.?(?: fellowships?)?"):
+        yield closure(SOURCE + "-baef-fellowships", US, closing(baef))
         return
     if not providers:
         raise ValueError("Missing BAEF provider link")
@@ -242,21 +294,31 @@ def baef_awards(baef, providers):
         "provider link.", category="fellowships", deadline=closing(baef),
     )
 
-def fulbright_awards(parts, providers):
+def fulbright_awards(parts, providers, previous):
     fulbright = " ".join(parts)
-    if re.search(r"\bFulbright (?:applications?|call) (?:is|are) closed\b",
-                 fulbright, re.I):
-        print("Excluded closed Fulbright call")
-        return
-    if "American citizens" not in fulbright:
+    joint_closed = closed(fulbright, joint=True)
+    if not joint_closed and "American citizens" not in fulbright:
         raise ValueError("Unclear Fulbright eligibility")
     names = list(re.finditer(
         r"\bFulbright U\.S\. ([A-Za-z]+(?:[ -][A-Za-z]+)*) Programs?\b",
         fulbright, re.I,
     ))
+    common = fulbright[:names[0].start()] if names else fulbright
+    if joint_closed and RENEWAL.search(common):
+        raise ValueError("Conflicting joint Fulbright status")
     if not names:
-        raise ValueError("Missing Fulbright programmes")
-    common = fulbright[:names[0].start()]
+        if not joint_closed or re.search(
+            r"\b(?:student|scholar|track|individual|only|except|unless|"
+            r"some|certain|specific)\b", fulbright, re.I,
+        ):
+            raise ValueError("Missing or ambiguous Fulbright programmes")
+        deadline = closing(fulbright)
+        for row in previous:
+            if row["url"] == US and row["id"].startswith(
+                SOURCE + "-fulbright-us-"
+            ):
+                yield closure(row["id"], US, deadline)
+        return
     targets = set()
     named = set()
     resolved = set()
@@ -266,13 +328,27 @@ def fulbright_awards(parts, providers):
         section = fulbright[match.end():end]
         track = match[1].title()
         if match[0].lower().endswith("programs"):
+            if joint_closed and RENEWAL.search(section):
+                raise ValueError("Conflicting joint Fulbright status")
             common = section
             expected.update(re.split(r"\s+and\s+", track, flags=re.I))
             continue
         named.add(track)
         title = f"Fulbright U.S. {track} Program"
-        if re.search(r"\b(?:closed|cancelled|suspended)\b", section, re.I):
-            print(f"Excluded closed {title}")
+        key = "fulbright-us-" + track.lower().replace(" ", "-")
+        track_closed = closed(
+            match[0] + section, qualifier=re.escape(match[0]),
+        )
+        reopened = re.match(
+            r"\s+(?:has |have |is |are )?(?:now )?reopened\b", section, re.I,
+        )
+        if joint_closed and not reopened and RENEWAL.search(section):
+            raise ValueError("Conflicting Fulbright track status")
+        if reopened and "American citizens" not in fulbright:
+            raise ValueError("Unclear reopened Fulbright eligibility")
+        if track_closed or (joint_closed and not reopened):
+            yield closure(SOURCE + "-" + key, US,
+                          closing(section) or closing(common))
             resolved.add(track)
             continue
         links = []
@@ -306,12 +382,21 @@ def fulbright_awards(parts, providers):
             "eligibility and deadlines."
         )
         yield award(
-            "fulbright-us-" + track.lower().replace(" ", "-"),
+            key,
             title, US, summary,
             "Study in Flanders US funding overview and separate "
             f"{track} application link.", countries=["US"],
-            deadline=closing(section) or closing(common),
+            deadline=closing(section) or (
+                None if joint_closed else closing(common)
+            ),
         )
+    if joint_closed:
+        if named - resolved:
+            raise ValueError("Unresolved reopened Fulbright track")
+        for track in expected - named:
+            key = "fulbright-us-" + track.lower().replace(" ", "-")
+            yield closure(SOURCE + "-" + key, US, closing(common))
+        return
     if expected - named or named - resolved:
         raise ValueError("Unresolved track in joint Fulbright overview")
 
@@ -339,7 +424,7 @@ def format_records(articles, previous, attempt, checked):
         if url == MASTER:
             records.extend(master_mind(articles))
         elif url == US:
-            records.extend(us_tracks(articles[url]))
+            records.extend(us_tracks(articles[url], previous))
         elif url not in (HUB, HOSTS, APPLY, *POLICIES):
             raise ValueError(f"Unmapped scholarship article at {url}")
     if not records and MASTER not in articles and US not in articles:
@@ -363,11 +448,17 @@ def format_records(articles, previous, attempt, checked):
     result = []
     for record in sorted(records, key=lambda row: row["id"]):
         prior = old.get(record["id"], {})
-        if expired(record["deadline"], now):
+        if record["status"] == "expired":
+            deadline = record["deadline"] or prior.get("deadline")
+            if prior.get("url") != record["url"] or not deadline:
+                continue
+            record = dict(prior, status="expired", deadline=deadline)
+        elif expired(record["deadline"], now):
             if not prior:
                 continue
             record["status"] = "expired"
-        same = all(prior.get(k) == v for k, v in record.items())
+        same = all(prior.get(k) == v for k, v in record.items()
+                   if k not in ("last_seen_at", "last_checked_at"))
         record.update(
             created_at=prior.get("created_at", attempt),
             first_seen_at=prior.get("first_seen_at", attempt),
@@ -376,5 +467,5 @@ def format_records(articles, previous, attempt, checked):
         )
         result.append(record)
     print(f"Read {len(records)} awards, skipped {len(records) - len(result)} "
-          "previously unseen expiries")
+          "unpublished expiries or undated closures")
     return result

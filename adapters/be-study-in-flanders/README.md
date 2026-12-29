@@ -44,8 +44,10 @@ All four deadlines were null. A calendar date lasts through the Belgian
 day in Europe/Brussels. An explicit zoned timestamp expires at its stated
 instant. Host dates and publication dates cannot establish common expiry.
 
-The formatter excludes explicit closures and previously unseen expired
-calls. On a complete refresh, the shared writer retains previously
+For an explicit closure, the formatter matches the published programme
+ID and URL. It preserves the published facts and uses the stated deadline
+or the prior deadline if the date disappeared. Undated withdrawals and
+previously unseen expiries are excluded. The shared writer retains previously
 published IDs as expired for six calendar months after their programme
 deadline, even if the listing disappears. Current renewals take precedence.
 The published record count includes retained expiries.
