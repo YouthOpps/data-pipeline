@@ -1,5 +1,6 @@
 """Read the RSS window and the full archive advertised by Opportunity Desk."""
 
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 import html
@@ -370,6 +371,11 @@ class _Article(HTMLParser):
     def __init__(self, value, full_page=False):
         super().__init__()
         self.parts = []
+        self.links = []
+        self.anchor = None
+        self.section = 0
+        self.item = False
+        self.headings = set()
         self.depth = 0 if full_page else 1
         self.skip = 0
         self.title = None
@@ -397,12 +403,29 @@ class _Article(HTMLParser):
             return
         if tag in ("script", "style", "noscript", "nav"):
             self.skip += 1
+        if tag in ("li", "h1", "h2", "h3", "h4"):
+            self.item = True
+            self.heading_start = len(self.parts)
+        if tag in ("p", "li", "h1", "h2", "h3", "h4", "br"):
+            self.section += 1
+        if tag == "a" and not self.skip:
+            self.anchor = (dict(attrs).get("href"), len(self.parts))
         if tag in ("br", "p", "h1", "h2", "h3", "h4", "li", "div", "tr"):
             self.parts.append("\n")
 
     def handle_endtag(self, tag):
         if not self.depth:
             return
+        if tag == "a" and self.anchor:
+            href, start = self.anchor
+            label = " ".join("".join(self.parts[start:]).split())
+            if href and label:
+                self.links.append((href, label, self.section, self.item))
+            self.anchor = None
+        if tag in ("li", "h1", "h2", "h3", "h4") and self.item:
+            heading = " ".join("".join(self.parts[self.heading_start:]).split())
+            self.headings.add(heading)
+            self.item = False
         if tag == "div":
             self.depth -= 1
         if tag in ("script", "style", "noscript", "nav"):
@@ -637,6 +660,89 @@ def _past_event(title, blocks, now):
     return len(schedules) == 1
 
 
+_COLLECTION = re.compile(
+    r"(?:^|:\s*)(?:top\s+)?(?:[2-9]|[1-9]\d{1,2})\s+(?:[\w-]+\s+){0,3}"
+    r"(?:opportunities|scholarships|internships?|jobs?|grants|fellowships"
+    r"|awards|events|conferences|summits)\b|\b(?:round-?up|list of)\b",
+    re.I,
+)
+_ITEM = re.compile(
+    r"\b(?:jobs?|internships?|positions?|vacancies|scholarships?|grants?"
+    r"|fellowships?|awards?|opportunities|conferences?|summits?|events?)\b",
+    re.I,
+)
+
+
+def _roundup(title, article, link):
+    """Require distinct listings or application paths within a collection."""
+    shared = any(re.search(
+        r"\b(?:(?:single|one|common|shared) application (?:form )?|deadline )"
+        r"for all (?:listed |these |of the )?"
+        r"(?:tracks|positions|places|awards|programs|scholarships|opportunities"
+        r"|jobs|internships|events|grants|fellowships)\b",
+        line, re.I) for line in article.blocks)
+    if shared:
+        return None
+    if _event_roundup(title, article.blocks):
+        return "independently dated events"
+    if not _COLLECTION.search(title):
+        return None
+    source = urlsplit(link)
+    names = set()
+    applications = set()
+    for href, label, section, item in article.links:
+        try:
+            target = urlsplit(urljoin(link, href))
+        except ValueError:
+            continue
+        if target.scheme not in ("http", "https") or not target.netloc:
+            continue
+        destination = (target.netloc.lower(), target.path.rstrip("/"))
+        if destination == (source.netloc, source.path.rstrip("/")):
+            continue
+        if re.fullmatch(r"(?:click here to apply|apply(?: here| now| online)?"
+                        r"|submit (?:your )?application)[.!]?", label, re.I):
+            job_ids = tuple(sorted(
+                value for key, value in parse_qsl(target.query)
+                if key.casefold() in {"jobid", "job_id", "job-id"}
+            ))
+            applications.add((destination, job_ids, section))
+        elif (target.netloc == source.netloc
+              and re.match(r"^/\d{4}/\d\d/\d\d/[^/]+", target.path)
+              and (_ITEM.search(label) or (item and len(label.split()) >= 3))
+              and not re.search(r"\b(?:eligibility|guidelines?|instructions?"
+                                r"|requirements?|faq|how to apply)\b", label, re.I)):
+            names.add((destination, label.casefold(), section))
+    if (len({entry[:2] for entry in applications}) >= 2
+            and len({entry[2] for entry in applications}) >= 2):
+        return "separate applications"
+    if (len({entry[0] for entry in names}) >= 2
+            and len({entry[1] for entry in names}) >= 2
+            and len({entry[2] for entry in names}) >= 2):
+        return "linked items"
+    # One application link may belong to just one listing. Only explicit
+    # shared terms above override independent item deadlines.
+    items = {}
+    current = None
+    for line in article.blocks:
+        numbered = re.match(r"^\d+[.)]\s+", line)
+        listing = _ITEM.search(line)
+        # A subsection such as Benefits does not end the current listing.
+        if (numbered or (line in article.headings and listing)) and not re.match(
+                r"^(?:how to apply|eligibility|deadline)\b", line, re.I):
+            current = line.casefold() if listing else None
+        if current:
+            items.setdefault(current, []).append(line)
+    deadlines = set()
+    for lines in items.values():
+        dates, _ = _deadlines(lines)
+        if len(dates) == 1:
+            deadlines.add(dates[0])
+    if len(deadlines) >= 2:
+        return "items with separate deadlines"
+    return None
+
+
 def _event_roundup(title, blocks):
     """Identify distinct event listings with their own advertised dates."""
     if not re.search(r"\b(?:events|conferences|summits)\b", title, re.I):
@@ -781,7 +887,8 @@ def get_data(client, robots_text, records):
     visited = {}
     live = set()
     gaps = {}
-    closed = unsupported = roundups = 0
+    closed = unsupported = 0
+    roundups = Counter()
     protected = no_application = insufficient = 0
     for post in _posts(client, routes, sitemaps, live):
         if not post.get("link"):
@@ -804,7 +911,8 @@ def get_data(client, robots_text, records):
             protected += 1
             print(f"Skipping password-protected post {post['id']}", flush=True)
             continue
-        blocks = _Article(content.get("rendered") or "").blocks
+        parsed = _Article(content.get("rendered") or "")
+        blocks = parsed.blocks
         if not blocks or not title:
             try:
                 article = _article_page(client, link)
@@ -820,7 +928,9 @@ def get_data(client, robots_text, records):
                                     article, re.I | re.S)
                 title = _text(heading[1]) if heading else detail.title
             tags = list(dict.fromkeys(tags + detail.tags))
-            blocks = blocks or detail.blocks
+            if not blocks:
+                parsed = detail
+                blocks = parsed.blocks
         if not title or not blocks:
             gaps[identity] = f"Missing article content at {urlsplit(link).path}"
             print(gaps[identity], flush=True)
@@ -832,18 +942,9 @@ def get_data(client, robots_text, records):
         if not application and key not in previous:
             no_application += 1
             continue
-        if (re.search(r"\b(?:opportunities|scholarships|internships"
-                         r"|jobs|grants|fellowships)\b",
-                      title, re.I)
-                and re.search(r"^(?:top\s+)?\d{1,3}\s+|"
-                              r"\b(?:roundup|round-up|list of)\b",
-                              title, re.I)
-                and sum(bool(re.match(r"^\d+[.)]\s+", line))
-                        for line in blocks) >= 2):
-            roundups += 1
-            continue
-        if _event_roundup(title, blocks):
-            roundups += 1
+        reason = _roundup(title, parsed, link)
+        if reason:
+            roundups[reason] += 1
             continue
         choices, extended = _deadlines(blocks)
         explicitly_closed = _closed(title, blocks, extended)
@@ -895,9 +996,12 @@ def get_data(client, robots_text, records):
     if missing:
         raise ValueError(f"{len(missing)} RSS links absent from the archive")
     rows = [row for key, row in rows.items() if key in live]
+    candidates = sum(bool(_COLLECTION.search(row["title"])) for row in rows)
+    print(f"Roundup evidence {dict(roundups)}. "
+          f"Retained {candidates} calls with collection-like titles", flush=True)
     print(f"Scanned {len(visited)} post URLs, {len(links)} in final inventory, "
           f"excluded {closed} "
-          f"closed or expired calls, {roundups} roundups, "
+          f"closed or expired calls, {sum(roundups.values())} roundups, "
           f"{protected} protected posts, "
           f"{no_application} posts without application language, "
           f"{insufficient} editorial or uncategorized posts with "
