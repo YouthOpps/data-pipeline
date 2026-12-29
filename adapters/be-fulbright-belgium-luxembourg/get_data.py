@@ -30,6 +30,10 @@ class IsolatedRefusal(Blocked):
     """An unexplained HTTP refusal stops this run without a permanent lock."""
 
 
+class PageFailure(RuntimeError):
+    """A single unavailable page, distinct from a publisher-wide stop."""
+
+
 class Publisher(Client):
     """Apply the commission's minimum gaps even with explicit rate headers."""
 
@@ -66,8 +70,12 @@ class Publisher(Client):
                         error.reason if isinstance(error, URLError) else error
                     )
                     self.backoff()
-                    if attempt or isinstance(reason, ssl.SSLError):
+                    if isinstance(reason, ssl.SSLError):
                         raise RuntimeError(
+                            f"Connection failed at {path}"
+                        ) from error
+                    if attempt:
+                        raise PageFailure(
                             f"Connection failed at {path}"
                         ) from error
                     continue
@@ -87,9 +95,19 @@ class Publisher(Client):
                         raise Blocked(f"Authentication required at {path}")
                     if headers.get("cf-mitigated") == "challenge":
                         raise Blocked(f"Publisher challenge at {path}")
-                    body = response.read()
-                    if body.startswith(b"\x1f\x8b"):
-                        body = gzip.decompress(body)
+                    try:
+                        body = response.read()
+                        if body.startswith(b"\x1f\x8b"):
+                            body = gzip.decompress(body)
+                    except (OSError, EOFError, HTTPException) as error:
+                        if status != 200 or isinstance(error, ssl.SSLError):
+                            raise
+                        self.backoff()
+                        if attempt:
+                            raise PageFailure(
+                                f"Unreadable response at {path}"
+                            ) from error
+                        continue
                     if re.search(
                         rb"<(?:title|h1)[^>]*>\s*(?:Just a moment|"
                         rb"Verify you are human|"
@@ -127,6 +145,8 @@ class Publisher(Client):
                     self.backoff()
                     if not attempt:
                         continue
+                if inventory and (status in (404, 410) or 500 <= status < 600):
+                    raise PageFailure(f"HTTP {status} at {path}")
                 return status, headers, body
             finally:
                 limit.complete(inventory)
@@ -251,21 +271,44 @@ def read_pages(client):
     """Read the public WordPress pages collection to its declared end."""
     endpoint = WEBSITE_URL + "wp-json/wp/v2/pages?per_page=100"
     rows = []
+    missing = []
     expected = None
     number = 1
-    while True:
-        text, headers = client.get(f"{endpoint}&page={number}", inventory=True)
-        chunk = json.loads(text)
-        total = int(headers["X-WP-Total"])
-        count = int(headers["X-WP-TotalPages"])
-        if not chunk or (expected and expected != (total, count)):
+    while expected is None or number <= expected[1]:
+        try:
+            text, headers = client.get(
+                f"{endpoint}&page={number}", inventory=True
+            )
+            try:
+                total = int(headers["X-WP-Total"])
+                count = int(headers["X-WP-TotalPages"])
+            except (TypeError, ValueError) as error:
+                raise PageFailure("Invalid WordPress pagination") from error
+        except (PageFailure, UnicodeDecodeError) as error:
+            if expected is None:
+                raise AdapterError(
+                    f"Cannot establish inventory: {error}"
+                ) from error
+            print(f"WP page {number} unavailable: {error}")
+            missing.append(number)
+            number += 1
+            continue
+        if expected and expected != (total, count):
             raise AdapterError("WordPress page inventory changed")
         expected = total, count
-        rows.extend(chunk)
-        print(f"WP page {number}/{count}, {len(chunk)} entries")
-        if number >= count:
-            break
+        try:
+            chunk = json.loads(text)
+        except json.JSONDecodeError:
+            chunk = None
+        if not isinstance(chunk, list) or not chunk:
+            print(f"WP page {number} empty or unreadable")
+            missing.append(number)
+        else:
+            rows.extend(chunk)
+            print(f"WP page {number}/{count}, {len(chunk)} entries")
         number += 1
+    if missing:
+        raise AdapterError(f"Missing WordPress inventory pages: {missing}")
     if len(rows) != total or len({row["id"] for row in rows}) != total:
         raise AdapterError("Missing or repeated WordPress pages")
     return rows
