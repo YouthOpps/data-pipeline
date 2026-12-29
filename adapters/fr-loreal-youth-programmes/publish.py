@@ -252,6 +252,11 @@ def publish(directory):
         raise RuntimeError('Publication requires GitHub Actions')
     result = json.loads((directory / 'result.json').read_text(encoding='utf-8'))
     files = format_files(result)
-    if files:
+    if 'data.json' in files:
+        revision = data_source.commit(
+            SOURCE, result['baseline'], files, date_zone=data_source.LATEST_DAY)
+        count = files['metadata.json']['record_count']
+        print(f'Committed {count} programme overviews at {revision}')
+    elif files:
         revision = data_source.commit(SOURCE, result['baseline'], files)
         print(f"Committed {result['state']} at {revision}")
