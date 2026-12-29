@@ -158,9 +158,20 @@ class Client(http_access.Client):
                         raise Blocked(f"Publisher challenge at {url}")
                     if status in (401, 403, 451):
                         return status, headers, b""
-                    data = response.read()
-                    if data.startswith(b"\x1f\x8b"):
-                        data = gzip.decompress(data)
+                    try:
+                        data = response.read()
+                        if data.startswith(b"\x1f\x8b"):
+                            data = gzip.decompress(data)
+                    except (OSError, HTTPException, EOFError) as error:
+                        if status == 429:
+                            # Preserve the cooldown even with an unreadable body.
+                            data = b""
+                        elif attempt or status in (404, 410) or isinstance(
+                            error, ssl.SSLError
+                        ):
+                            raise
+                        else:
+                            continue
                 if re.search(
                     rb"<(?:title|h1)\b[^>]*>\s*(?:access denied|"
                     rb"request blocked|"
@@ -293,34 +304,47 @@ def opportunity_route(url):
     )
 
 
-def archive(publisher, origin, kind):
+def archive(publisher, origin, kind, failures):
     """Read the entire advertised WordPress collection, including old calls."""
     data = {}
-    number = 1
-    while True:
+    expected = None
+    number = 0
+    while number == 0 or (expected and number < expected[0]):
+        number += 1
         url = f"{origin}/wp-json/wp/v2/{kind}?per_page=100"
         if number > 1:
             url += f"&page={number}"
-        body, headers = publisher.get(url, True)
-        rows = json.loads(body)
-        pages = int(headers["X-WP-TotalPages"])
-        total = int(headers["X-WP-Total"])
-        if number == 1:
-            expected = (pages, total)
-        if not isinstance(rows, list) or expected != (pages, total):
-            raise AdapterError("Changing archive pagination")
-        print(origin, kind, number, pages, len(rows))
-        for row in rows:
-            if row["id"] in data:
-                raise AdapterError("Repeated archive record")
-            data[row["id"]] = row
-        if not rows and total:
-            raise AdapterError("Empty archive page")
-        if number >= pages:
-            break
-        number += 1
-    if len(data) != total:
-        raise AdapterError("Incomplete archive")
+        try:
+            body, headers = publisher.get(url, True)
+            pages = int(headers["X-WP-TotalPages"])
+            total = int(headers["X-WP-Total"])
+            if expected is None:
+                expected = (pages, total)
+            rows = json.loads(body)
+            if not isinstance(rows, list) or expected != (pages, total):
+                raise AdapterError("Changing archive pagination")
+            print(origin, kind, number, pages, len(rows))
+            for row in rows:
+                if row["id"] in data:
+                    raise AdapterError("Repeated archive record")
+                data[row["id"]] = row
+            if not rows and total:
+                raise AdapterError("Empty archive page")
+        except (Blocked, ssl.SSLError):
+            raise
+        except (RuntimeError, OSError, HTTPException, EOFError, ValueError,
+                TypeError, LookupError) as error:
+            if isinstance(error, RuntimeError) and str(error).startswith(
+                ("HTTP 429 ", "Publisher requests deferred ")
+            ):
+                raise
+            failure = f"{origin} {kind} page {number}: {type(error).__name__}"
+            if isinstance(error, RuntimeError):
+                failure += f" {error}"
+            print(failure)
+            failures.append(failure)
+    if expected is not None and len(data) != expected[1]:
+        failures.append(f"{origin} {kind} incomplete archive")
     return list(data.values())
 
 
@@ -908,8 +932,11 @@ def select_programmes(pages, posts):
 
 def get_data(publisher):
     pages, posts = [], []
+    failures = []
     for client in publisher.clients.values():
         origin = client.website
-        pages.extend(archive(publisher, origin, "pages"))
-        posts.extend(archive(publisher, origin, "posts"))
+        pages.extend(archive(publisher, origin, "pages", failures))
+        posts.extend(archive(publisher, origin, "posts", failures))
+    if failures:
+        raise AdapterError(f"Incomplete inventory: {failures[0]}")
     return parse_inventory(select_programmes(pages, posts))

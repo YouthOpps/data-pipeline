@@ -18,12 +18,16 @@ def format_records(records, old, attempt, checked):
     }
     result = {}
     for record in records:
-        if record["status"] == "expired":
-            continue
         key = record["id"]
+        before = prior.get(key, {})
+        if record["status"] == "expired":
+            if not before:
+                continue
+            record["deadline"] = record["deadline"] or before.get("deadline")
+            if not record["deadline"]:
+                continue
         if key in result or not record["title"] or not record["summary"]:
             raise ValueError("Duplicate or incomplete opportunity")
-        before = prior.get(key, {})
         same = {k: v for k, v in before.items() if k not in temporal} == {
             k: v for k, v in record.items() if k not in temporal
         }
@@ -55,4 +59,9 @@ def publish(baseline, previous, records, attempt, timing, state, error):
     if not error:
         metadata.update(last_success_at=attempt, record_count=len(records))
         files["data.json"] = records
-    print(data_source.commit(SOURCE_ID, baseline, files))
+    revision = data_source.commit(
+        SOURCE_ID, baseline, files, date_zone=data_source.LATEST_DAY
+    )
+    print(revision)
+    if not error:
+        print(f"Published {files['metadata.json']['record_count']} opportunities")

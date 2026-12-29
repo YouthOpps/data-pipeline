@@ -19,6 +19,11 @@ rendered fields in the API responses.
 Each collection follows all four archives through their reported last page,
 checks totals and duplicate IDs, and resolves Join links against the pages.
 Missing Join or EXPLORER homepages make the inventory incomplete.
+After a local page failure, collection continues through known remaining
+pages and independent archives. A missing archive page, including HTTP 404
+or 410, leaves coverage incomplete and preserves the prior dataset.
+Programme details come from archive rows. Refusals, challenges and
+publisher deferrals stop collection.
 Programme pages and application notices are selected by links, routes, titles
 and application language. News about recipients, directories and publicity
 are outside scope. A linked invitation needs matching edition or closing
@@ -46,10 +51,16 @@ month, day and timing within its published window. Distinct calls retain
 their own dates. An upcoming notice cannot erase an explicit deadline.
 
 Closing dates can appear in headings, tables or paragraphs. Opening dates
-alone never establish expiry. Explicit closures and elapsed deadlines are
-excluded. Offset times use their
-actual instant. Unzoned dates remain valid through the last civil day in
-UTC−12. Ambiguous dates stay unknown. A completed scan can yield zero.
+alone never establish expiry. Offset times use their actual instant.
+Unzoned dates remain valid through the last civil day in UTC−12. Ambiguous
+dates stay unknown. A completed scan can yield zero.
+
+On a complete refresh, the shared writer retains previously published IDs
+with elapsed deadlines as expired for six calendar months after closing.
+It uses newly detected deadlines and restores renewed calls to the current
+inventory. If an explicit closure omits the deadline, the adapter uses the
+same ID's previous deadline. Unseen expired calls and closures with no
+current or previous deadline are excluded.
 
 ## Timing and publication
 
