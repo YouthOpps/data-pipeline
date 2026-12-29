@@ -53,9 +53,11 @@ When no usable public posts collection is advertised, the collector can
 follow sitemap links published in robots.txt or in the HTML head. It follows
 listed WordPress post maps, or a single sitemap containing dated article URLs.
 Missing maps and malformed XML get one paced retry. A failed map leaves
-other advertised maps eligible for collection. Any unresolved map prevents
-publication of a partial archive. Refusals, challenges and exhausted waits
-stop collection immediately. A missing article still listed in the archive
+other advertised maps and their articles eligible for collection. The
+collector attempts remaining repair pages after a failed repair and
+continues the posts scan after a category gap. Unresolved gaps prevent
+publication. Refusals, challenges, TLS failures and exhausted waits stop
+collection immediately. A missing article still listed in the archive
 remains a gap unless reconciliation confirms its removal.
 It never generates numbered sitemap filenames. Each article would require
 one public page read. The collector stops if the minimum request intervals
@@ -86,13 +88,19 @@ The source indexes individual announcements and excludes editorial articles
 and roundups. A collection title, including a count after a colon, prompts
 inspection of the rendered article. Separate application destinations,
 distinct linked listings or separate item deadlines support exclusion.
+For counted collections, the collector also checks
+numbered entries, including entries flattened into one paragraph. The count
+only bounds the entries checked. Distinct entries require separate application
+instructions or distinct named providers. One link can belong to one entry.
+Repeated links to the same application do not establish separate applications.
+Single-employer recruitment and numbered application steps are insufficient.
 The collector checks list items, headings and numbered entries in memory.
 An application or deadline shared across all items protects a single scheme.
 Differences in track eligibility, repeated identical deadlines and guidance
 links are insufficient. Counts,
 funding amounts and edition years alone cannot establish a roundup. The
 Action reports aggregate exclusions by evidence type and the number of
-retained calls with collection-like titles. Explicit job IDs distinguish
+retained calls with collection-like titles by reason. Explicit job IDs distinguish
 application links on a shared path. Tracking parameters are ignored.
 Publisher categories
 and application content identify
@@ -122,6 +130,15 @@ article must still qualify as an individual call. New archive entries without
 availability evidence are counted separately. A dated schedule for the
 advertised event can establish that an undated call has concluded.
 The collector requires consistent dates and retains incomplete schedules.
+For undated internships, fellowships and placements, the collector checks
+whether the article explicitly ties the advertised placement or applications
+to the same past season as the title. Another term, later year or evidence
+of rolling or recurring intake keeps the call eligible. A missing fixed
+deadline alone gives no evidence of recurring intake. The schedule must
+identify the same placement type and season in a complete statement.
+Winter and current-year terms remain unresolved. The Action counts
+concluded placements separately.
+An ended placement supplies no application deadline.
 No publication date or title year determines expiry. A list of independently
 dated conferences is a roundup even without numbered headings.
 
