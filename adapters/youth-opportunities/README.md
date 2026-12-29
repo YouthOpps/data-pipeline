@@ -22,8 +22,10 @@ root on PYTHONPATH.
    Missing or disabled flags leave residual epochs inactive. All other posts
    require public per-ID details, including canonical links, status, content,
    publication date, locations and category IDs. The category endpoint
-   resolves all assigned labels. Missing articles or conflicting deadlines
-   prevent publication.
+   resolves all assigned labels. A direct HTTP 410 marks a removed post.
+   After an article 404, unresolved server error or repeated header timeout,
+   collection continues with later articles. Any unresolved gap or conflicting
+   deadline prevents replacement of the last good snapshot.
 4. [Formatting](publish.py) checks article evidence for closed applications,
    elapsed windows and invitations. Publication dates and title years alone
    cannot establish expiry. Date-only deadlines remain valid through the
@@ -67,6 +69,8 @@ saves only operational timing before creating publication credentials.
 The [writer](../../common/data_source.py) replaces only the source pair
 under `datas/youth-opportunities/` in one commit. It retains previously
 published calls as expired for six calendar months after their deadline.
+Explicit early closures use the current deadline or the previously verified
+deadline if the article omits it. Closures without either date are excluded.
 Date-only deadlines use UTC−12 when the publisher timezone is unknown.
 Renewals replace expired entries. The Actions summary reports the confirmed
 stored count including retained records. A complete inventory

@@ -212,12 +212,14 @@ def exclusion(row, checked):
     return None
 
 
-def _summary(row, category, location, deadline):
+def _summary(row, category, location, deadline, closed):
     body = _article_text(row)
     facts = []
     if location:
         facts.append(f"Location: {location}.")
-    if deadline:
+    if closed:
+        facts.append("Applications are closed.")
+    elif deadline:
         facts.append(f"Applications close {deadline[:10]}.")
     if re.search(r"\b(?:online|virtual) "
                  r"(?:course|workshop|conference|class|training)\b",
@@ -255,11 +257,15 @@ def _records(rows, previous, checked, elapsed):
     for row in rows:
         native_id = str(row["id"])
         record_id = SOURCE + "-" + native_id
+        old = existing.get(record_id, {})
         reason = exclusion(row, checked)
-        expired = reason == "elapsed application deadline"
-        if reason and not (expired and record_id in existing):
-            continue
         deadline = _deadline(row)
+        closed = reason == "explicitly closed"
+        expired = closed or reason == "elapsed application deadline"
+        if closed and not deadline:
+            deadline = old.get("deadline")
+        if reason and not (expired and old and deadline):
+            continue
         status = "open" if deadline else "unknown"
         if expired:
             status = "expired"
@@ -278,7 +284,7 @@ def _records(rows, previous, checked, elapsed):
             "language": "en", "kind": "opportunity",
             "published_at": published.isoformat().replace("+00:00", "Z"),
             "summary": _summary(row, tags[0] if tags else "opportunities",
-                                location, deadline),
+                                location, deadline, closed),
             "tags": tags, "category": categories[0], "categories": categories,
             "host_countries": [], "eligible_countries": [],
             "location": location,
@@ -289,7 +295,6 @@ def _records(rows, previous, checked, elapsed):
                 "evidence": [POSTS, API + "posts/" + native_id],
             },
         }
-        old = existing.get(record_id, {})
         previous_content = {k: v for k, v in old.items() if k not in TIMES}
         same = record == previous_content
         record.update(created_at=old.get("created_at", checked),
