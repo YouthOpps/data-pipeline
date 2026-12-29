@@ -20,9 +20,12 @@ Programs with additional selection criteria can have different deadlines.
 Offer acceptance dates and individual courses fall outside this inventory.
 
 Date-only deadlines include the entire Canberra day. Explicit closing times
-use the stated offset or Canberra local time. Closed or expired intakes
-are excluded. Content changes update the modification time. Ordinary
-refreshes advance the last-seen and last-checked times.
+use the stated offset or Canberra local time. Complete refreshes retain
+previously published intakes as expired for six calendar months after
+their deadline, even if the panel disappears. A renewed intake takes
+precedence. Closed intakes without an elapsed deadline and newly seen
+expired intakes are excluded. Content changes update the modification time.
+Ordinary refreshes advance the last-seen and last-checked times.
 
 The Action runs daily at 03:55 UTC with manual dispatch and scoped main
 pushes. The shared ANU queue serializes runs. Each run reads robots.txt
