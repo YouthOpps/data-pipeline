@@ -11,6 +11,7 @@ from common import data_source
 from get_data import HOME
 
 SOURCE = "fr-campus-france"
+DATE_ZONE = ZoneInfo("Europe/Paris")
 TYPES = {
     "1": "Study",
     "2": "Research",
@@ -63,12 +64,13 @@ def format_records(first, second, previous, checked, deadlines):
     old = {row["id"]: row for row in previous}
     records = []
     today = datetime.fromisoformat(checked).astimezone(
-        ZoneInfo("Europe/Paris")
+        DATE_ZONE
     ).date().isoformat()
     for number, (title, types, deadline) in sorted(facts.items()):
-        if deadline and deadline < today:
-            continue
         key = f"{SOURCE}-{number}"
+        expired = deadline is not None and deadline < today
+        if expired and key not in old:
+            continue
         prior = old.get(key, {})
         url = HOME
         summary = (
@@ -104,7 +106,7 @@ def format_records(first, second, previous, checked, deadlines):
             "host_countries": [],
             "eligible_countries": [],
             "publisher_country": "FR",
-            "status": "unknown",
+            "status": "expired" if expired else "unknown",
             "classification": {
                 "method": "publisher-financial-support-catalogue",
                 "status": "classified",
@@ -121,7 +123,8 @@ def format_records(first, second, previous, checked, deadlines):
             last_checked_at=checked,
         )
         records.append(record)
-    print(f"Read {len(facts)}, expired {len(facts) - len(records)}")
+    skipped = len(facts) - len(records)
+    print(f"Read {len(facts)}, skipped {skipped} unpublished expired")
     return records
 
 
@@ -168,4 +171,7 @@ def publish(report):
     else:
         return
     files["metadata.json"] = metadata(previous, count=count, **report)
-    print("Published", data_source.commit(SOURCE, baseline, files))
+    date_zone = DATE_ZONE if report["state"] == "success" else None
+    revision = data_source.commit(SOURCE, baseline, files, date_zone=date_zone)
+    count = files["metadata.json"]["record_count"]
+    print(f"Published {revision} with {count} programmes")
