@@ -68,6 +68,10 @@ def track(job):
     return category(title)
 
 
+class PageError(ValueError):
+    """A recoverable inventory gap with a safe diagnostic."""
+
+
 class DellClient(Client):
     """Keep Dell's minimum gaps even when the server supplies rate headers."""
 
@@ -103,7 +107,7 @@ class DellClient(Client):
                     reason = (error.reason if isinstance(error, URLError)
                               else error)
                     if attempt or isinstance(reason, ssl.SSLError):
-                        raise RuntimeError(
+                        raise PageError(
                             f'{path} connection failed: {type(reason).__name__}'
                         ) from error
                     continue
@@ -135,6 +139,8 @@ class DellClient(Client):
                 failed = status == 429 or 500 <= status < 600
                 if failed and not attempt:
                     continue
+                if inventory and (status in (404, 410) or 500 <= status < 600):
+                    raise PageError(f'HTTP {status} at {path}')
                 return status, headers, body
             finally:
                 rate.complete(inventory, transport_error=failed)
@@ -159,50 +165,69 @@ def page(client, offset, keyword=None):
         url += f',offset={offset}'
     text, _ = client.get(url, inventory=True)
     data = json.loads(text)
-    if (data.get('count') != 1 or data.get('hasMore') is not False
+    if (not isinstance(data, dict) or data.get('count') != 1
+            or data.get('hasMore') is not False
+            or not isinstance(data.get('items'), list)
             or len(data['items']) != 1):
-        raise ValueError('Incomplete Dell search envelope')
+        raise PageError('Incomplete Dell search envelope')
     result = data['items'][0]
-    rows = result['requisitionList']
-    total = result['TotalJobsCount']
+    if not isinstance(result, dict):
+        raise PageError('Invalid Dell search result')
+    rows = result.get('requisitionList')
+    total = result.get('TotalJobsCount')
     if (result['SiteNumber'] != 'CX_1001' or result['Offset'] != offset
             or result['Limit'] != 24 or result.get('Keyword') != keyword
             or result['Facets'] != 'NONE' or result.get('Location')
             or result.get('WorkLocationCountryCode')
             or result.get('CorrectedKeyword') or type(total) is not int
-            or total < offset or len(rows) != min(24, total - offset)):
-        raise ValueError(f'Incomplete Dell page at offset {offset}')
+            or total < 0 or not isinstance(rows, list)
+            or len(rows) != min(24, max(0, total - offset))):
+        raise PageError('Invalid search filters, total or page length')
+    for row in rows:
+        if (not isinstance(row, dict) or not isinstance(row.get('Id'), str)
+                or not re.fullmatch(r'[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*',
+                                    row['Id'])):
+            raise PageError('Invalid requisition ID')
+        if (not isinstance(row.get('Title'), str) or not row['Title'].strip()
+                or not isinstance(row.get('PrimaryLocationCountry'), str)
+                or not re.fullmatch(r'[A-Z]{2}',
+                                    row['PrimaryLocationCountry'])):
+            raise PageError('Missing or invalid requisition title or country')
     print(f'{keyword or "all"} {offset} / {total} ({len(rows)})', flush=True)
     return total, rows
 
 
 def _inventory(client, keyword=None):
-    """Revisit the affected prefix once when the live total changes."""
-    total, rows = page(client, 0, keyword)
-    pages = {0: rows}
-    changed_at = None
-    offset = 24
-    while offset < total:
-        try:
-            current, rows = page(client, offset, keyword)
-        except (OSError, HTTPException, ValueError, KeyError) as error:
-            print(f'Incomplete offset {offset}: {type(error).__name__}')
+    """Fill gaps against the latest total, including after a count reversal."""
+    pages = {}
+    total = 0
+    for sweep in range(1, 4):
+        offset = 0
+        while offset < max(1, total):
+            if offset not in pages:
+                try:
+                    current, rows = page(client, offset, keyword)
+                except (OSError, HTTPException, ValueError, KeyError) as error:
+                    reason = (str(error) if isinstance(error, PageError)
+                              else type(error).__name__)
+                    print(f'{keyword or "all"} offset {offset}: {reason}',
+                          flush=True)
+                else:
+                    if current != total:
+                        pages.clear()
+                        total = current
+                    if offset < max(1, total):
+                        pages[offset] = rows
             offset += 24
-            continue
-        if current != total:
-            if changed_at is not None:
-                raise ValueError('Dell inventory changed again during scan')
-            changed_at = offset
-            total = current
-        pages[offset] = rows
-        offset += 24
-    if changed_at is not None:
-        for offset in range(changed_at - 24, -1, -24):
-            current, rows = page(client, offset, keyword)
-            if current != total:
-                raise ValueError('Dell total changed during reconciliation')
-            pages[offset] = rows
-    return reconcile(pages, total)
+        try:
+            return reconcile(pages, total)
+        except PageError as error:
+            print(f'Dell sweep {sweep}: {error}', flush=True)
+            if sweep == 3:
+                raise
+            # A same-count reshuffle can move jobs across any page boundary.
+            if len(pages) == max(1, (total + 23) // 24):
+                pages.clear()
 
 
 def reconcile(pages, total):
@@ -210,16 +235,14 @@ def reconcile(pages, total):
     jobs = {}
     for offset in range(0, max(1, total), 24):
         if offset not in pages:
-            raise ValueError(f'Missing Dell page at offset {offset}')
+            raise PageError(f'Missing Dell page at offset {offset}')
         for row in pages[offset]:
             key = row['Id']
-            if not isinstance(key, str) or not re.fullmatch(
-                r'[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*', key
-            ) or key in jobs:
-                raise ValueError(f'Invalid or repeated ID at offset {offset}')
+            if key in jobs:
+                raise PageError(f'Repeated Dell ID at offset {offset}')
             jobs[key] = row
     if len(jobs) != total:
-        raise ValueError(f'Incomplete inventory: {len(jobs)}/{total}')
+        raise PageError(f'Incomplete inventory: {len(jobs)}/{total}')
     return jobs
 
 
@@ -227,8 +250,12 @@ def get_data(client):
     """Use the unfiltered catalog and check both legacy searches on zero."""
     jobs = _inventory(client)
     if not any(track(row) for row in jobs.values()):
+        omitted = []
         for term in ('intern', 'graduate'):
             matches = _inventory(client, term)
             if any(track(row) for row in matches.values()):
-                raise ValueError(f'Dell inventory omitted {term} vacancies')
+                omitted.append(term)
+        if omitted:
+            terms = ', '.join(omitted)
+            raise PageError(f'Dell inventory omitted {terms} vacancies')
     return jobs
