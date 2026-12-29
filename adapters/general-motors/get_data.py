@@ -564,18 +564,19 @@ def validate_application_link(apply_url, identifier):
             'Application link does not identify this official requisition')
 
 
-def inventory(client):
-    """Read the entire featured block, following explicit next links."""
+def inventory(client, cards):
+    """Keep validated cards as each featured page is read."""
     url = FEATURED_URL
     visited = set()
-    cards = {}
     while url:
         if url in visited:
             raise InventoryError('Repeated featured page')
         visited.add(url)
         try:
             body, _ = client.get(url, inventory=True)
-        except (ValueError, OSError, HTTPException) as error:
+        except (Blocked, RequestError):
+            raise
+        except (ValueError, RuntimeError, OSError, HTTPException) as error:
             raise InventoryError(
                 f'{urlsplit(url).path}: {type(error).__name__}') from error
         rows, following = parse_featured_hub(body)
@@ -587,13 +588,17 @@ def inventory(client):
         url = urljoin(url, following) if following else None
         if url and urlsplit(url).path != urlsplit(FEATURED_URL).path:
             raise InventoryError('Unexpected featured pagination target')
-    return cards
 
 
 def get_data(client):
-    cards = inventory(client)
+    cards = {}
     details = {}
     errors = []
+    try:
+        inventory(client, cards)
+    except (RequestError, InventoryError) as error:
+        errors.append(str(error))
+    complete_inventory = not errors
     for identifier, card in cards.items():
         try:
             body, _ = client.get(card['url'])
@@ -611,11 +616,14 @@ def get_data(client):
                 reason = f'{path}: {cause}'
             print(f'{identifier}: {reason}')
             errors.append(reason)
-    try:
-        if inventory(client) != cards:
-            errors.append('Featured inventory changed during collection')
-    except (RequestError, InventoryError) as error:
-        errors.append(str(error))
+    if complete_inventory:
+        refreshed = {}
+        try:
+            inventory(client, refreshed)
+            if refreshed != cards:
+                errors.append('Featured inventory changed during collection')
+        except (RequestError, InventoryError) as error:
+            errors.append(str(error))
     if errors:
         raise InventoryError('Incomplete scan: ' + '; '.join(errors))
     return cards, details
