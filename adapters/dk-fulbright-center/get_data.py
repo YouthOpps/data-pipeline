@@ -322,7 +322,12 @@ _MONTHS = {
 
 
 def own_url(value, base=WEBSITE_URL):
-    parsed = urllib.parse.urlsplit(urllib.parse.urljoin(base, value))
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(urllib.parse.urljoin(base, value))
+    except ValueError:
+        return None
     if (
         parsed.scheme != "https"
         or parsed.hostname
@@ -332,7 +337,16 @@ def own_url(value, base=WEBSITE_URL):
         or parsed.query
     ):
         return None
-    return "https://fulbrightcenter.dk" + parsed.path.rstrip("/") + "/"
+    target = "https://fulbrightcenter.dk" + parsed.path.rstrip("/") + "/"
+    try:
+        valid_port = parsed.port in (None, 443)
+    except ValueError:
+        valid_port = False
+    if not valid_port or re.search(r"[\s\x00-\x1f\x7f]", parsed.path):
+        if programme_path(target):
+            raise ValueError("Invalid programme URL")
+        return None
+    return target
 
 
 def programme_path(url):
@@ -360,41 +374,54 @@ def programme_path(url):
 
 def discover_urls(client, failures):
     """Read the entire public WordPress page collection."""
-    urls, identifiers = set(), set()
+    urls, identifiers = set(), {}
     page, pages = 0, 1
     expected = None
     while page < pages:
         page += 1
         endpoint = WEBSITE_URL + f"wp-json/wp/v2/pages?per_page=100&page={page}"
+        label = f"inventory page {page}"
         try:
             document, headers = client.get(endpoint, inventory=True)
-            count = int(headers["X-WP-Total"])
-            total = int(headers["X-WP-TotalPages"])
-            if page == 1:
-                if not 1 <= total <= count:
-                    raise ValueError("Invalid WordPress page totals")
-                expected = count, total
-                pages = total
-            if (count, total) != expected:
-                raise ValueError("Changed WordPress page totals")
+            try:
+                count = int(headers["X-WP-Total"])
+                total = int(headers["X-WP-TotalPages"])
+                if page == 1:
+                    if not 1 <= total <= count:
+                        raise ValueError("Invalid WordPress page totals")
+                    expected = count, total
+                    pages = total
+                if (count, total) != expected:
+                    raise ValueError("Changed WordPress page totals")
+            except (ValueError, KeyError, TypeError):
+                failures[label] = "Invalid or changed WordPress totals"
             items = json.loads(document)
             if not isinstance(items, list) or not items:
                 raise ValueError("Incomplete WordPress page inventory")
             print("Inventory", page, "of", pages, len(items), "pages")
-            for item in items:
-                target = own_url(item["link"])
-                if not target or item["id"] in identifiers:
-                    raise ValueError("Invalid or repeated WordPress page")
-                identifiers.add(item["id"])
-                if programme_path(target):
+            for index, item in enumerate(items, 1):
+                row = f"{label} row {index}"
+                if not isinstance(item, dict):
+                    failures[row] = "Invalid WordPress row"
+                    continue
+                try:
+                    target = own_url(item.get("link"))
+                except ValueError:
+                    failures[row] = "Invalid WordPress link"
+                    continue
+                if target and programme_path(target):
                     urls.add(target)
+                identifier = item.get("id")
+                if not target or type(identifier) is not int or identifier <= 0:
+                    failures[row] = "Invalid WordPress ID or link"
+                elif identifiers.setdefault(identifier, target) != target:
+                    failures[row] = "Conflicting WordPress page links"
         except (Blocked, QuotaExhausted):
             raise
-        except (ValueError, RuntimeError, KeyError, TypeError, OSError,
+        except (ValueError, RuntimeError, LookupError, OSError,
                 HTTPException) as error:
             if client.limiter.retry_at + 300 > client.job_end:
                 raise
-            label = f"inventory page {page}"
             print("Unresolved", label, type(error).__name__)
             failures[label] = type(error).__name__
     if not failures and (len(identifiers) != expected[0] or not urls):
@@ -684,8 +711,10 @@ def parse_programme(url, root, pages, checked):
         ]
         if not candidates:
             for link in nodes(article(root), "a"):
+                if link.text() != "Core Fulbright Student Grant":
+                    continue
                 target = own_url(link.attrs.get("href", ""), url)
-                if target and link.text() == "Core Fulbright Student Grant":
+                if target:
                     candidates.append(target)
         if len(set(candidates)) != 1 or candidates[0] not in pages:
             raise ValueError("Missing linked student grant deadline")
@@ -931,7 +960,8 @@ def read_pages(client, urls, failures):
                 print("Gone linked programme", url, error)
                 gone.add(url)
             continue
-        except (ValueError, RuntimeError, OSError, HTTPException) as error:
+        except (ValueError, RuntimeError, LookupError, OSError,
+                HTTPException) as error:
             if client.limiter.retry_at + 300 > client.job_end:
                 raise
             print("Unresolved", url, type(error).__name__)
@@ -939,7 +969,11 @@ def read_pages(client, urls, failures):
             continue
         pages[url] = root
         for link in nodes(content, "a"):
-            target = own_url(link.attrs.get("href", ""), url)
+            try:
+                target = own_url(link.attrs.get("href", ""), url)
+            except ValueError:
+                failures[url] = "Malformed article link"
+                continue
             if target and programme_path(target) and target not in pages:
                 pending.append(target)
     if failures:

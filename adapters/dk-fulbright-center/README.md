@@ -9,8 +9,11 @@ timing restoration stops collection before any replacement backup.
 ## Coverage
 
 The public WordPress pages API supplies the inventory. Follow each page
-until the advertised total and unique page IDs agree. The December 28 host
-check returned 67 pages in one response, including all 22 programme URLs
+until the advertised total and unique page IDs agree. Repeated IDs with
+the same normalized URL count once. Invalid rows and conflicting links
+fail the scan after collection of the remaining known programme URLs.
+The December 28 host check returned 67 pages in one response, including
+all 22 programme URLs
 from the 64-entry page sitemap. The 50-item RSS feed covered only 17.
 WordPress returned unexpanded page-builder shortcodes in rendered content.
 The Davis entry lacked its academic year and separate deadline headings
