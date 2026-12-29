@@ -690,23 +690,25 @@ def _past_placement(title, blocks, now):
     if any((match[1] or match[4]).lower() != season
            or int(match[2] or match[3]) != year for match in _TERM.finditer(text)):
         return False
+    # Another advertised season can be explicit even without a year.
+    seasons = r"(?:spring|summer|autumn|fall|winter)"
+    for match in re.finditer(
+            rf"\b(?:({seasons}) {placement}|{placement}(?: is| will run"
+            rf"| takes place| runs)? (?:in|for|during) (?:the )?({seasons}))\b",
+            text, re.I):
+        if (match[1] or match[2]).lower() != season:
+            return False
     # A season mentioned in a biography or an earlier edition is insufficient.
     schedule = re.compile(
-        rf"\b(?:applications? (?:are (?:open|invited|being accepted) )?"
+        rf"(?:the )?(?:applications? (?:are (?:open|invited|being accepted) )?"
         rf"for (?:the )?(?:{period} {placement}|{season} {placement} {year})"
-        rf"|{placement}(?: dates?)? (?:runs|takes place|will (?:run|take place"
-        rf"|be held|begin|start)|is scheduled) (?:in|during|for) {period})\b",
-        re.I)
-    label = re.compile(rf"(?:the )?{placement}(?: dates?)?\s*:\s*{period}[.]?", re.I)
-    confirmed = False
-    for line in blocks:
-        match = schedule.search(line)
-        if match and re.match(r"\s*(?:,?\s*(?:and|or|then|also)\b|/)",
-                              line[match.end():], re.I):
-            return False
-        if match or label.fullmatch(line):
-            confirmed = True
-    return confirmed
+        rf"|{placement}(?: dates?)?(?:\s*:\s*| "
+        rf"(?:(?:is|runs|takes place|will (?:run|take place|be held|begin|start)"
+        rf"|is scheduled) )?(?:in|during|for) ){period})[.:]?", re.I)
+    # Check complete statements so a qualifying clause cannot be discarded.
+    # Other sentences in the same paragraph can describe unrelated details.
+    return any(schedule.fullmatch(sentence)
+               for line in blocks for sentence in re.split(r"(?<=[.!?])\s+", line))
 
 
 def _past_event(title, blocks, now):
