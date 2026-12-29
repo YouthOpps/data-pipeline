@@ -13,14 +13,15 @@ were outside the filtered inventory.
 
 The global filters cover Apprenticeship, Internship, Recent Graduate and
 Talent Programs. General careers are outside the selection. Working
-students and dual study roles follow BMW's classification. Each run reads
-all 50-row pages twice, including older postings. Both passes must agree
-on the complete set of native IDs and facts. Identical rows count once.
-Conflicting facts, missing pages or inconsistent unique counts fail the
-refresh. A truncated response gets the existing paced retry. If a page
-still fails, collection continues through known permitted offsets within
-the run budget. An empty result requires
-an explicit zero total and no rows on both passes.
+students and dual study roles follow BMW's classification. Each pass reads
+all 50-row pages, including older postings. A truncated response gets the
+existing paced retry. If a page fails or the total changes, the pass
+continues through the largest advertised extent within the run budget.
+Identical rows count once. Missing pages, conflicting facts or inconsistent
+counts invalidate that pass. A fresh pass starts at offset zero. Publication
+requires two consecutive complete passes with matching native IDs and facts
+within four passes. An empty result requires an explicit zero total and no
+rows on both matching passes.
 
 The stable ID is `de-bmw-group-<native ID>`. The index attributes each
 listing to BMW Group and links to the original vacancy. Only an unambiguous
