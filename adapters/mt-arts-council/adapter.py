@@ -8,6 +8,7 @@ from email.utils import parsedate_to_datetime
 import fcntl
 import hashlib
 from html.parser import HTMLParser
+from http.client import IncompleteRead
 import io
 import ipaddress
 import json
@@ -179,6 +180,10 @@ class AdapterError(Exception):
 
 class PublisherBlocked(AdapterError):
     """An explicit refusal or human verification requirement."""
+
+
+class TransientPublisherError(AdapterError):
+    """A publisher transport failure eligible for one paced retry."""
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -579,10 +584,10 @@ def publisher_transport_error(error, url):
     hop = urllib.parse.urlunsplit(
         (parsed.scheme, parsed.hostname or "", parsed.path, "", "")
     )
-    return AdapterError(
-        "Publisher transport failure at " + hop + " (" + category + ")",
-        "fetch",
-    )
+    message = "Publisher transport failure at " + hop + " (" + category + ")"
+    if isinstance(cause, ssl.SSLCertVerificationError):
+        return AdapterError(message, "access")
+    return TransientPublisherError(message, "fetch")
 
 
 def transport_bytes(
@@ -657,7 +662,7 @@ def transport_bytes(
             challenge = (
                 response_headers.get("cf-mitigated", "").lower() == "challenge"
             )
-            if publisher and (status in (401, 403, 451) or challenge):
+            if publisher and (status in (401, 403, 407, 451, 511) or challenge):
                 with locked_budget():
                     state = load_budget()
                     state["blocked"] = True
@@ -701,7 +706,7 @@ def transport_bytes(
                     )
                 try:
                     body = response.read(byte_limit + 1)
-                except (urllib.error.URLError, OSError) as error:
+                except (urllib.error.URLError, OSError, IncompleteRead) as error:
                     if publisher:
                         raise publisher_transport_error(
                             error, current
@@ -780,6 +785,23 @@ def robots_directive(parser, directive, url=None):
     return max(values, key=lambda rate: rate.seconds / rate.requests)
 
 
+def publisher_get(url, *, inventory=False, byte_limit=8_000_000):
+    """Retry transient failures through the normal completion and pacing guards."""
+    for attempt in range(2):
+        try:
+            status, headers, body = request_bytes(
+                url, publisher=True, byte_limit=byte_limit, inventory=inventory
+            )
+        except TransientPublisherError:
+            if attempt:
+                raise
+            continue
+        if status != 200:
+            check_non_listing_challenge(body)
+        if attempt or not 500 <= status < 600:
+            return status, headers, body
+
+
 def check_robots(url):
     """Only a missing policy or a valid robots response permits evaluation."""
     import urllib.robotparser
@@ -789,8 +811,14 @@ def check_robots(url):
     if parsed.path == "/robots.txt":
         return
     if origin not in _ROBOTS:
-        status, _, body = request_bytes(origin + "/robots.txt", publisher=True)
-        check_non_listing_challenge(body)
+        try:
+            status, _, body = publisher_get(origin + "/robots.txt")
+        except AdapterError as error:
+            if error.stage == "access":
+                raise
+            raise AdapterError(str(error), "access") from error
+        if status == 200:
+            check_non_listing_challenge(body)
         if status in (404, 410):
             _ROBOTS[origin] = None
         elif status == 200:
@@ -849,9 +877,7 @@ def fetch_public(url, inventory=False):
     """Read a complete native listing or its explicitly observed loader asset."""
     reviewed = public_url(url)
     check_robots(reviewed)
-    return request_bytes(
-        reviewed, publisher=True, byte_limit=3_000_000, inventory=inventory
-    )
+    return publisher_get(reviewed, inventory=inventory, byte_limit=3_000_000)
 
 
 def workflow_api(path):
@@ -1813,17 +1839,20 @@ def prepare_collection():
     _STATE_TRUSTED = True
 
 
+_CHALLENGE = re.compile(
+    r"\b(?:(?:verify|confirm) (?:that )?you are (?:a )?human|"
+    r"access (?:denied|blocked)|request (?:has been )?(?:blocked|denied)|"
+    r"checking your browser|just a moment|unusual traffic)\b",
+    re.I,
+)
+
+
 def check_non_listing_challenge(body):
     """Recognize a challenge replacing robots or the loader, even on a 404."""
     text = body.decode("utf-8-sig", "replace").lstrip()
     if text.startswith("<"):
         document_root(text, complete=False)
-    elif re.match(
-        r"(?:verify (?:that )?you are (?:a )?human|checking your browser|"
-        r"access denied|request blocked|confirm you are (?:a )?human)\b",
-        text,
-        re.I,
-    ):
+    elif _CHALLENGE.match(text):
         refuse_challenge()
 
 
@@ -1869,8 +1898,7 @@ def document_root(text, complete=True):
     title = " ".join(
         n.text() for head in nodes(root, "head") for n in nodes(head, "title")
     )
-    challenge = r"verify (?:that )?you are human|confirm (?:that )?you are (?:a )?human|access (?:denied|blocked)|request (?:has been )?(?:blocked|denied)|checking your browser|just a moment|unusual traffic"
-    if re.search(challenge, visible, re.I) or re.match(challenge, title, re.I):
+    if _CHALLENGE.search(visible) or _CHALLENGE.match(title):
         refuse_challenge()
     if complete and not re.search(
         r"</body\s*>\s*</html\s*>\s*(?:<!--[\s\S]*?-->\s*)*$", text, re.I
@@ -2364,6 +2392,9 @@ def fresh_records(records, old, attempt, checked):
     }
     for record in records:
         before = prior.get(record["id"], {})
+        # Only an explicit closure may inherit the verified deadline for this ID.
+        if record["status"] == "expired" and not record["deadline"]:
+            record["deadline"] = before.get("deadline")
         same = {k: v for k, v in before.items() if k not in temporal} == {
             k: v for k, v in record.items() if k not in temporal
         }
@@ -2404,12 +2435,6 @@ def run_body(publishing):
             records = collect()
             checked = utc_now()
             fresh_records(records, old, attempt, checked)
-            # Leave undated closures out so the helper can assess the prior cutoff.
-            records = [
-                record
-                for record in records
-                if record["status"] != "expired" or record["deadline"]
-            ]
             records = retain_expired(
                 records,
                 old,
@@ -2865,10 +2890,11 @@ def verify_client_loader(script):
             )
 
 
-def collect_listings():
-    """Exhaust declared funding pagination and the complete preloaded call hub."""
+def funding_archive():
+    """Follow only native continuations, even if a card fails validation."""
     records, exclusions, seen_pages, expected_max = [], [], set(), None
     url, page_number, funding_count = FUNDING_URL, 1, 0
+    card_error = None
     while True:
         if url in seen_pages:
             raise AdapterError("Funding pagination cycle", "parse")
@@ -2901,31 +2927,56 @@ def collect_listings():
             raise AdapterError(
                 "Funding inventory changed during complete scan", "parse"
             )
-        rows, dropped, count = funding_cards(root, url)
-        records.extend(rows)
-        exclusions.extend(dropped)
-        funding_count += count
+        try:
+            rows, dropped, count = funding_cards(root, url)
+        except AdapterError as error:
+            if error.stage not in ("parse", "validate"):
+                raise
+            card_error = error
+        else:
+            records.extend(rows)
+            exclusions.extend(dropped)
+            funding_count += count
         if page_number == expected_max:
             break
         following = anchor.attrs.get("data-next-page", "")
         if following != FUNDING_URL + str(page_number + 1) + "/":
             raise AdapterError("Unproven native funding continuation", "parse")
         url, page_number = public_url(following), page_number + 1
+    if card_error:
+        raise card_error
+    return records, exclusions, len(seen_pages), funding_count
+
+
+def collect_listings():
+    """Check both inventories before reporting an unresolved coverage gap."""
+    funding_error = None
+    try:
+        records, exclusions, funding_pages, funding_count = funding_archive()
+    except AdapterError as error:
+        if error.stage not in ("fetch", "parse", "validate"):
+            raise
+        funding_error = error
+    except UnicodeDecodeError as error:
+        funding_error = error
+
     status, _, body = fetch_public(OPPORTUNITIES_URL, inventory=True)
     if status != 200:
         raise AdapterError(
             "Opportunity hub returned HTTP " + str(status), "fetch", status
         )
     root = document_root(body.decode("utf-8", "strict"))
-    rows, dropped, opportunity_count = opportunity_cards(root)
     script_url = loader_script(root)
     status, _, body = fetch_public(script_url)
-    check_non_listing_challenge(body)
     if status != 200:
         raise AdapterError(
             "Opportunity loader could not be verified", "fetch", status
         )
+    check_non_listing_challenge(body)
     verify_client_loader(body.decode("utf-8", "strict"))
+    rows, dropped, opportunity_count = opportunity_cards(root)
+    if funding_error:
+        raise funding_error
     records.extend(rows)
     exclusions.extend(dropped)
     # These exact publisher crossposts identify the same listed Artivisti call.
@@ -2961,7 +3012,7 @@ def collect_listings():
         json.dumps(
             {
                 "event": "complete_inventory",
-                "funding_pages": len(seen_pages),
+                "funding_pages": funding_pages,
                 "funding_cards": funding_count,
                 "opportunity_cards": opportunity_count,
                 "records": len(records),
