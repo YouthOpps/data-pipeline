@@ -17,14 +17,30 @@ tags and dates. The public listing uses the pagina parameter. Follow every
 page to the advertised total and check for duplicate slugs. Read the
 deduplicated candidate details for eligibility, grouped offers and deadlines.
 
-Exclude reports, explicit closures, completed events and expired calls.
+Exclude reports, explicit closures and completed events. Use the news date
+or article publication metadata when available. Resolve yearless application
+dates against the edition first, then the dated notice. Publication age
+alone never establishes expiry. Multiple unresolved closing dates stay unknown.
 Date-only deadlines include the closing day in Europe/Lisbon. Keep unknown
 deadlines when the publisher supplies no unambiguous closing date.
 Reconcile IDs and first-seen timestamps against the previous source pair.
+Send previously published calls with a deadline as expired when they close
+early or the deadline passes. Shared retention ends six calendar months
+after the deadline. New historical calls are excluded.
+When a closure omits the deadline, use the matched prior deadline.
 
-The inventory job produces one sorted, unique detail plan. Two serial
-workers read successive halves and pass forward only parsed records,
-remaining URLs, coverage counts and timing within the same run and attempt.
+The inventory job restarts news pagination once on count drift, duplicate
+slugs or a missing interior page. If both passes fail, scan readable news
+entries from either pass and retain the prior publication. A failed directory
+leaves other known directories and details scannable. Unresolved inventory
+gaps prevent publication.
+The inventory job produces one sorted, unique detail plan.
+Two serial workers read successive halves and pass forward parsed records,
+remaining URLs with publication dates, unresolved gaps, coverage counts and
+timing within the same run and attempt. Workers retry transport failures
+after unrelated details. A direct HTTP 410 confirms a withdrawn detail.
+A missing required detail still fails publication
+because catalogue summaries can omit eligibility and separate offers.
 For recovery, select **Re-run all jobs**. Each attempt starts with a fresh
 inventory and restores applicable publisher waits. Partial reruns cannot
 reuse another attempt's collection results.

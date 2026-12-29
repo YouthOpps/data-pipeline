@@ -270,9 +270,21 @@ def classify(title):
     return "other"
 
 
-def application_dates(text, context_year=None):
-    """Keep dates without an explicit year or unambiguous closing unset."""
+REOPENING = (
+    r"(?:candidaturas|inscricoes) (?:estao |foram |ja estao )?"
+    r"(?:reabertas|reabriram)|"
+    r"reabertas (?:as )?(?:candidaturas|inscricoes)|"
+    r"(?:reabertura de|reabriram as|novas) (?:candidaturas|inscricoes)"
+)
+
+
+def application_dates(text, context_year=None, published=None):
+    """Resolve only application dates, using the edition before news context."""
     value = folded(text)
+    start = 0
+    for reopening in re.finditer(rf"\b(?:{REOPENING})\b", value):
+        start = reopening.start()
+    value = value[start:]
     closings = set()
     pattern = (
         r"(?:(?:candidaturas|inscricoes)\s+"
@@ -305,6 +317,20 @@ def application_dates(text, context_year=None):
     )
     matches.extend(re.finditer(reverse, value))
     date_end = r"(\d{1,2})\s+de\s+([a-z]+)(?:\s+de\s+(\d{4}))?"
+    until = r"ate (?:ao dia |dia |ao proximo dia )?" + date_end
+    for expression in (
+        rf"\b(?:{REOPENING}),?\s+" + until,
+        r"\bcandidaturas (?:abertas )?(?:ao|para o) programa "
+        r"[\w ]{0,120}?\b20\d{2}\+?\s+" + until,
+        r"\bcandidaturas abertas para a edicao (?:de )?20\d{2} "
+        r"[\w ]{0,120}?\s+" + until,
+        r"\b(?:candidaturas|inscricoes) (?:[a-z]+ )?"
+        r"prorrogad[oa]s?\s+" + until,
+        r"\b(?:prorrogad[oa]s?|candidaturas abertas),?\s+" + until
+        + r"(?=, [^.!?;]{0,90}\bcandidaturas\b|,? aos? )",
+        until + r", [^.!?;]{0,150}\bpodem apresentar a candidatura\b",
+    ):
+        matches.extend(re.finditer(expression, value))
     date_start = r"\d{1,2}(?:\s+de\s+[a-z]+(?:\s+de\s+\d{4})?)?"
     # Bound qualifiers to the application noun; subordinate event/project
     # clauses
@@ -354,22 +380,42 @@ def application_dates(text, context_year=None):
         )
     )
     for match in matches:
+        extension = re.match(
+            r",?\s+(?:agora )?prorrogad[oa]s?\s+" + until,
+            value[match.end():],
+        )
         day, month, year = match.groups()
-        year = year or context_year
-        if not year:
-            continue
         try:
             number = int(month) if month.isdigit() else MONTHS[month]
-            closings.add(
-                datetime(int(year), number, int(day)).date().isoformat()
-            )
+            year = year or context_year
+            if not year and published:
+                # Only infer a rollover across the turn of the year.
+                year = published[:4]
+                if published[5:7] == "12" and number == 1:
+                    year = str(int(year) + 1)
+                elif number < int(published[5:7]):
+                    continue
+            if not year:
+                continue
+            closing = datetime(int(year), number, int(day)).date()
         except (ValueError, KeyError):
             continue
+        if extension:
+            day, month, replacement_year = extension.groups()
+            try:
+                replacement = datetime(
+                    int(replacement_year or year), MONTHS[month], int(day)
+                ).date()
+            except (ValueError, KeyError):
+                replacement = None
+            if replacement and replacement >= closing:
+                closing = replacement
+        closings.add(closing.isoformat())
     return closings
 
 
-def application_deadline(text, context_year=None):
-    closings = application_dates(text, context_year)
+def application_deadline(text, context_year=None, published=None):
+    closings = application_dates(text, context_year, published)
     return next(iter(closings)) if len(closings) == 1 else None
 
 
@@ -409,7 +455,22 @@ def article_content(root, url):
     return title, [main]
 
 
-def parse_detail(root, url, programme=False):
+def publication_date(value):
+    """Keep the publisher's date or a timezone-qualified instant."""
+    if not isinstance(value, str):
+        return None
+    try:
+        stamp = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    if stamp.tzinfo:
+        return stamp.isoformat()
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
+        return value
+    return None
+
+
+def parse_detail(root, url, published=None):
     canonical = [
         link.attrs["href"]
         for link in nodes(root, "link")
@@ -420,8 +481,21 @@ def parse_detail(root, url, programme=False):
         url = public_url(
             urllib.parse.urljoin(url, one(canonical, "canonical URL"))
         )
-    programme = programme or "/noticias/" not in url
+    programme = "/noticias/" not in url
     title, blocks = article_content(root, url)
+    dates = {
+        publication_date(node.attrs.get("content"))
+        for node in nodes(root, "meta")
+        if node.attrs.get("property") == "article:published_time"
+    }
+    dates.update(
+        publication_date(node.attrs.get("datetime"))
+        for node in nodes(root, "time")
+        if node.attrs.get("itemprop") == "datePublished"
+    )
+    dates.discard(None)
+    if len(dates) == 1:
+        published = dates.pop()
     text = " ".join(block.text() for block in blocks)
     if not title or not text:
         raise AdapterError("Incomplete official detail: " + url, "parse")
@@ -458,6 +532,7 @@ def parse_detail(root, url, programme=False):
         url,
         [category],
         kind=kind,
+        published_at=published,
         method="publisher-html",
         evidence=[ATTRIBUTION, "Live official content: " + url]
         + material_facts(text),
@@ -470,11 +545,14 @@ def parse_detail(root, url, programme=False):
         summary[:480].rsplit(" ", 1)[0] if len(summary) > 480 else summary
     )
     record["summary_language"] = LANGUAGE
-    record["deadline"] = application_deadline(text)
+    year = edition_year(title, offer_units(blocks))
+    record["deadline"] = application_deadline(
+        title + ". " + text, year, published
+    )
     today = datetime.now(ZoneInfo("Europe/Lisbon")).date().isoformat()
-    if completed_event(title, value, today):
-        return None
-    elif record["deadline"] and record["deadline"] < today:
+    if record["deadline"] and record["deadline"] < today:
+        record["status"] = "expired"
+    elif completed_event(title, value, today, year, published):
         record["status"] = "expired"
     elif closed(value):
         record["status"] = "expired"
@@ -503,8 +581,7 @@ def edition_year(title, units):
     years = set(re.findall(r"\b20\d{2}\b", title))
     if not years:
         text = " ".join(value for _, value in units)
-        text = re.sub(r"\b\d{1,2}/\d{1,2}/\d{4}\b", "", text)
-        years = set(re.findall(r"\b20\d{2}\b", text))
+        years = set(re.findall(r"\bedicao (?:de )?(20\d{2})\b", folded(text)))
     return next(iter(years)) if len(years) == 1 else None
 
 
@@ -760,6 +837,8 @@ def split_offers(root, record):
     if not sections:
         return [record]
     shared = record["title"] + " " + " ".join(common)
+    introduction = folded(" ".join(common))
+    today = datetime.now(ZoneInfo("Europe/Lisbon")).date().isoformat()
     result = []
     for key, section in sections.items():
         facts = " ".join(section["facts"])
@@ -806,18 +885,36 @@ def split_offers(root, record):
             ]
             + material_facts(shared + " " + facts),
         }
-        closings = application_dates(facts, year)
-        if not closings:
-            closings = application_dates(shared, year)
-        track["deadline"] = next(iter(closings)) if len(closings) == 1 else None
-        track["status"] = (
-            "expired" if closed(folded(shared + " " + facts)) else "unknown"
-        )
-        if (
-            track["deadline"]
-            and track["deadline"]
-            < datetime.now(ZoneInfo("Europe/Lisbon")).date().isoformat()
+        published = record["published_at"]
+        track["status"] = "unknown"
+        applicable = set(common + section["facts"])
+        ordered = []
+        for _, text in units:
+            if text in applicable:
+                ordered.append(text)
+            else:
+                ordered.extend(
+                    sentence for sentence in re.split(r"(?<=[.!?])\s+", text)
+                    if sentence in applicable
+                )
+        offer = record["title"] + ". " + " ".join(ordered)
+        if re.search(rf"\b(?:{REOPENING})\b", folded(offer)):
+            track["deadline"] = application_deadline(offer, year, published)
+        else:
+            closings = application_dates(facts, year, published)
+            if not closings:
+                closings = application_dates(shared, year, published)
+            track["deadline"] = (
+                next(iter(closings)) if len(closings) == 1 else None
+            )
+        if closed(folded(offer)):
+            track["status"] = "expired"
+        if completed_event(
+            track["title"], folded(facts), today, year, published,
+            shared=introduction,
         ):
+            track["status"] = "expired"
+        if track["deadline"] and track["deadline"] < today:
             track["status"] = "expired"
         result.append(track)
     return result
@@ -832,6 +929,7 @@ class Publisher(http_access.Client):
 
     def __init__(self, *sources):
         super().__init__(WEBSITE_URL)
+        self.request_hops = 0
         limit = self.limiter
         timing.apply(limit, *sources)
         limit.physical_gap = max(12.2, getattr(limit, "physical_gap", 0))
@@ -841,6 +939,8 @@ class Publisher(http_access.Client):
         self.job_end = time.time() + 6 * 3600 - 300
 
     def _request(self, url, inventory):
+        # The shared client calls this once per redirect hop.
+        self.request_hops += 1
         limit = self.limiter
         path = urllib.parse.urlsplit(url).path
         request = Request(url, headers={"User-Agent": http_access.USER_AGENT})
@@ -911,7 +1011,7 @@ class Publisher(http_access.Client):
                     body, re.I,
                 ):
                     raise Blocked(f"Publisher challenge at {path}")
-                if status in (429, 500, 502, 503, 504) and not attempt:
+                if (status == 429 or 500 <= status < 600) and not attempt:
                     print(f"HTTP {status} {path}, paced retry")
                     continue
                 return status, headers, body
@@ -927,6 +1027,7 @@ class Publisher(http_access.Client):
 
 
 def read_html(client, url, inventory=False):
+    client.request_hops = 0
     text, headers = client.get(url, inventory)
     if "html" not in headers.get("Content-Type", "").lower():
         raise ValueError(f"Expected HTML at {url}")
@@ -958,37 +1059,72 @@ def listing(root):
     raise ValueError("Missing embedded IPDJ inventory")
 
 
-def news_inventory(read):
+class InventoryChanged(ValueError):
+    """A moving archive requires a new complete pagination pass."""
+
+
+def news_inventory(read, items):
     page = 1
-    items = {}
     total = None
+    missing = []
     while True:
         url = NEWS_URL if page == 1 else f"{NEWS_URL}?pagina={page}"
-        data = listing(read(url, True))
+        try:
+            data = listing(read(url, True))
+            if data.get("page") != page or not isinstance(
+                data.get("items"), list
+            ):
+                raise ValueError(f"Unreadable news page {page}")
+            if not isinstance(data["total"], int) or data["total"] < 0:
+                raise ValueError(f"Invalid news total on page {page}")
+            if not data["items"] and data["total"]:
+                raise ValueError(f"Empty news page {page}")
+        except Blocked:
+            raise
+        except (
+            RuntimeError, ValueError, AdapterError, HTTPException, OSError
+        ) as error:
+            if not total or str(error).startswith((
+                "HTTP 429 ", "Publisher wait exceeds job window"
+            )):
+                raise
+            print(f"Missing news page {page}: {error}")
+            missing.append(page)
+            page += 1
+            if page > last_page:
+                raise InventoryChanged(f"Missing news pages: {missing}")
+            continue
         if total is None:
             total = data["total"]
+            size = len(data["items"])
+            last_page = (total + size - 1) // size if size else 0
         if data["total"] != total:
-            raise ValueError("News total changed during collection")
-        if data["page"] != page:
-            raise ValueError(f"Unexpected news page {page}")
+            raise InventoryChanged("News total changed during collection")
         for item in data["items"]:
-            slug = item["slug"]
+            slug = item.get("slug") if isinstance(item, dict) else None
+            if not isinstance(slug, str) or not slug or not isinstance(
+                item.get("title"), str
+            ):
+                missing.append(page)
+                continue
             if slug in items:
-                raise ValueError(f"Repeated news item on page {page}")
+                raise InventoryChanged(f"Repeated news item on page {page}")
             items[slug] = item
         print(f"News page {page}: {len(data['items'])}, total {len(items)}")
-        if len(items) == total:
+        if len(items) == total and not missing:
             return items
+        if missing and (page >= last_page or len(items) >= total):
+            raise InventoryChanged(f"Missing news pages: {missing}")
         if not data["items"] or len(items) > total:
             raise ValueError("Incomplete news archive")
         page += 1
 
 
-def completed_event(title, text, today):
+def completed_event(title, text, today, context_year, published, shared=""):
     """Require completion evidence tied to the advertised event."""
     heading = folded(title)
     event = re.search(
-        r"webinar|seminario|workshop|conferencia|oficina|sessao",
+        r"webinar|seminario|workshop|conferencia|oficina|sessao|summit",
         heading,
     )
     if not event:
@@ -1003,17 +1139,17 @@ def completed_event(title, text, today):
         text,
     ):
         return False
-    dates = set()
-    for day, month, year in re.findall(
-        rf"(?:^|[.!?] )(?:(?:o|a) (?:{re.escape(heading)}|{event[0]}) )?"
-        r"(?:realiza-se|realizar-se-a|decorrera|tera lugar|acontece|"
-        r"webinar|sessao) (?:no dia |a |em )?"
-        r"(\d{1,2}) de ([a-z]+) de (20\d{2})\b", text
-    ):
-        if month in MONTHS and (not years or year in years):
-            dates.add(f"{year}-{MONTHS[month]:02d}-{int(day):02d}")
+    dates = event_dates(heading, event[0], text, context_year, published, years)
+    if not dates and shared:
+        # A section's own schedule takes precedence over the introduction.
+        parent = heading.partition(" | ")[0]
+        dates = event_dates(
+            parent, event[0], shared, context_year, published, years
+        )
     if dates:
         return max(dates) < today
+    if re.search(r"\b(?:promoveu|reuniu|realizou|organizou)\b", heading):
+        return True
     if re.search(
         r"inscricoes abertas|inscreva-se|participe|"
         r"convidamos|convite|realizar-se-a|decorrera|tera lugar|vai decorrer",
@@ -1029,14 +1165,51 @@ def completed_event(title, text, today):
     )
 
 
+def event_dates(heading, event, text, context_year, published, years):
+    """Extract dates tied to the named event, excluding application dates."""
+    dates = set()
+    if "sessao" in heading and "|" in heading:
+        for day, month, year in re.findall(
+            r"(?:no dia |(?:realiza-se|acontece|decorre) a )"
+            r"(\d{1,2}) de ([a-z]+)(?: de (20\d{2}))?\b", text
+        ):
+            year = year or context_year
+            if year and month in MONTHS:
+                dates.add(f"{year}-{MONTHS[month]:02d}-{int(day):02d}")
+    for day, month, year in re.findall(
+        rf"(?:^|[.!?] )(?:(?:o|a) (?:{re.escape(heading)}|{event}) )?"
+        r"(?:realiza-se|realizar-se-a|decorrera|tera lugar|acontece|"
+        r"webinar|sessao) (?:no dia |a |em )?"
+        r"(\d{1,2}) de ([a-z]+)(?: de (20\d{2}))?\b", text
+    ):
+        year = year or context_year
+        if not year and published and month in MONTHS:
+            if MONTHS[month] >= int(published[5:7]):
+                year = published[:4]
+        if year and month in MONTHS and (
+            not years or year in years or " | " in heading
+        ):
+            dates.add(f"{year}-{MONTHS[month]:02d}-{int(day):02d}")
+    return dates
+
+
 def closed(value):
-    return bool(re.search(
-        r"(?:candidaturas|inscricoes) (?:estao |foram |ja estao )?"
+    """Use the last explicit change to the applicable application window."""
+    changes = re.finditer(
+        r"(?P<closed>(?:candidaturas|inscricoes) (?:estao |foram |ja estao )?"
         r"(?:encerradas|fechadas|terminadas)\b|"
         r"(?:prazo|periodo) de (?:candidatura|inscricao)s? "
-        r"(?:terminou|encerrou|decorreu)\b",
+        r"(?:terminou|encerrou|decorreu)\b)|"
+        r"(?:candidaturas|inscricoes) (?:estao |foram |ja estao )?"
+        r"abertas\b|"
+        r"abertas (?:as )?(?:candidaturas|inscricoes)\b|"
+        rf"\b(?:{REOPENING})\b",
         value,
-    ))
+    )
+    latest = None
+    for change in changes:
+        latest = change
+    return bool(latest and latest.group("closed"))
 
 
 def links(root, prefix):
@@ -1050,54 +1223,88 @@ def resource_items(root):
     stream = embedded(root)
     for match in re.finditer(r'"items":\[', stream):
         items, _ = json.JSONDecoder().raw_decode(stream, match.end() - 1)
-        if items and "title" in items[0] and "id" in items[0]:
+        if any(
+            isinstance(item, dict) and "title" in item and "id" in item
+            for item in items
+        ):
             return items
     raise ValueError("Missing embedded IPDJ resources")
 
 
-def programme_inventory(read):
-    home = read(WEBSITE_URL, True)
-    paths = links(home, "/juventude/") | links(home, "/desporto/")
+def programme_inventory(read, failures):
+    """Keep independent directories scannable after a localized failure."""
+    home = read(WEBSITE_URL)
+    if home is None:
+        paths = set()
+    else:
+        paths = links(home, "/juventude/") | links(home, "/desporto/")
     topics = sorted(path for path in paths if path.count("/") == 2)
-    if not topics:
-        raise ValueError("Missing IPDJ resource directory")
+    if home is not None and not topics:
+        failures.append("Missing IPDJ resource directory")
     urls = set()
     for path in topics:
-        root = read(WEBSITE_URL.rstrip("/") + path, True)
-        items = resource_items(root)
-        resources = {path + "/" + item["id"] for item in items}
+        try:
+            topic_url = public_url(WEBSITE_URL.rstrip("/") + path)
+        except AdapterError:
+            failures.append("Unsupported topic directory URL")
+            continue
+        root = read(topic_url)
+        if root is None:
+            continue
+        try:
+            items = resource_items(root)
+        except ValueError:
+            failures.append(f"Unreadable resource directory {path}")
+            continue
+        resources = set()
+        for item in items:
+            identifier = item.get("id") if isinstance(item, dict) else None
+            if not isinstance(identifier, str) or not identifier.strip():
+                failures.append(f"Invalid resource ID at {path}")
+                continue
+            resources.add(path + "/" + identifier)
         visible = links(root, path + "/")
         if not visible.issubset(resources):
-            raise ValueError(f"Unmatched resource links at {path}")
+            failures.append(f"Unmatched resource links at {path}")
         count = re.search(r"(\d+) Resultados", root.text(), re.I)
         if not count or len(resources) != int(count[1]):
-            raise ValueError(f"Incomplete resource directory {path}")
+            failures.append(f"Incomplete resource directory {path}")
         urls.update(resources)
         print(f"{path}: {len(resources)} resources")
-    services = read(PROGRAMMES_URL, True)
-    service_links = links(services, "/servicos/")
-    service_count = re.search(r"(\d+) resultados?", services.text(), re.I)
-    if not service_count or int(service_count[1]) != len(service_links):
-        raise ValueError("Incomplete services directory")
-    urls.update(service_links)
-    calls = read(SOURCE_URL, True)
-    call_links = links(calls, "/candidaturas/")
-    if call_links:
-        call_count = re.search(r"(\d+) resultados?", calls.text(), re.I)
-        if not call_count or int(call_count[1]) != len(call_links):
-            raise ValueError("Incomplete applications directory")
-    urls.update(call_links)
-    if (not call_links
-            and "Sem resultados" not in calls.text()):
-        raise ValueError("Missing applications inventory")
-    return {public_url(WEBSITE_URL.rstrip("/") + url) for url in urls}
+    for url, prefix in (
+        (PROGRAMMES_URL, "/servicos/"), (SOURCE_URL, "/candidaturas/")
+    ):
+        root = read(url)
+        if root is None:
+            continue
+        entries = links(root, prefix)
+        if url == SOURCE_URL and not entries and "Sem resultados" in root.text():
+            continue
+        count = re.search(r"(\d+) resultados?", root.text(), re.I)
+        if not count or int(count[1]) != len(entries):
+            failures.append(f"Incomplete directory {prefix}")
+        urls.update(entries)
+    valid = set()
+    for url in sorted(urls):
+        try:
+            valid.add(public_url(WEBSITE_URL.rstrip("/") + url))
+        except AdapterError:
+            directory = url.rsplit("/", 1)[0].split("?", 1)[0]
+            failures.append(f"Unsupported resource URL under {directory}")
+    return valid
 
 
 def news_candidate(item):
     """Retain invitations and notices about programmes across all editions."""
-    text = folded(" ".join([
-        item["title"], item.get("summary") or "", *item.get("tags", [])
-    ]))
+    summary = item.get("summary")
+    tags = item.get("tags")
+    if summary is not None and not isinstance(summary, str):
+        return True
+    if tags is not None and (
+        not isinstance(tags, list) or not all(isinstance(tag, str) for tag in tags)
+    ):
+        return True
+    text = folded(" ".join([item["title"], summary or "", *(tags or [])]))
     if re.search(
         r"candidat|inscri|inscrev|participa|participe|bolsa|estagio|"
         r"voluntari|curso|formacao|oficina|workshop|summit|webinar|"
@@ -1119,56 +1326,109 @@ def get_data(client, old):
     def read(url, inventory=False):
         return read_html(client, url, inventory)
 
-    programmes = programme_inventory(read)
-    archive = news_inventory(read)
-    return detail_urls(programmes, archive, old)
+    failures = []
+
+    def directory(url):
+        try:
+            return read(url, True)
+        except Blocked:
+            raise
+        except (RuntimeError, ValueError, AdapterError, HTTPException, OSError) as error:
+            if str(error).startswith("HTTP 429 ") or (
+                client.limiter.retry_at + 90 > client.job_end
+            ):
+                raise
+            failures.append(f"{url}: {error}")
+            print(failures[-1])
+            return None
+
+    programmes = programme_inventory(directory, failures)
+    archive = {}
+    retry = {}
+    try:
+        try:
+            news_inventory(read, archive)
+        except InventoryChanged as error:
+            print(f"{error}, restarting news inventory")
+            archive = news_inventory(read, retry)
+    except Blocked:
+        raise
+    except (RuntimeError, ValueError, AdapterError, HTTPException, OSError) as error:
+        if str(error).startswith("HTTP 429 ") or (
+            client.limiter.retry_at + 90 > client.job_end
+        ):
+            raise
+        failures.append(f"News inventory: {error}")
+        print(failures[-1])
+        # A partial pass supplies scan targets only, never publication evidence.
+        archive.update(retry)
+    return detail_urls(programmes, archive, old, failures), failures
 
 
-def detail_urls(programmes, archive, old):
+def detail_urls(programmes, archive, old, failures):
     prior_slugs = {
         folded(urllib.parse.unquote(r["url"].split("/")[-1])) for r in old
     }
-    details = set(programmes)
-    for slug, item in archive.items():
-        if news_candidate(item) or folded(urllib.parse.unquote(slug)) in (
-            prior_slugs
-        ):
-            url = NEWS_URL + "/" + urllib.parse.quote(slug, safe="%")
-            details.add(public_url(url))
+    details = dict.fromkeys(programmes)
+    for index, (slug, item) in enumerate(archive.items(), 1):
+        try:
+            segment = urllib.parse.unquote(slug, errors="strict")
+            if (
+                re.search(r"%(?![0-9a-fA-F]{2})", slug)
+                or segment.strip() in ("", ".", "..")
+                or re.search(r"[/\\\x00-\x1f\x7f]", segment)
+            ):
+                raise ValueError("Invalid news slug")
+            url = public_url(NEWS_URL + "/" + urllib.parse.quote(slug, safe="%"))
+        except (AdapterError, ValueError):
+            failures.append(f"Unsupported news URL at archive entry {index}")
+            continue
+        if news_candidate(item) or folded(segment) in prior_slugs:
+            details[url] = (
+                publication_date(item.get("publishedAt"))
+                or publication_date(item.get("date"))
+            )
     print(f"{len(details)} candidate pages from {len(archive)} news items")
-    return sorted(details)
+    return sorted(details.items())
 
 
 def collect_details(read, details, client):
     records, failures = [], []
-    deferred = []
-    for url in details:
+    queue = list(details)
+    for index, (url, published) in enumerate(queue):
         try:
             root = read(url)
-            record = parse_detail(root, url)
+            record = parse_detail(root, url, published)
             if record:
                 records.extend(split_offers(root, record))
         except Blocked:
             raise
-        except TransportError:
-            deferred.append(url)
-            print(f"Deferred transport failure: {url}")
-        except (RuntimeError, ValueError, AdapterError, OSError) as error:
+        except (TransportError, HTTPException, OSError) as error:
+            if index < len(details):
+                queue.append((url, published))
+                print(f"Deferred {type(error).__name__}: {url}")
+            else:
+                failures.append(f"{url}: {type(error).__name__}")
+                print(failures[-1])
+        except (RuntimeError, ValueError, AdapterError) as error:
             path = urllib.parse.urlsplit(url).path
+            if str(error).startswith("HTTP 429 "):
+                raise
+            if str(error) == f"HTTP 404 at {path}" and index < len(details):
+                queue.append((url, published))
+                print(f"Deferred missing detail {path}")
+                continue
+            if (
+                client.request_hops == 1
+                and str(error) == f"HTTP 410 at {path}"
+            ):
+                print(f"Publisher withdrew detail {path}")
+                continue
             cause = str(error) if isinstance(error, RuntimeError) else (
                 type(error).__name__
             )
             failures.append(f"{path}: {cause}")
             print(failures[-1])
             if client.limiter.retry_at + 90 > client.job_end:
-                break
-    for url in deferred:
-        root = read(url)
-        record = parse_detail(root, url)
-        if record:
-            records.extend(split_offers(root, record))
-    if failures:
-        raise RuntimeError(f"{len(failures)} incomplete details: {failures[0]}")
-    current = [r for r in records if r["status"] != "expired"]
-    print(f"Read {len(records)}, excluded {len(records) - len(current)}")
-    return current
+                raise
+    return records, failures

@@ -34,12 +34,6 @@ def format_records(records, old, attempt, checked):
     today = instant.astimezone(ZoneInfo("Europe/Lisbon")).date().isoformat()
     unique = {}
     for record in records:
-        deadline = record.get("deadline")
-        if deadline and (
-            deadline < today if len(deadline) == 10
-            else datetime.fromisoformat(deadline) < instant
-        ):
-            continue
         key = record["id"]
         if key in unique and content(record) != content(unique[key]):
             raise ValueError(f"Conflicting IPDJ identity {key}")
@@ -70,6 +64,7 @@ def format_records(records, old, attempt, checked):
         current_urls[record["url"]] = current_urls.get(record["url"], 0) + 1
         identity = (record["url"], folded(record["title"]))
         current_identities[identity] = current_identities.get(identity, 0) + 1
+    result = []
     for record in records:
         identity = (record["url"], folded(record["title"]))
         matches = (
@@ -94,6 +89,19 @@ def format_records(records, old, attempt, checked):
             record["id"] = matches[0]["id"]
             used_ids.add(record["id"])
         before = prior.get(record["id"], {})
+        deadline = record.get("deadline")
+        if record["status"] == "expired" and not deadline:
+            deadline = before.get("deadline")
+            record["deadline"] = deadline
+        elapsed = deadline and (
+            deadline < today if len(deadline) == 10
+            else datetime.fromisoformat(deadline) < instant
+        )
+        if elapsed:
+            record["status"] = "expired"
+        if record["status"] == "expired" and not (before and deadline):
+            continue
+        result.append(record)
         same = content(before) == content(record)
         record.update(
             created_at=before.get("created_at", attempt),
@@ -104,8 +112,7 @@ def format_records(records, old, attempt, checked):
         )
     if len({record["id"] for record in records}) != len(records):
         raise ValueError("Duplicate reconciled IPDJ identity")
-    records.sort(key=lambda record: record["id"])
-    return records
+    return sorted(result, key=lambda record: record["id"])
 
 
 def publish(baseline, previous, attempt, state, message, timing, records=None):
@@ -140,4 +147,9 @@ def publish(baseline, previous, attempt, state, message, timing, records=None):
     files = {"metadata.json": metadata}
     if success:
         files["data.json"] = records
-    return data_source.commit(SOURCE_ID, baseline, files)
+    revision = data_source.commit(
+        SOURCE_ID, baseline, files, date_zone=ZoneInfo("Europe/Lisbon")
+    )
+    if success:
+        print(f"Published {metadata['record_count']} records including retention")
+    return revision
