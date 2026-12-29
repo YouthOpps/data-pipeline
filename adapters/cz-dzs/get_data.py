@@ -5,6 +5,7 @@ import re
 import ssl
 import time
 import urllib.parse
+import zlib
 from datetime import datetime, timedelta, timezone
 from html.parser import HTMLParser
 from http.client import HTTPException
@@ -117,7 +118,7 @@ class Publisher(Client):
                     body = response.read()
                     if headers.get("Content-Encoding") == "gzip":
                         body = gzip.decompress(body)
-            except (OSError, HTTPException, EOFError) as error:
+            except (OSError, HTTPException, EOFError, zlib.error) as error:
                 reason = getattr(error, "reason", error)
                 message = f"{path}: {type(reason).__name__}"
                 if isinstance(reason, ssl.SSLError):
