@@ -25,7 +25,7 @@ def collect():
         checked = datetime.now(timezone.utc)
         records = format_records(calls, old, checked)
         state = 'success'
-        message = f'Collected {len(calls)} dated cohorts and formatted {len(records)} records'
+        message = f'Collected {len(calls)} dated cohorts'
     except Exception as error:
         checked = datetime.now(timezone.utc)
         records = None
@@ -46,8 +46,8 @@ def main():
     elif sys.argv[1:] == ['publish']:
         try:
             outcome = json.loads(handoff.read_text(encoding='utf-8'))
-            publish(**outcome)
-            print(outcome['state'], outcome['message'])
+            message = publish(**outcome)
+            print(outcome['state'], message)
             if outcome['state'] != 'success':
                 sys.exit(1)
         finally:
