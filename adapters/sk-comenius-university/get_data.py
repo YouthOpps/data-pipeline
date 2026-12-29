@@ -2,7 +2,7 @@
 
 from datetime import date
 import gzip
-from http.client import HTTPException
+from http.client import HTTPException, InvalidURL
 from io import BytesIO
 from html.parser import HTMLParser
 import re
@@ -125,6 +125,8 @@ class Faculty(Client):
                     body = response.read()
                     if body and headers.get("Content-Encoding") == "gzip":
                         body = gzip.decompress(body)
+            except (InvalidURL, UnicodeEncodeError) as error:
+                raise MissingPage(f"Invalid request path at {path}") from error
             except (OSError, HTTPException, EOFError, ZlibError) as error:
                 reason = getattr(error, "reason", error)
                 if isinstance(reason, ssl.SSLCertVerificationError):
@@ -146,7 +148,7 @@ class Faculty(Client):
             if status == 200 and body.startswith(b"%PDF-"):
                 self.documents[url] = body
                 body = b""
-            if status in (404, 410) and path != "/robots.txt":
+            if self.rules is not None and status in (400, 404, 410, 414):
                 raise MissingPage(f"HTTP {status} at {path}")
             if attempt and 500 <= status < 600:
                 raise MissingPage(f"HTTP {status} at {path}")
@@ -315,17 +317,49 @@ CONFERENCE = "/studentska-vedecka-konferencia/"
 OPPORTUNITIES = "prilezitosti-a-podujatia/"
 
 
+def usable_href(href):
+    if not href or href.startswith("#"):
+        return False
+    try:
+        target = urlsplit(urljoin(SITE, href))
+    except ValueError:
+        return False
+    return target.scheme in ("http", "https") and bool(target.netloc)
+
+
 def links(page):
     for anchor in nodes(page, "a"):
-        href = anchor.attrs.get("href")
-        if href:
+        href = (anchor.attrs.get("href") or "").strip()
+        if usable_href(href):
             yield anchor.text(), href
 
 
-def routes(sitemap):
+def navigation_paths(page, gaps, prefixes, required=()):
+    """Only valid faculty links establish coverage of a navigation path."""
+    paths = set()
+    malformed = set()
+    for anchor in nodes(page, "a"):
+        href = (anchor.attrs.get("href") or "").strip()
+        if usable_href(href):
+            url = urljoin(SITE, href)
+            if not youth_url(url):
+                continue
+            path = urlsplit(url).path
+            destinations = paths
+        else:
+            # A broken authority can still identify a missing path for reporting.
+            raw = href.partition("?")[0].partition("#")[0]
+            path = re.sub(r"^(?:https?:)?//[^/]*", "", raw, flags=re.I)
+            destinations = malformed
+        if path in required or path.startswith(prefixes):
+            destinations.add(path)
+    gaps.extend(f"Malformed navigation link {path}"
+                for path in sorted(malformed - paths))
+    return paths
+
+
+def routes(sitemap, gaps):
     """Select published student and doctoral navigation."""
-    paths = {urlsplit(href).path for _, href in links(article(sitemap))
-             if youth_url(urljoin(SITE, href))}
     required = {
         STUDENTS, DOCTORAL, NOTICES, CONFERENCE,
         STUDENTS + OPPORTUNITIES, DOCTORAL + OPPORTUNITIES,
@@ -333,18 +367,16 @@ def routes(sitemap):
         DOCTORAL + "skolne-a-poplatky/",
         DOCTORAL + "legislativa-a-tlaciva/",
     }
-    if required - paths:
-        raise ValueError("Incomplete faculty site map")
-    mobility = {x for x in paths if x.startswith(STUDENTS + "mobility/")}
-    if not mobility:
-        raise ValueError("Missing mobility navigation")
-    hubs = required | mobility | {
-        x for x in paths if x.startswith((
-            DOCTORAL + "referat-", STUDENTS + "legislativa-",
-            "/sluzby-a-administrativa/"
-            "fakultne-predpisy/"
-        ))
-    }
+    prefixes = (
+        STUDENTS + "mobility/", DOCTORAL + "referat-",
+        STUDENTS + "legislativa-",
+        "/sluzby-a-administrativa/fakultne-predpisy/",
+    )
+    hubs = navigation_paths(article(sitemap), gaps, prefixes, required)
+    if required - hubs:
+        gaps.append("Incomplete faculty site map")
+    if not any(path.startswith(STUDENTS + "mobility/") for path in hubs):
+        gaps.append("Missing mobility navigation")
     hubs.add(STUDENTS + "studijne-oddelenie/")
     return sorted(hubs)
 
@@ -353,7 +385,10 @@ def feed_items(html, client):
     root = PublisherHTML(html).root
     for link in nodes(root, "link"):
         if link.attrs.get("type") == "application/rss+xml":
-            url = urljoin(SITE, link.attrs["href"])
+            href = link.attrs.get("href")
+            if not href:
+                raise ValueError("Missing RSS link")
+            url = urljoin(SITE, href)
             channel = ElementTree.fromstring(client.page(url))
             items = channel.findall("./channel/item")
             print("RSS items", len(items))
@@ -362,7 +397,7 @@ def feed_items(html, client):
     return []
 
 
-def inventory(page, pager=0):
+def inventory(page, pager, entries):
     """Check each advertised range, counting cards before alias removal."""
     pagers = nodes(page, class_name="news-list-browse")
     if pagers:
@@ -372,17 +407,25 @@ def inventory(page, pager=0):
     cards = nodes(page, class_name="news-header-list-container")
     if not cards:
         cards = nodes(page, class_name="news-list-item")
-    entries = []
     for card in cards:
-        anchors = list(links(card))
+        # Select the notice before validation so a share link cannot replace it.
+        anchors = nodes(card, "a")
         if not anchors:
-            raise ValueError("Missing notice link")
-        title, href = next(((t, h) for t, h in anchors if t), anchors[0])
-        entries.append((title or card.text(), href, card.text()))
+            continue
+        anchor = next((a for a in anchors if a.text()), anchors[0])
+        href = (anchor.attrs.get("href") or "").strip()
+        if not usable_href(href):
+            continue
+        title = anchor.text()
+        excerpt = card.text()
+        if title or excerpt:
+            entries.append((title or excerpt, href, excerpt))
+    if len(entries) != len(cards):
+        raise ValueError("Missing notice link or title")
     if not pagers:
         if not cards and "žiadne správy" not in page.text().casefold():
             raise ValueError("No readable notice inventory")
-        return entries, 1, len(entries), None
+        return 1, len(entries), None
     match = re.search(r"od (\d+) do (\d+) z (\d+)", pagers[pager].text())
     if not match:
         raise ValueError("Unrecognised notice range")
@@ -393,7 +436,7 @@ def inventory(page, pager=0):
                       if "ďalšie" in title.casefold()), None)
     if (last < total) != bool(following):
         raise ValueError("Missing or unexpected continuation")
-    return entries, first, total, following
+    return first, total, following
 
 
 def active_pager(page, path):
@@ -431,6 +474,7 @@ def archive(client, path, gaps):
     """Follow advertised pages around gaps and validate the final ranges."""
     root = urljoin(SITE, path)
     previous = None
+    partial = []
     for scan in range(2):
         first_alias = None
         pending = [root]
@@ -446,12 +490,29 @@ def archive(client, path, gaps):
             while pending:
                 url = pending.pop(0)
                 seen.add(url)
+                batch = []
                 try:
                     page = article(client.page(url))
                     index = active_pager(page, path)
-                    batch, first, total, following = inventory(page, index)
+                    pagers = nodes(page, class_name="news-list-browse")
+                    if pagers:
+                        for title, href in links(pagers[index]):
+                            target = urldefrag(urljoin(url, href)).url
+                            if not youth_url(target):
+                                continue
+                            route = urlsplit(target).path
+                            if route == path + "browse/0/":
+                                first_alias = target
+                            if target in seen or target in pending:
+                                continue
+                            if "ďalšie" in title.casefold():
+                                pending.insert(0, target)
+                            elif re.fullmatch(path + r"browse/[1-9]\d*/", route):
+                                pending.append(target)
+                    first, total, following = inventory(page, index, batch)
                 except (MissingPage, ValueError) as error:
                     print("Notice gap", urlsplit(url).path, error)
+                    partial.extend(batch)
                     if url in retried:
                         gaps.append(urlsplit(url).path)
                     else:
@@ -462,21 +523,6 @@ def archive(client, path, gaps):
                 ranges[url] = (first, total, batch)
                 if following:
                     next_pages[url] = urldefrag(urljoin(url, following)).url
-                pagers = nodes(page, class_name="news-list-browse")
-                if pagers:
-                    for _, href in links(pagers[index]):
-                        target = urldefrag(urljoin(url, href)).url
-                        if (youth_url(target)
-                                and urlsplit(target).path == path + "browse/0/"):
-                            first_alias = target
-                        if (youth_url(target) and re.fullmatch(
-                            path + r"browse/[1-9]\d*/", urlsplit(target).path
-                        ) and target not in seen and target not in pending):
-                            pending.append(target)
-                if following:
-                    target = next_pages[url]
-                    if target not in seen and target not in pending:
-                        pending.insert(0, target)
         entries = []
         totals = []
         identities = []
@@ -511,13 +557,15 @@ def archive(client, path, gaps):
             if len(set(totals[1:])) == 1 and previous == identities:
                 confirmed = not first_alias and totals[0] < totals[-1]
                 if first_alias:
+                    batch = []
                     try:
                         alias = article(client.page(first_alias))
-                        batch, first, count, following = inventory(
-                            alias, active_pager(alias, path)
+                        first, count, following = inventory(
+                            alias, active_pager(alias, path), batch
                         )
                     except (MissingPage, ValueError) as error:
                         print("First page alias unavailable", path, error)
+                        entries.extend(batch)
                     else:
                         target = urldefrag(
                             urljoin(first_alias, following or "")
@@ -538,10 +586,13 @@ def archive(client, path, gaps):
             elif scan:
                 print("Changed card identities or inconsistent continuation", path)
             previous = identities
+        partial.extend(entry for url, (_, _, batch) in ranges.items()
+                       if url not in visited for entry in batch)
         if len(ranges) != len(seen) or scan:
             gaps.append(path)
-            return entries + [entry for url, (_, _, batch) in ranges.items()
-                              if url not in visited for entry in batch]
+            return entries + partial
+        # A failed refresh must still check details known from the first scan.
+        partial.extend(entries)
         print("Changed notice ranges, refreshing", path)
         for url in seen:
             client.pages.pop(url, None)
@@ -650,14 +701,14 @@ def notice(title, url, page):
         )
     if "výberový predmet" in text and "zapísať" in text:
         name = "training"
-    if not name or (name != "jobs" and not APPLICATION.search(text)
-                    and "zapísať" not in text):
-        return None
-    if RESULT.search(title):
-        return None
     closed = bool(re.search(
         r"prihlasovanie (?:je )?ukončené|výzva (?:je )?uzavretá", text, re.I
     ))
+    if not name or RESULT.search(title):
+        return None
+    if (not closed and name != "jobs" and not APPLICATION.search(text)
+            and "zapísať" not in text):
+        return None
     dates = set()
     for paragraph in page.walk():
         if paragraph.tag not in ("p", "li", "td"):
@@ -669,12 +720,10 @@ def notice(title, url, page):
             for day, number, word, year in DEADLINE.findall(line):
                 month = int(number) if number else MONTH_NUMBERS[word.lower()]
                 dates.add(date(int(year), month, int(day)).isoformat())
-    if len(dates) > 1:
-        if closed:
-            return None
+    if len(dates) > 1 and not closed:
         raise ValueError("Ambiguous application windows")
-    deadline = next(iter(dates), None)
-    if not deadline and re.search(
+    deadline = next(iter(dates)) if len(dates) == 1 else None
+    if not closed and not deadline and re.search(
         r"zostávajú už iba dva týždne", text, re.I
     ):
         # A relative window is not an absolute closing date.
@@ -685,7 +734,7 @@ def notice(title, url, page):
             issued = date(*map(int, reversed(published.groups())))
             if (date.today() - issued).days > 14:
                 return None
-    if name != "jobs" and not deadline and not re.search(
+    if not closed and name != "jobs" and not deadline and not re.search(
         r"prihlás|prihláš|podávani|podanie|application|registráci|zapísať",
         text, re.I
     ):
@@ -732,10 +781,14 @@ def notice_date(title, excerpt):
 def collect_notices(client, entries, records, gaps):
     candidates = {}
     for title, href, excerpt in entries:
-        if not title or not href:
+        if not title or not href or not href.strip():
             gaps.append("Missing notice title or destination")
             continue
-        url = notice_url(href)
+        try:
+            url = notice_url(href)
+        except ValueError:
+            gaps.append("Malformed notice destination")
+            continue
         edition = re.search(
             r"STUD_konkurzy_(\d{4})(\d{4})\.docx$", unquote(href), re.I
         )
@@ -806,16 +859,15 @@ def get_data(client):
     entries = []
     try:
         entries = feed_items(sitemap, client)
-    except (MissingPage, ElementTree.ParseError) as error:
+    except (MissingPage, ElementTree.ParseError, ValueError) as error:
         gaps.append(str(error))
     hubs = {}
-    read_hubs(client, routes(sitemap), hubs, gaps)
+    read_hubs(client, routes(sitemap, gaps), hubs, gaps)
     scholarship = STUDENTS + "stipendia/"
     if scholarship in hubs:
-        paths = {
-            urlsplit(href).path for _, href in links(article(hubs[scholarship]))
-            if urlsplit(href).path.startswith(scholarship)
-        }
+        paths = navigation_paths(
+            article(hubs[scholarship]), gaps, (scholarship,)
+        )
         read_hubs(client, sorted(paths - hubs.keys()), hubs, gaps)
     for path, html in hubs.items():
         page = article(html)
