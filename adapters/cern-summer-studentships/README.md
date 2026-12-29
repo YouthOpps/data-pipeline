@@ -16,8 +16,13 @@ The check found 12 general cards and four openlab cards. Both references
 matched the application pages. The [general call](https://careers.cern/jobs/cern-summer-student-programme-2026-member-and-non-member-state/)
 used a 2026 slug for the 2027 cycle. The [openlab call](https://careers.cern/jobs/cern-openlab-summer-student-programme-2027/)
 used its current link. Both gave January 21, 2027 at 23:59 Geneva time.
-The adapter interprets the closing instant in Europe/Zurich and excludes
-closed and expired calls. A missing deadline stays unknown.
+The adapter interprets the closing instant in Europe/Zurich. A missing
+deadline stays unknown. On successful refreshes, the shared writer keeps
+previously published calls with elapsed deadlines as expired for six
+calendar months after the deadline, even if CERN removes the listing.
+An explicit early closure with a confirmed deadline also marks a prior
+call as expired. Current renewals take precedence. The published count
+includes retained records.
 
 The reference determines the ID. Repeated cards collapse to one call.
 The adapter preserves creation and first-seen dates and advances the

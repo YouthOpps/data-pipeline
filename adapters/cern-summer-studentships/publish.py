@@ -16,12 +16,12 @@ def facts(call, body):
     references = {match.group() for match in REFERENCE.finditer(text)}
     if page.titles[:1] != [call.title] or references != {call.reference}:
         raise ValueError(f"Conflicting detail for {call.reference}")
-    if re.search(r"\b(?:applications? (?:are |is )?closed|"
-                 r"no longer accepting applications)\b", text, re.I):
+    closed = re.search(r"\b(?:applications? (?:are |is )?closed|"
+                       r"no longer accepting applications)\b", text, re.I)
+    dates = set(DEADLINE.findall(text))
+    if closed and not dates:
         print("Closed", call.reference)
         return None
-
-    dates = set(DEADLINE.findall(text))
     starts = set(START.findall(text))
     if len(dates) > 1 or len(starts) > 1:
         raise ValueError(f"Conflicting dates for {call.reference}")
@@ -37,7 +37,7 @@ def facts(call, body):
         start = datetime.strptime(starts.pop(), "%d/%m/%Y").date()
         if start.year != call.year or (deadline and deadline.date() >= start):
             raise ValueError(f"Conflicting cycle for {call.reference}")
-    if not re.search(r"\bapply now\b", text, re.I):
+    if not closed and not re.search(r"\bapply now\b", text, re.I):
         raise ValueError(f"Missing application for {call.reference}")
 
     track = ("research and technical projects" if call.programme == "SUMM"
@@ -56,7 +56,7 @@ def facts(call, body):
     if "member and non-member state" in call.title.casefold():
         summary += (" CERN lists applications from both member and "
                     "non-member states.")
-    return deadline, start, summary
+    return deadline, start, summary, bool(closed)
 
 
 def format_records(details, previous, checked):
@@ -68,12 +68,13 @@ def format_records(details, previous, checked):
         result = facts(call, body)
         if result is None:
             continue
-        deadline, start, summary = result
-        if deadline and checked >= deadline:
-            print("Expired", call.reference)
-            continue
+        deadline, start, summary, closed = result
         identifier = f"{SOURCE}-{call.reference.lower()}"
         prior = old.get(identifier, {})
+        expired = closed or (deadline is not None and checked >= deadline)
+        if expired and not prior:
+            print("Excluded expired", call.reference)
+            continue
         record = {
             "id": identifier,
             "title": call.title,
@@ -92,7 +93,7 @@ def format_records(details, previous, checked):
             "published_at": None,
             "language": "en",
             "summary_language": "en",
-            "status": "open" if deadline else "unknown",
+            "status": "expired" if expired else ("open" if deadline else "unknown"),
             "deadline": (deadline.astimezone(timezone.utc).isoformat()
                          if deadline else None),
             "start_date": start.isoformat() if start else None,
@@ -111,9 +112,9 @@ def format_records(details, previous, checked):
         )
         records.append(record)
     for identifier in old.keys() - {row["id"] for row in records}:
-        print("Removed", identifier)
+        print("Absent from collection", identifier)
     print("Read", len(details), "Excluded", len(details) - len(records),
-          "Current", len(records))
+          "Submitted", len(records))
     return records
 
 
