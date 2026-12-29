@@ -362,21 +362,42 @@ def exclusion_reason(title, content):
     return None
 
 
+class _IncompletePage(RuntimeError):
+    """A local inventory gap that leaves other known pages accessible."""
+
+
 def _page(client, endpoint, page, previous_total, **fields):
     """Check the advertised boundaries before processing a page."""
     query = urllib.parse.urlencode({"per_page": PAGE_SIZE, **fields})
     url = f"{endpoint}?{query}&page={page}"
     text, headers = client.get(url, inventory=True)
-    entries = json.loads(text)
-    total = int(headers["X-WP-Total"])
-    pages = int(headers["X-WP-TotalPages"])
+    try:
+        entries = json.loads(text)
+        total = int(headers["X-WP-Total"])
+        pages = int(headers["X-WP-TotalPages"])
+    except (ValueError, KeyError) as error:
+        raise _IncompletePage("Unreadable WordPress inventory") from error
     if (
         total < previous_total
         or pages != (total + PAGE_SIZE - 1) // PAGE_SIZE
         or not isinstance(entries, list)
-        or len(entries) != min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE)
     ):
-        raise ValueError("Incomplete or changed WordPress inventory")
+        raise _IncompletePage("Incomplete or changed WordPress inventory")
+    expected = min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE)
+    if endpoint == POSTS and len(entries) > expected:
+        # Only surplus copies can be removed without hiding a missing ID.
+        unique = []
+        seen = {}
+        for entry in entries:
+            if isinstance(entry, dict) and type(entry.get("id")) is int:
+                native = entry["id"]
+                if seen.get(native) == entry:
+                    continue
+                seen[native] = entry
+            unique.append(entry)
+        entries = unique
+    if endpoint == CATEGORIES and len(entries) != expected:
+        raise _IncompletePage("Incomplete WordPress category page")
     print(
         f"{endpoint.rsplit('/', 1)[-1]} page {page}/{pages}: "
         f"{len(entries)} of {total} entries",
@@ -418,20 +439,31 @@ def _taxonomy(client):
 
 
 def _article(client, entry):
-    url = entry["link"]
-    parts = urllib.parse.urlsplit(url)
+    url = entry.get("link")
+    if (
+        not isinstance(url, str)
+        or re.search(r"[\s\x00-\x1f\x7f\\]|%(?![\da-fA-F]{2})", url)
+    ):
+        raise _IncompletePage("Invalid publisher article URL")
+    try:
+        parts = urllib.parse.urlsplit(url)
+    except ValueError as error:
+        raise _IncompletePage("Invalid publisher article URL") from error
     if parts.scheme != "https" or parts.netloc != "opportunitiesforyouth.org":
-        raise ValueError("Unexpected publisher article URL")
-    rendered = entry["content"]["rendered"]
+        raise _IncompletePage("Unexpected publisher article URL")
+    rendered = entry["content"].get("rendered")
     if not isinstance(rendered, str):
-        raise ValueError("Unreadable WordPress post body")
+        raise _IncompletePage("Unreadable WordPress post body")
     content = Content(rendered)
     if content.text:
         return content
-    document, _ = client.get(url)
-    content = CanonicalContent(document, entry["id"])
+    try:
+        document, _ = client.get(url)
+        content = CanonicalContent(document, entry["id"])
+    except ValueError as error:
+        raise _IncompletePage("Invalid canonical article or redirect") from error
     if not content.complete:
-        raise ValueError("Incomplete canonical WordPress article body")
+        raise _IncompletePage("Incomplete canonical WordPress article body")
     return content
 
 
@@ -453,6 +485,8 @@ def _categories(tags, text):
 
 
 def _recoverable(error):
+    if isinstance(error, _IncompletePage):
+        return True
     return bool(re.match(r"^HTTP (?:404|410|5[0-9]{2}) at ", str(error))) or (
         " failed with " in str(error)
     )
@@ -467,24 +501,35 @@ def _post_facts(client, entries, taxonomy):
     pending = None
     last_id = 0
     for entry in entries:
-        if type(entry["id"]) is not int or entry["id"] <= last_id:
-            raise ValueError("WordPress posts are out of order")
+        if not isinstance(entry, dict) or type(entry.get("id")) is not int:
+            pending = _IncompletePage("Invalid WordPress post ID")
+            continue
+        if entry["id"] <= last_id:
+            pending = _IncompletePage("WordPress posts are out of order")
+            continue
         last_id = entry["id"]
+        if not isinstance(entry.get("content"), dict):
+            pending = _IncompletePage("Unreadable WordPress post body")
+            continue
         if entry["content"].get("protected"):
             exclusions[last_id] = "protected-post"
             continue
-        title = " ".join(
-            html.unescape(
-                re.sub(r"<[^>]*>", " ", entry["title"]["rendered"])
-            ).split()
-        )
+        title = entry.get("title")
+        rendered = title.get("rendered") if isinstance(title, dict) else None
+        if not isinstance(rendered, str):
+            pending = _IncompletePage("Missing WordPress post title")
+            continue
+        title = html.unescape(re.sub(r"<[^>]*>", " ", rendered))
+        title = " ".join(title.split())
         if not title:
-            raise ValueError("Missing WordPress post title")
-        ids = entry["categories"]
+            pending = _IncompletePage("Missing WordPress post title")
+            continue
+        ids = entry.get("categories")
         if not isinstance(ids, list) or any(
-            type(value) is not int for value in ids
+            type(value) is not int or value not in taxonomy for value in ids
         ):
-            raise ValueError("Invalid WordPress category references")
+            pending = _IncompletePage("Invalid WordPress category references")
+            continue
         tags = [taxonomy[value] for value in ids]
         try:
             content = _article(client, entry)
@@ -493,16 +538,20 @@ def _post_facts(client, entries, taxonomy):
         except RuntimeError as error:
             if not _recoverable(error):
                 raise
-            path = urllib.parse.urlsplit(entry["link"]).path
-            if str(error) == f"HTTP 410 at {path}":
-                exclusions[last_id] = "gone-article"
-                continue
+            if str(error).startswith("HTTP 410 at "):
+                path = urllib.parse.urlsplit(entry["link"]).path
+                if str(error) == f"HTTP 410 at {path}":
+                    exclusions[last_id] = "gone-article"
+                    continue
             print(f"Post {last_id} pending recovery: {error}", flush=True)
             pending = error
             continue
         reason = exclusion_reason(title, content)
         if reason and reason != "explicitly-closed":
             exclusions[last_id] = reason
+            continue
+        if not isinstance(entry.get("date_gmt"), str):
+            pending = _IncompletePage("Missing WordPress post date")
             continue
         rows.append(
             {
@@ -545,6 +594,8 @@ def get_data(client, scan):
                 _fields="id,date_gmt,link,title,content,categories",
             )
             rows, excluded = _post_facts(client, entries, taxonomy)
+            if len(entries) != min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE):
+                raise _IncompletePage("Incomplete WordPress posts page")
         except Blocked:
             raise
         except RuntimeError as error:
