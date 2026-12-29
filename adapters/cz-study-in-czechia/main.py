@@ -39,7 +39,7 @@ def collect(directory):
         stage = "Formatting"
         records = format_records(raw, old, attempt, utc_now())
         state = "success"
-        message = f"Complete three-scope catalogue, {len(records)} current"
+        message = "Complete three-scope catalogue"
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
         message = f"{stage}: {type(error).__name__}"

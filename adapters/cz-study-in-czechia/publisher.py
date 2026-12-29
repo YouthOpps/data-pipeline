@@ -22,6 +22,14 @@ class DetailUnavailable(RuntimeError):
     """An individual detail could not be collected after permitted attempts."""
 
 
+class DetailGone(DetailUnavailable):
+    """The portal explicitly reported HTTP 410 for a content URL."""
+
+    def __init__(self, url):
+        self.url = url
+        super().__init__(f"HTTP 410 at {urlsplit(url).path}")
+
+
 class Budget(RateLimit):
     def __init__(self, *timings):
         super().__init__()
@@ -137,12 +145,15 @@ class Portal(Client):
                         raise Blocked(f"Publisher challenge at {path}")
                     try:
                         body = response.read()
-                    except (OSError, HTTPException) as error:
+                        if headers.get("Content-Encoding") == "gzip":
+                            body = gzip.decompress(body)
+                    except (OSError, HTTPException, EOFError) as error:
+                        if not attempt and not isinstance(error, ssl.SSLError):
+                            print(f"Incomplete response at {path}, paced retry")
+                            continue
                         raise DetailUnavailable(
                             f"{path}: incomplete response"
                         ) from error
-                    if headers.get("Content-Encoding") == "gzip":
-                        body = gzip.decompress(body)
                 markup = re.sub(
                     rb"<(script|style|template)\b[^>]*>.*?</\1\s*>",
                     b" ", body, flags=re.I | re.S,
@@ -168,12 +179,14 @@ class Portal(Client):
                     rb"captcha required", b" ".join(visible.split()), re.I
                 ):
                     raise Blocked(f"Human verification at {path}")
-                if not attempt and (status == 429 or 500 <= status < 600):
+                if not attempt and (status in (408, 429) or 500 <= status < 600):
                     print(f"HTTP {status} at {path}, paced retry")
                     continue
                 if status == 429:
                     raise RuntimeError(f"HTTP 429 at {path}, cooldown")
-                if status >= 500 or (self.rules and status in (404, 410)):
+                if self.rules and status == 410:
+                    raise DetailGone(url)
+                if status >= 500 or (self.rules and status >= 400):
                     raise DetailUnavailable(f"HTTP {status} at {path}")
                 return status, headers, body
             finally:
