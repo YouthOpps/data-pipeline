@@ -159,9 +159,10 @@ def collect():
     blocked = False
     try:
         pages = {}
-        entries = get_data(client, pages)
+        withdrawn = set()
+        entries = get_data(client, pages, withdrawn=withdrawn)
         stage = "format"
-        records = format_records(entries, pages, old)
+        records = format_records(entries, pages, old, withdrawn=withdrawn)
         result = dict(state="success", records=records)
         print("Read", len(entries), "Published candidates", len(records))
     except Exception as error:

@@ -35,6 +35,15 @@ duplicate IDs and detail coverage. It preserves the hash of the source slug
 and original detail URL for identity. Host countries come from destination
 evidence. The home-country filter alone does not establish citizenship.
 
+A recoverable inventory failure leaves the other catalogue and known
+detail links available for scanning within the shared timing limits.
+Interrupted response reads get one paced retry. A direct HTTP 410 on
+a programme detail confirms removal. Previously published entries with
+a known deadline are then marked expired even before that deadline.
+Unresolved inventory or detail
+gaps prevent publication of a replacement dataset. Refusals and
+challenges stop collection.
+
 The last reviewed SAIA noncommercial reuse terms, clause 5, require
 attribution to **SAIA, n. o. – www.saia.sk** and the UTC time copied. Public
 programme facts carry both. A current policy recheck was unavailable. The

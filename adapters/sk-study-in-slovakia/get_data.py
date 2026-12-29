@@ -23,6 +23,10 @@ HOSTS = {
 }
 
 
+class GoneDetail(RuntimeError):
+    """The listed programme URL explicitly returned HTTP 410."""
+
+
 def utc_now():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -113,7 +117,12 @@ class Catalogue(Client):
                         print("HTTP", status, "challenge", challenge,
                               "retry", headers.get("Retry-After"))
                         raise Blocked(f"HTTP {status} at {path}")
-                    body = response.read()
+                    try:
+                        body = response.read()
+                    except (OSError, HTTPException):
+                        if attempt:
+                            raise
+                        continue
                     if re.search(
                         rb"<(?:title|h1)\b[^>]*>\s*(?:access denied|"
                         rb"request blocked|verify (?:that )?you are human|"
@@ -144,7 +153,7 @@ class Catalogue(Client):
 
     def fetch(self, url, inventory=False, data=None, referer=None,
               policy=False):
-        for _ in range(6):
+        for hop in range(6):
             parts = urlsplit(url)
             if parts.scheme != "https" or parts.netloc not in HOSTS:
                 raise Blocked("Outside permitted SAIA origins")
@@ -169,6 +178,8 @@ class Catalogue(Client):
                     data = None
                 url = target
                 continue
+            if status == 410 and not inventory and not policy and hop == 0:
+                raise GoneDetail(parts.path)
             if status != 200:
                 raise RuntimeError(f"HTTP {status} at {parts.path}")
             return body, headers
@@ -397,14 +408,9 @@ def navigate(client, root, url, replacements):
     return listing_page(body, action, headers)
 
 
-def inventory(client, url, initial=None):
+def inventory(client, url, entries, initial=None):
     body, headers = initial or client.fetch(url, True)
     root, batch, pager = listing_page(body, url, headers)
-    if url == EN_LIST_URL and not any(
-        item.attrs.get("href") == SK_LIST_URL for item in nodes(root, "a")
-    ):
-        raise ValueError("Missing linked Slovak catalogue")
-    entries = {}
     page = 1
     while True:
         print(urlsplit(url).netloc, page, len(batch))
@@ -412,11 +418,15 @@ def inventory(client, url, initial=None):
             if entry["id"] in entries:
                 raise ValueError("Repeated catalogue member")
             entries[entry["id"]] = entry
+        if page == 1 and url == EN_LIST_URL and not any(
+            item.attrs.get("href") == SK_LIST_URL for item in nodes(root, "a")
+        ):
+            raise ValueError("Missing linked Slovak catalogue")
         targets = [key for key, number in pager if number == page + 1]
         if not targets:
             if any(number >= page for _, number in pager):
                 raise ValueError("Unverified terminal page")
-            return entries
+            return
         page += 1
         root, batch, pager = navigate(client, root, url, {
             "__EVENTTARGET": one(targets, "next page"),
@@ -424,12 +434,16 @@ def inventory(client, url, initial=None):
         })
 
 
-def details(client, entries, pages):
+def details(client, entries, pages, withdrawn):
     errors = []
-    for pid, entry in entries.items():
+    for pid, entry in list(entries.items()):
         try:
             body, headers = client.fetch(entry["url"])
             pages[pid] = body, headers, utc_now()
+        except GoneDetail:
+            print(pid, "HTTP 410 Gone")
+            withdrawn.add(entry["url"])
+            del entries[pid]
         except Blocked:
             raise
         except (OSError, RuntimeError, HTTPException) as error:
@@ -441,11 +455,27 @@ def details(client, entries, pages):
         raise RuntimeError(f"Unresolved detail pages: {errors}")
 
 
-def get_data(client, pages, initial=None):
-    english = inventory(client, EN_LIST_URL, initial)
-    slovak = inventory(client, SK_LIST_URL)
+def get_data(client, pages, initial=None, *, withdrawn):
+    english, slovak = {}, {}
+    errors = []
+    for url, inventory_entries, first in (
+        (EN_LIST_URL, english, initial),
+        (SK_LIST_URL, slovak, None),
+    ):
+        try:
+            inventory(client, url, inventory_entries, first)
+        except Blocked:
+            raise
+        except (OSError, RuntimeError, HTTPException, ValueError) as error:
+            if client.limiter.retry_at > time.time() + 90:
+                raise
+            host = urlsplit(url).netloc
+            print(host, type(error).__name__, error)
+            errors.append(host)
     if english.keys() & slovak.keys():
         raise ValueError("Overlapping catalogue identifiers")
     entries = english | slovak
-    details(client, entries, pages)
+    details(client, entries, pages, withdrawn)
+    if errors:
+        raise RuntimeError(f"Incomplete catalogues: {errors}")
     return entries

@@ -343,7 +343,7 @@ def programme_summary(title, values, lang, categories, kind):
     return text.strip()
 
 
-def format_records(entries, pages, previous=()):
+def format_records(entries, pages, previous=(), *, withdrawn=()):
     now = utc_now()
     current = datetime.now(timezone.utc)
     old = {item["id"]: item for item in previous}
@@ -458,6 +458,9 @@ def format_records(entries, pages, previous=()):
             ):
                 record["updated_at"] = prior["updated_at"]
         records.append(record)
+    for prior in old.values():
+        if prior["url"] in withdrawn and prior.get("deadline"):
+            records.append(dict(prior, status="expired"))
     return records
 
 
