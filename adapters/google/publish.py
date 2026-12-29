@@ -46,6 +46,8 @@ def _records(rows, previous, checked):
             },
         }
         old = existing.get(identity, {})
+        if record["status"] == "expired" and not record["deadline"]:
+            record["deadline"] = old.get("deadline")
         before = {key: value for key, value in old.items() if key not in TIMES}
         updated = old.get("updated_at") if record == before else checked
         record.update(created_at=old.get("created_at") or checked,
