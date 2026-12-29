@@ -8,6 +8,12 @@ the next link until the control is disabled. It checks Ernst Mach articles
 and previously retained URLs for Worldwide eligibility and current dates.
 Other scholarship programmes and general news fall outside the scope.
 
+Identical cards share one detail request. Conflicting titles and unreadable
+cards leave a coverage gap. The collector follows any valid next link and
+checks known and previously published notice URLs before reporting the gap.
+An unavailable page ends that pagination chain. Publisher refusals, challenges
+and cooldowns that prevent further requests stop collection immediately.
+
 On 28 December 2026 the four pages contained 46 distinct cards. The only
 [Worldwide notice](https://studyinaustria.at/en/news/article/2026/08/ernst-mach-stipendium-weltweit-bewerbung-bis-1-dezember-2026)
 gave 1 December 2026 in the heading and body for the 2027/28 academic year.

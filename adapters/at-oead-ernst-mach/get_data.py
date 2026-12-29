@@ -7,8 +7,9 @@ import re
 import ssl
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.request import Request
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.rate_limit import RateLimit
@@ -16,6 +17,10 @@ from common.robots import Blocked
 
 WEBSITE = "https://studyinaustria.at/"
 INVENTORY = WEBSITE + "en/news"
+
+
+class DeferredError(RuntimeError):
+    """The publisher budget prevents further requests in this run."""
 
 
 class Budget(RateLimit):
@@ -40,7 +45,7 @@ class Budget(RateLimit):
             )
         delay = self.retry_at - time.time()
         if delay > 0 and time.monotonic() + delay + 90 > self.job_end:
-            raise RuntimeError("Publisher wait exceeds remaining job time")
+            raise DeferredError("Publisher wait exceeds remaining job time")
         super().wait(inventory)
 
     def complete(self, inventory, transport_error=False):
@@ -90,9 +95,20 @@ class Publisher(Client):
                         raise Blocked(f"HTTP {status} at {path}")
                     if headers.get("cf-mitigated") == "challenge":
                         raise Blocked(f"Publisher challenge at {path}")
-                    body = response.read()
-                    if headers.get("Content-Encoding") == "gzip":
-                        body = gzip.decompress(body)
+                    try:
+                        body = response.read()
+                        if headers.get("Content-Encoding") == "gzip":
+                            body = gzip.decompress(body)
+                    except (
+                        OSError, HTTPException, EOFError, zlib.error
+                    ) as error:
+                        if status == 429:
+                            raise DeferredError(
+                                f"HTTP 429 at {path}"
+                            ) from error
+                        raise RuntimeError(
+                            f"Unreadable body at {path}"
+                        ) from error
                 if re.search(
                     rb"verify (?:that )?you are human|checking your browser|"
                     rb"cf-challenge|<(?:h1|title)[^>]*>\s*"
@@ -101,6 +117,8 @@ class Publisher(Client):
                     body, re.I,
                 ):
                     raise Blocked(f"Publisher challenge at {path}")
+                if attempt and status == 429:
+                    raise DeferredError(f"HTTP 429 at {path}")
                 if attempt or not (status == 429 or 500 <= status < 600):
                     return status, headers, body
                 print("Retry after HTTP", status, path, flush=True)
@@ -108,12 +126,25 @@ class Publisher(Client):
                 limit.complete(inventory)
 
 
+def news_url(base, href):
+    """Resolve a publisher link without treating fragments as new pages."""
+    href = href.strip() if isinstance(href, str) else ""
+    if not href or href.startswith("#"):
+        raise ValueError("Missing news link")
+    url = urldefrag(urljoin(base, href)).url
+    parts = urlsplit(url)
+    if (parts.scheme != "https" or parts.netloc != urlsplit(WEBSITE).netloc
+            or re.search(r"[\s\x00-\x1f\x7f]", url) or not url.isascii()):
+        raise ValueError("Invalid news link")
+    return url
+
+
 class News(HTMLParser):
     """Read the news cards, the forward link and the article's visible text."""
 
     def __init__(self, html):
         super().__init__()
-        self.cards = {}
+        self.cards = []
         self.forward = None
         self.terminal = False
         self.canonical = None
@@ -127,19 +158,19 @@ class News(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        classes = attrs.get("class", "").split()
+        classes = (attrs.get("class") or "").split()
         if tag == "html":
-            self.language = attrs.get("lang", "")
+            self.language = attrs.get("lang") or ""
         elif tag == "link" and attrs.get("rel") == "canonical":
-            self.canonical = attrs["href"]
+            self.canonical = attrs.get("href")
         elif tag == "a" and attrs.get("title") == "pagination.next":
-            self.forward = attrs["href"]
+            self.forward = attrs.get("href")
             self.terminal = (
                 self.forward == "#" and attrs.get("tabindex") == "-1"
             )
         elif tag == "a" and "news-item__title" in classes:
             self.field = tag
-            self.link = urljoin(INVENTORY, attrs["href"])
+            self.link = attrs.get("href")
         elif tag in ("h1", "p"):
             self.field = tag
 
@@ -152,7 +183,7 @@ class News(HTMLParser):
             return
         value = " ".join("".join(self.parts).split())
         if tag == "a":
-            self.cards[self.link] = value
+            self.cards.append((self.link, value))
         elif tag == "h1":
             self.heading = value
         elif value:
@@ -161,46 +192,79 @@ class News(HTMLParser):
         self.parts.clear()
 
 
-def inventory(client):
+def read_page(client, url, failures, inventory=False):
+    """Record a local read failure while propagating publisher-wide stops."""
+    try:
+        html, _ = client.get(url, inventory=inventory)
+        return News(html)
+    except (Blocked, DeferredError):
+        raise
+    except (
+        OSError, HTTPException, RuntimeError, ValueError, LookupError
+    ) as error:
+        failures.append(f"{urlsplit(url).path}: {type(error).__name__}")
+        return None
+
+
+def inventory(client, failures):
     url = INVENTORY
     cards = {}
     visited = set()
     while url:
         if url in visited:
-            raise ValueError("Repeated news page")
+            failures.append("Repeated news page")
+            break
         visited.add(url)
-        page = News(client.get(url, inventory=True)[0])
-        if (not page.cards or not page.forward
-                or not page.cards.keys() - cards.keys()):
-            raise ValueError("Incomplete news pagination")
-        if page.forward == "#" and not page.terminal:
-            raise ValueError("Unconfirmed final news page")
-        if any(not title for title in page.cards.values()):
-            raise ValueError("Unreadable news card")
-        if any(cards[url] != page.cards[url]
-               for url in cards.keys() & page.cards):
-            raise ValueError("Conflicting news cards")
+        page = read_page(client, url, failures, inventory=True)
+        if page is None:
+            break
         print(urlsplit(url).path, len(visited), len(page.cards), "articles")
-        cards.update(page.cards)
-        url = None if page.terminal else urljoin(url, page.forward)
+        if not page.cards:
+            failures.append(f"Empty news page {len(visited)}")
+        for href, title in page.cards:
+            try:
+                link = news_url(INVENTORY, href)
+            except ValueError:
+                failures.append(f"Invalid card on news page {len(visited)}")
+                continue
+            titles = cards.setdefault(link, set())
+            if not title or (titles and title not in titles):
+                failures.append(
+                    f"Unreadable or conflicting card {urlsplit(link).path}"
+                )
+            titles.add(title)
+        if page.terminal:
+            break
+        try:
+            url = news_url(url, page.forward)
+        except ValueError:
+            failures.append(f"Invalid continuation on news page {len(visited)}")
+            break
     return cards
 
 
 def get_data(client, previous):
     """Revisit older calls even if the publisher has removed their cards."""
-    cards = inventory(client)
+    failures = []
+    cards = inventory(client, failures)
     targets = {
-        url for url, title in cards.items()
-        if re.search(r"ernst[\s-]+mach", urlsplit(url).path + " " + title, re.I)
+        url for url, titles in cards.items()
+        if re.search(r"ernst[\s-]+mach", urlsplit(url).path, re.I)
+        or any(re.search(r"ernst[\s-]+mach", title, re.I) for title in titles)
     }
-    targets.update(row["url"] for row in previous)
-    if not targets:
+    for row in previous:
+        try:
+            targets.add(news_url(WEBSITE, row["url"]))
+        except (KeyError, ValueError):
+            failures.append("Invalid previous notice URL")
+    if not targets and not failures:
         raise ValueError("No Worldwide notices found in news inventory")
     notices = {}
-    failures = []
     for url in sorted(targets):
+        page = read_page(client, url, failures)
+        if page is None:
+            continue
         try:
-            page = News(client.get(url)[0])
             if not page.heading or not page.paragraphs or not page.canonical:
                 raise ValueError("Missing article identity")
             parts = urlsplit(page.canonical)
@@ -208,8 +272,9 @@ def get_data(client, previous):
                 raise ValueError("Unexpected canonical origin")
             client.rules.check(page.canonical)
             if not re.search(r"world[\s-]*wide|weltweit", page.heading, re.I):
-                if url not in cards or re.search(
-                    r"world[\s-]*wide|weltweit", cards[url], re.I
+                if url not in cards or any(
+                    re.search(r"world[\s-]*wide|weltweit", title, re.I)
+                    for title in cards[url]
                 ):
                     raise ValueError("Unconfirmed Worldwide identity")
                 print("Other programme", urlsplit(url).path)
@@ -220,13 +285,11 @@ def get_data(client, previous):
                     and notices[page.canonical].heading != page.heading):
                 raise ValueError("Conflicting canonical notice")
             notices[page.canonical] = page
-        except Blocked:
-            raise
-        except (OSError, HTTPException, RuntimeError, ValueError) as error:
-            print(urlsplit(url).path, type(error).__name__)
-            failures.append(urlsplit(url).path)
+        except ValueError as error:
+            failures.append(f"{urlsplit(url).path}: {error}")
     if failures:
-        raise RuntimeError("Incomplete details: " + ", ".join(failures))
+        print("Incomplete collection", *failures, sep="\n")
+        raise RuntimeError("Incomplete collection: " + ", ".join(failures))
     if not notices:
         raise ValueError("No readable Worldwide notice")
     return notices

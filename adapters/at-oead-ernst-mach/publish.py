@@ -84,15 +84,16 @@ def format_records(notices, previous, now):
             print(key, "closed")
             continue
         closing = deadline(page)
-        elapsed = expired(closing, now)
-        if elapsed:
+        if closed:
+            closing = closing or prior.get("deadline")
+            if not closing:
+                print(key, "closed")
+                continue
+        if closed or expired(closing, now):
             print(key, "expired", closing)
             if not prior:
                 continue
             status = "expired"
-        elif closed:
-            print(key, "closed")
-            continue
         else:
             status = "open" if closing else "unknown"
         record = {
