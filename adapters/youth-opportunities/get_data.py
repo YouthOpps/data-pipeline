@@ -41,6 +41,8 @@ def closing(post):
 def inventory(client, endpoint, missing):
     posts = {}
     gaps = []
+    seen_pages = set()
+    entries = 0
     page = pages = 1
     total = None
     while page <= pages:
@@ -52,24 +54,40 @@ def inventory(client, endpoint, missing):
             gaps.append(f"page {page}: {error}")
             page += 1
             continue
-        batch = json.loads(body)
-        count = int(headers["X-WP-Total"])
-        last = int(headers["X-WP-TotalPages"])
-        if page == 1:
-            total, pages = count, last
+        try:
+            count = int(headers["X-WP-Total"])
+            last = int(headers["X-WP-TotalPages"])
+            if page == 1:
+                total, pages = count, last
+            batch = json.loads(body)
+        except (ValueError, TypeError, KeyError):
+            gaps.append(f"Unreadable {endpoint} page {page}")
+            page += 1
+            continue
         if (count != total or last != pages or not isinstance(batch, list)
                 or len(batch) != min(100, total - 100 * (page - 1))):
-            raise ValueError(f"Inconsistent archive page {page}")
+            gaps.append(f"Inconsistent {endpoint} page {page}")
+        if not isinstance(batch, list):
+            page += 1
+            continue
+        entries += len(batch)
+        page_ids = []
         for post in batch:
-            native_id = post["id"]
-            if (type(native_id) is not int or native_id <= 0
-                    or native_id in posts):
-                raise ValueError(f"Invalid or repeated post on page {page}")
-            posts[native_id] = post
+            native_id = post.get("id") if isinstance(post, dict) else None
+            if type(native_id) is not int or native_id <= 0:
+                gaps.append(f"Invalid ID on {endpoint} page {page}")
+                continue
+            page_ids.append(native_id)
+            if posts.setdefault(native_id, post) != post:
+                gaps.append(f"Conflicting {endpoint} ID {native_id}")
+        page_key = tuple(sorted(page_ids))
+        if page_key and page_key in seen_pages:
+            gaps.append(f"Repeated {endpoint} page {page}")
+        seen_pages.add(page_key)
         print(f"{endpoint}: {page}/{pages}, {len(batch)} entries", flush=True)
         page += 1
-    if len(posts) != total and not gaps:
-        raise ValueError("Incomplete WordPress archive")
+    if entries != total and not gaps:
+        gaps.append(f"Incomplete {endpoint} archive")
     missing.extend(gaps)
     return posts
 
@@ -87,7 +105,19 @@ def add_categories(client, rows, missing):
 def detail(client, post):
     native_id = post["id"]
     body, _ = client.get(f"{POSTS}/{native_id}")
+    try:
+        return validate_article(body, post)
+    except (ValueError, TypeError, KeyError, AttributeError,
+            OverflowError, OSError) as error:
+        raise Unavailable(f"Invalid article {native_id}: {error}") from error
+
+
+def validate_article(body, post):
+    native_id = post["id"]
     article = json.loads(body)
+    if not isinstance(article.get("link"), str) or re.search(
+            r"[\s\x00-\x1f\\]", article["link"]):
+        raise ValueError("Invalid article link")
     link = urlsplit(article["link"])
     if (article["id"] != native_id or article["status"] != "publish"
             or article["type"] != "post" or link.scheme != "https"
@@ -108,7 +138,11 @@ def get_data(client):
     candidates = []
     elapsed = {}
     for post in posts.values():
-        deadline = closing(post)
+        try:
+            deadline = closing(post)
+        except (ValueError, OverflowError, OSError) as error:
+            missing.append(f"Invalid post {post['id']}: {error}")
+            continue
         if deadline and deadline < now:
             elapsed[str(post["id"])] = deadline.isoformat()
         else:
@@ -127,5 +161,5 @@ def get_data(client):
     if rows:
         add_categories(client, rows, missing)
     if missing:
-        raise RuntimeError(f"{len(missing)} unresolved URLs: {missing[0]}")
+        raise RuntimeError(f"{len(missing)} unresolved gaps: {missing[0]}")
     return rows, elapsed
