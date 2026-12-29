@@ -1,6 +1,6 @@
 """Format the complete inventory and publish the Nestlé source pair."""
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -11,24 +11,31 @@ from common import data_source
 
 
 def format_records(records, previous, now=None):
-    """Keep stable dates and exclude only proven expirations."""
+    """Keep stable dates and forward elapsed deadlines for known vacancies."""
     now = now or datetime.now(timezone.utc)
     checked = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     prior = {item["id"]: item for item in previous}
     result = []
     for record in records:
+        old = prior.get(record["id"], {})
         deadline = record["deadline"]
-        if deadline:
+        if record["status"] == "closed":
+            deadline = deadline or old.get("deadline")
+            if not old or not deadline:
+                continue
+            record = dict(record, deadline=deadline, status="expired")
+        elif deadline:
             end = datetime.fromisoformat(deadline)
             if end.tzinfo is None:
-                last_zone = timezone(timedelta(hours=-12))
-                expired = end.date() < now.astimezone(last_zone).date()
+                today = now.astimezone(data_source.LATEST_DAY).date()
+                expired = end.date() < today
             else:
-                expired = end < now
+                expired = end <= now
             if expired:
                 print(f"Expired {record['id']}")
-                continue
-        old = prior.get(record["id"], {})
+                if not old:
+                    continue
+                record = dict(record, status="expired")
         item = dict(record, last_seen_at=checked, last_checked_at=checked)
         for key in ("created_at", "first_seen_at"):
             item[key] = old.get(key, checked)
@@ -61,8 +68,13 @@ def publish(baseline, metadata, records, state, message, stage):
     files = {"metadata.json": info}
     if success:
         files["data.json"] = records
-    revision = data_source.commit(SOURCE_ID, baseline, files)
-    print(f"Published {revision}")
+    if success:
+        revision = data_source.commit(
+            SOURCE_ID, baseline, files, date_zone=data_source.LATEST_DAY)
+    else:
+        revision = data_source.commit(SOURCE_ID, baseline, files)
+    count = files["metadata.json"]["record_count"]
+    print(f"Published {revision} with {count} records")
 
 
 if __name__ == "__main__":

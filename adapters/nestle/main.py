@@ -27,7 +27,7 @@ def main():
         stage = "format"
         records = format_records(raw, previous)
         state = "success"
-        message = f"Read {len(raw)} vacancies, retained {len(records)}"
+        message = f"Read {len(raw)} vacancies, prepared {len(records)} records"
     except Exception as error:
         state = "blocked" if isinstance(error, Blocked) else "failed"
         cause = str(error).split("?", 1)[0].splitlines()
