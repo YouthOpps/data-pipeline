@@ -28,6 +28,11 @@ in the table.
 The publisher is German. Applicant citizenship, deadlines and application
 status remain unknown where the listing supplies no evidence. Posting
 dates are calendar dates with no inferred timezone or expiry.
+The table gives no closing dates or closing timezone. On a complete
+refresh, the shared writer uses UTC−12 for date-only deadlines and
+retains previously published vacancies with elapsed deadlines as expired
+for six calendar months after expiry. Missing vacancies without deadlines
+drop out of the index.
 
 The [ordinary Action](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-de-bmw-group.yml)
 runs daily at 18:05 UTC under `youthopps-bmw-group-publisher-v1`.
