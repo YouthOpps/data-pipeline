@@ -12,6 +12,7 @@ import time
 import urllib.parse
 from urllib.error import HTTPError, URLError
 from urllib.request import Request
+import zlib
 from zoneinfo import ZoneInfo
 
 from common.http_access import Client, USER_AGENT
@@ -137,7 +138,8 @@ class Publisher(Client):
                         body = response.read()
                         if headers.get("Content-Encoding") == "gzip":
                             body = gzip.decompress(body)
-                    except (OSError, HTTPException, EOFError) as error:
+                    except (OSError, HTTPException, EOFError,
+                            zlib.error) as error:
                         if quota_stop:
                             raise QuotaExhausted(
                                 f"HTTP {status} quota at {path}"
@@ -454,7 +456,7 @@ def content_sections(root):
 
 
 def deadline_value(text):
-    """Normalize explicit dates and CET clocks."""
+    """Return the normalized cutoff and whether the notice lacks dates."""
     months = "(?:" + "|".join(_MONTHS) + ")"
     matches = list(
         re.finditer(
@@ -479,7 +481,8 @@ def deadline_value(text):
             )
         else:
             dates.append(value.date().isoformat())
-    return dates[0] if len(set(dates)) == 1 else None
+    deadline = dates[0] if len(set(dates)) == 1 else None
+    return deadline, not matches
 
 
 def source_scope_closed(
@@ -774,7 +777,7 @@ def parse_programme(url, root, pages, checked):
                 ),
                 "",
             )
-        record["deadline"] = deadline_value(relevant_deadlines)
+        record["deadline"], undated = deadline_value(relevant_deadlines)
         if record["deadline"]:
             deadline = record["deadline"]
             if len(deadline) > 10:
@@ -902,7 +905,7 @@ def parse_programme(url, root, pages, checked):
             relevant_deadlines, checked, fields.get("Academic year", ""),
         ):
             record["status"] = "expired"
-        results.append(record)
+        results.append((record, undated))
     return results
 
 

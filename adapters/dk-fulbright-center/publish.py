@@ -1,6 +1,7 @@
 """Format the complete inventory and publish a single source pair."""
 
 from datetime import datetime, timezone
+import re
 
 from common import data_source
 from get_data import (
@@ -15,6 +16,15 @@ def timestamp():
     ).replace("+00:00", "Z")
 
 
+def academic_year(row):
+    """Identify a single stated cycle, excluding historical terms."""
+    summary = row.get("summary") or ""
+    match = re.match(r"Academic year: (20\d{2}/20\d{2})\b", summary)
+    if match and set(re.findall(r"20\d{2}/20\d{2}", summary)) == {match[1]}:
+        return match[1]
+    return None
+
+
 def format_records(pages, previous, checked):
     old = {row["id"]: row for row in previous}
     records = {}
@@ -22,7 +32,7 @@ def format_records(pages, previous, checked):
     for url, root in sorted(pages.items()):
         tracks = parse_programme(url, root, pages, checked)
         print("Tracks", url, len(tracks))
-        for row in tracks:
+        for row, undated in tracks:
             key = row["id"]
             if key in seen:
                 raise ValueError(f"Duplicate programme identity at {url}")
@@ -32,6 +42,16 @@ def format_records(pages, previous, checked):
                 continue
             if key in old:
                 prior = old[key]
+                if (
+                    row["status"] == "expired"
+                    and not row["deadline"]
+                    and prior.get("deadline")
+                ):
+                    cycle = academic_year(row)
+                    if cycle and cycle == academic_year(prior):
+                        if not undated:
+                            raise ValueError(f"Unresolved closure date at {url}")
+                        row["deadline"] = prior["deadline"]
                 for field in ("created_at", "first_seen_at"):
                     row[field] = prior[field]
                 changes = {"updated_at", "last_checked_at", "last_seen_at"}
