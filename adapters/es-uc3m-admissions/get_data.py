@@ -9,6 +9,7 @@ import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
+import zlib
 
 from common.http_access import Client, USER_AGENT
 from common.rate_limit import RateLimit
@@ -96,7 +97,12 @@ class Publisher(Client):
                     if len(body) > 8 * 1024 * 1024:
                         raise ValueError(f"Oversized response at {path}")
                     if body.startswith(b"\x1f\x8b"):
-                        body = gzip.decompress(body)
+                        try:
+                            body = gzip.decompress(body)
+                        except (EOFError, zlib.error) as error:
+                            if status != 200:
+                                raise
+                            raise ValueError(f"Invalid gzip at {path}") from error
                     visible = re.sub(
                         rb"<(script|style|template)\b.*?</\1>|<!--.*?-->",
                         b" ", body, flags=re.I | re.S,

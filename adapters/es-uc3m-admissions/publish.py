@@ -186,9 +186,9 @@ def format_records(pages, previous, observed_at):
     records = []
     windows, closed = _windows(calendar)
     for year, (start, deadline) in windows.items():
-        if year in closed and deadline >= checked.date():
-            continue
         record = _record(start, deadline, checked)
+        if year in closed:
+            record["status"] = "expired"
         prior = old.get(record["id"], {})
         if record["status"] == "expired" and not prior:
             continue
