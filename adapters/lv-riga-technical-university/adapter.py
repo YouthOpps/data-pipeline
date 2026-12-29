@@ -766,39 +766,48 @@ def collect():
     """Discover funding sections and distinct linked application routes."""
     prepare_pacing()
     _ROBOTS.clear()
-    content = publisher_page(SOURCE_URL)
-    records = doctoral_records(content)
-    check_doctoral_notice(records)
-    records.append(postdoc_record(publisher_page(_POSTDOC)))
-    records.append(state_record(publisher_page(_STATE)))
+    urls = [SOURCE_URL, _DOCTORAL_NOTICE, _POSTDOC, _STATE]
+    urls.extend(_MOBILITY_BASE + path for path in _MOBILITY)
+    pages, failures = {}, {}
+    for url in urls:
+        try:
+            pages[url] = publisher_page(url)
+        except AdapterError as error:
+            if error.stage != "fetch" or error.status not in (
+                404, 410, 500, 502, 503, 504
+            ):
+                raise
+            failures[url] = error
+            print(safe_error(error), file=sys.stderr)
+
+    for url, error in failures.items():
+        if url != _DOCTORAL_NOTICE or error.status not in (404, 410):
+            raise error
+    records = doctoral_records(pages[SOURCE_URL])
+    check_doctoral_notice(records, pages.get(_DOCTORAL_NOTICE))
+    records.append(postdoc_record(pages[_POSTDOC]))
+    records.append(state_record(pages[_STATE]))
     for path in _MOBILITY:
-        records.append(
-            mobility_record(path, publisher_page(_MOBILITY_BASE + path))
-        )
+        records.append(mobility_record(path, pages[_MOBILITY_BASE + path]))
     validate_records(records)
     return records
 
 
-def check_doctoral_notice(records):
+def check_doctoral_notice(records, notice):
     erdf = [record for record in records if record["url"] == _DOCTORAL_NOTICE]
     if len(erdf) != 1:
         raise AdapterError("Missing or duplicate doctoral call", "parse")
     call = erdf[0]
-    try:
-        notice = publisher_page(_DOCTORAL_NOTICE).text()
-    except AdapterError as error:
-        # The validated listing independently supplies the expired call.
-        if (
-            error.stage != "fetch"
-            or error.status not in (404, 410)
-            or date.fromisoformat(call["deadline"])
-            >= datetime.now(LATEST_DAY).date()
-        ):
-            raise
-        print(safe_error(error), file=sys.stderr)
+    if notice is None:
+        # Only the verified, elapsed call can rely on the listing alone.
+        closing_day = date.fromisoformat(call["deadline"])
+        if closing_day >= datetime.now(LATEST_DAY).date():
+            raise AdapterError("Missing current doctoral notice", "fetch")
+        call["url"] = SOURCE_URL
+        call["classification"]["evidence"][0] = "Funding terms: " + SOURCE_URL
         return
     notice_closing = match(
-        notice,
+        notice.text(),
         r"submitted by ([A-Za-z]+ \d{1,2}, \d{4}) at (\d{2}[:.]\d{2})",
     )
     notice_day = datetime.strptime(notice_closing[1], "%B %d, %Y").date()
@@ -1519,7 +1528,7 @@ def request_bytes(
             body = response.read(5_000_001)
             if len(body) > 5_000_000:
                 raise AdapterError("Response exceeds 5 MB", "fetch")
-            if publisher and response.status in (404, 410):
+            if publisher and response.status in (404, 410, 500, 502, 503, 504):
                 # Check visible refusals before treating a page as missing.
                 encoding = response.headers.get_content_charset() or "utf-8"
                 try:
@@ -1663,8 +1672,10 @@ def check_robots(url):
             )
             _ROBOTS[origin] = text
     except AdapterError as error:
-        if error.stage != "fetch" or error.status not in (404, 410):
+        if error.stage != "fetch":
             raise
+        if error.status not in (404, 410):
+            raise AdapterError(safe_error(error), "robots") from error
         # Only this robots retrieval is unavailable, not the content page.
         text = ""
         _ROBOTS[origin] = text

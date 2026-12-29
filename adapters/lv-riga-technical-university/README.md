@@ -173,11 +173,15 @@ excluded. The doctoral date uses the end of the day in UTC-12 as a conservative
 bound. The postdoctoral closing uses its explicit offset. Record age, status
 and missing or ambiguous deadlines cannot establish expiry.
 
-The doctoral listing independently supplies the ERDF call. Only for a verified
-past closing day may a missing corroborating notice (HTTP 404 or 410) be logged
-and skipped. A conflicting notice, missing required page or incomplete scan
-preserves the prior data and success time. A successful atomic publication
-counts the final validated records, including retained history.
+A missing content page (HTTP 404 or 410) or exhausted retry on HTTP 500,
+502, 503 or 504 is logged while independent routes continue. Access refusals,
+challenges, policy failures and active cooldowns stop collection immediately.
+The doctoral listing independently supplies the ERDF call. When its notice
+returns 404 or 410 and the verified closing day has ended in UTC-12, the
+listing supplies both the record link and funding evidence. A conflicting
+notice, missing required page or incomplete scan preserves the prior data
+and success time. A successful atomic publication counts the final validated
+records, including retained history.
 
 ## Bot identity
 
