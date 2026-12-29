@@ -4,6 +4,8 @@
 
 ## Source and coverage
 
+The public careers API covers both filters and supplies full job descriptions. The integration history identifies no RSS or Atom feed with equivalent coverage. The collector uses the API alone, without separate detail requests.
+
 The [AMD student careers page](https://careers.amd.com/students/) advertises the Student / Intern / Temp and New Graduate job filters. AMD's public careers client reads both from `GET /api/jobs`, using `categories=Student%20%2F%20Intern%20%2F%20Temp` or `tags1=Yes` with `internal=false`. The API returns descriptions and application facts alongside job identities, so collection can assess them directly from the inventory. Application and login links are inspected as fields.
 
 Collection follows each numbered page until the API's native `totalCount` is satisfied and checks the `count`, `filter.displayLimit` and unique requisitions on every page. It reconciles overlapping records using AMD's `req_id`, slug and canonical URL. It retains distinct requisitions that share a title. The [December 17 production run](https://github.com/YouthOpps/data-pipeline/actions/runs/50068204403) covered all 11 student and 20 graduate candidates and found eight US roles under the earlier admission rules. The [original integration](https://github.com/YouthOpps/data-pipeline/issues/233) documents the public client and native schema.
@@ -13,6 +15,12 @@ The adapter uses the native public/available application flags and location fiel
 Records retain AMD's `amd-<requisition>` ID, original detail URL, publisher title, available location and employment facts, and existing first-seen dates. The collector uses full descriptions for qualification and publishes a brief original factual summary.
 
 ## Access and publishing
+
+Each filter can finish its known pages independently. The collector retries missing or unreadable pages once after the other known pages and restarts a filter once if pagination changes or requisitions overlap across pages. A required gap prevents publication. A robots path restriction skips that path. An origin refusal, challenge or quota stop ends collection immediately.
+
+The [first](https://github.com/YouthOpps/data-pipeline/actions/runs/52327680201) and [second](https://github.com/YouthOpps/data-pipeline/actions/runs/52345877167) December 28 runs used Ubuntu 22.04 build `20261213.390.1`. Both robots attempts in each run timed out before headers. The ordinary HTTPS handler now reports connection setup separately from header receipt. After two robots timeouts the collector allows one additional paced pair of attempts if at least ten minutes remain. A fresh robots result is required before either filter.
+
+When AMD supplies an elapsed deadline for an existing ID, publication preserves the prior record as expired with the actual deadline. Shared publication handles the six-calendar-month retention window. Closed roles without a known deadline leave the active inventory. All eight December 17 records had unknown deadlines.
 
 Every publisher request uses the YouthOppsBot identity and one paced budget. A fresh robots response is evaluated for both inventory filters and for each page and redirect. The source honors explicit access restrictions and timed cooldowns. An AMD challenge header is assessed before reading the response body and retains any simultaneous quota information. Transport errors and exhausted retries stop collection and preserve the last good data. Actions reports current robots observations separately from inventory statistics.
 

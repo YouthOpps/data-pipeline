@@ -27,12 +27,25 @@ def _expired(deadline, checked):
     return date.fromisoformat(deadline) < checked.astimezone(LATEST_DAY).date()
 
 
-def _records(rows, previous, checked):
+def _records(rows, previous, checked, stats):
     existing = {record["id"]: record for record in previous}
     records = []
     now = datetime.fromisoformat(checked)
+    stats["excluded"]["expired"] = 0
     for row in rows:
-        if _expired(row["deadline"], now):
+        old = existing.get(row["id"])
+        if old and not row["deadline"] and _expired(old.get("deadline"), now):
+            continue
+        expired = _expired(row["deadline"], now)
+        if expired and not row.get("closed"):
+            stats["excluded"]["expired"] += 1
+        if expired and old:
+            record = {**old, "status": "expired", "deadline": row["deadline"],
+                      "last_checked_at": checked}
+            if old.get("status") != "expired" or old.get("deadline") != row["deadline"]:
+                record["updated_at"] = checked
+            records.append(record)
+        if expired or row.get("closed"):
             continue
         record = {
             **row, "source": SOURCE, "source_url": ENTRY, "status": "open",
@@ -40,7 +53,7 @@ def _records(rows, previous, checked):
             "publisher_country": "US", "attribution": ATTRIBUTION,
             "source_documents": [ENTRY, row["url"]],
         }
-        old = existing.get(row["id"], {})
+        old = old or {}
         before = {key: value for key, value in old.items() if key not in TIMES}
         updated = old.get("updated_at") if record == before else checked
         record.update(created_at=old.get("created_at") or checked,
@@ -58,17 +71,15 @@ def publish(outcome):
     if outcome["state"] == "success":
         try:
             previous = data_source.read(SOURCE, baseline, "data.json", [])
-            records = _records(outcome["rows"], previous, checked)
+            records = _records(outcome["rows"], previous, checked, outcome["stats"])
         except (RuntimeError, ValueError, OSError, TypeError, KeyError) as error:
             message = " ".join(str(error).split())[:250]
             outcome.update(state="failed", stage="format", error=message)
         else:
             files["data.json"] = records
-            previous_ids = {record["id"] for record in previous}
             stats = outcome["stats"]
-            stats["retained_ids"] = sum(record["id"] in previous_ids
-                                        for record in records)
-            stats["excluded"]["expired"] = len(outcome["rows"]) - len(records)
+            stats["open_vacancies"] = sum(record["status"] == "open"
+                                          for record in records)
     success = outcome["state"] == "success"
     if not success and not baseline["files"]:
         return
@@ -82,7 +93,8 @@ def publish(outcome):
         "last_success_at": checked if success else old.get("last_success_at"),
         "last_checked_at": checked if success else old.get("last_checked_at"),
         "record_count": count, "error": outcome.get("error"),
-        "message": (f"US early-career inventory contains {count} vacancies"
+        "message": (f"US early-career inventory contains "
+                    f"{stats['open_vacancies']} open vacancies"
                     if success else "Last good data retained"),
     }
     metadata = files["metadata.json"]
@@ -94,7 +106,13 @@ def publish(outcome):
         metadata["rate_limit_strikes"] = outcome["rate_limit_strikes"]
     if outcome["retry_at"] > time.time():
         metadata["retry_at"] = outcome["retry_at"]
-    outcome["data_revision"] = data_source.commit(SOURCE, baseline, files)
-    outcome["stats"]["published_records"] = count if success else 0
-    if not success:
+    outcome["data_revision"] = data_source.commit(
+        SOURCE, baseline, files, date_zone=LATEST_DAY
+    )
+    outcome["stats"]["published_records"] = metadata["record_count"] if success else 0
+    if success:
+        previous_ids = {record["id"] for record in previous}
+        stats["retained_ids"] = sum(record["id"] in previous_ids
+                                    for record in files["data.json"])
+    else:
         outcome["stats"]["last_good_records"] = count
