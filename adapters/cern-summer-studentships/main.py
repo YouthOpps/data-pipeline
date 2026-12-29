@@ -8,7 +8,7 @@ import sys
 
 from common import data_source, timing
 from common.robots import Blocked
-from .get_data import Careers, get_data
+from .get_data import Careers, HOST_ZONE, get_data
 from .publish import SOURCE, format_records, metadata
 
 BACKUP = "cern-summer-studentships-timing-v1"
@@ -57,9 +57,10 @@ def collect(folder):
 def publish(folder):
     result = json.loads(folder.joinpath("result.json").read_text("utf-8"))
     baseline = result.pop("baseline")
-    print("Published", data_source.commit(SOURCE, baseline, result))
+    revision = data_source.commit(SOURCE, baseline, result, date_zone=HOST_ZONE)
     if result["metadata.json"]["state"] != "success":
         raise SystemExit(1)
+    print("Published", revision, "Records", result["metadata.json"]["record_count"])
 
 
 if __name__ == "__main__":
