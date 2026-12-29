@@ -2,6 +2,7 @@
 
 from collections import Counter
 from datetime import datetime
+import re
 from urllib.parse import unquote, urlsplit
 from zoneinfo import ZoneInfo
 
@@ -28,6 +29,40 @@ def content(record):
     return {key: value for key, value in record.items() if key not in temporal}
 
 
+def reconcile_extensions(records):
+    """Link an explicit former date to the same named award and edition."""
+    awards = {}
+    changes = {}
+    for row in records:
+        former = row.pop("_former_day", None)
+        closed = row.pop("_closed", False)
+        title = folded(row["title"])
+        award = re.search(
+            r"\bpremios ([a-z ]+?)(?:['’](\d{2})|: edicao (20\d{2}))\b",
+            title,
+        )
+        if not award or "|" in title:
+            continue
+        name = award[1].strip()
+        if former and award[2]:
+            key = (name, award[2], former)
+            changes.setdefault(key, set()).add(row.get("deadline"))
+        elif award[3] and row.get("deadline") and not closed:
+            key = (name, award[3][-2:], row["deadline"][5:])
+            awards.setdefault(key, []).append(row)
+    for key, replacements in changes.items():
+        matches = awards.get(key, [])
+        if len(matches) != 1:
+            continue
+        original = matches[0]
+        revised = next(iter(replacements)) if len(replacements) == 1 else None
+        # The former day is superseded even if its replacement is undated.
+        original["deadline"] = (
+            revised if revised and revised > original["deadline"] else None
+        )
+        original["status"] = "unknown"
+
+
 def format_records(records, old, attempt, checked):
     """Match unchanged IDs first, then unambiguous title or URL changes."""
     instant = datetime.fromisoformat(checked)
@@ -39,6 +74,7 @@ def format_records(records, old, attempt, checked):
             raise ValueError(f"Conflicting IPDJ identity {key}")
         unique[key] = record
     records = list(unique.values())
+    reconcile_extensions(records)
     prior = {record["id"]: record for record in old}
 
     def slug_title(record):
@@ -65,6 +101,8 @@ def format_records(records, old, attempt, checked):
         identity = (record["url"], folded(record["title"]))
         current_identities[identity] = current_identities.get(identity, 0) + 1
     result = []
+    elapsed_count = 0
+    concluded_count = 0
     for record in records:
         identity = (record["url"], folded(record["title"]))
         matches = (
@@ -99,6 +137,9 @@ def format_records(records, old, attempt, checked):
         )
         if elapsed:
             record["status"] = "expired"
+            elapsed_count += 1
+        elif record["status"] == "expired":
+            concluded_count += 1
         if record["status"] == "expired" and not (before and deadline):
             continue
         result.append(record)
@@ -112,6 +153,12 @@ def format_records(records, old, attempt, checked):
         )
     if len({record["id"] for record in records}) != len(records):
         raise ValueError("Duplicate reconciled IPDJ identity")
+    undated = sum(not row.get("deadline") for row in result)
+    print(
+        f"Current scan: {elapsed_count} elapsed deadlines, "
+        f"{concluded_count} other confirmed closures or completed events, "
+        f"{undated} undated current records"
+    )
     return sorted(result, key=lambda record: record["id"])
 
 

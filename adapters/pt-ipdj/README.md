@@ -19,10 +19,21 @@ deduplicated candidate details for eligibility, grouped offers and deadlines.
 
 Exclude reports, explicit closures and completed events. Use the news date
 or article publication metadata when available. Resolve yearless application
-dates against the edition first, then the dated notice. Publication age
+dates against explicit application dates first. Leave conflicting edition
+and notice years unknown unless the window crosses December to January.
+Publication age
 alone never establishes expiry. Multiple unresolved closing dates stay unknown.
 Date-only deadlines include the closing day in Europe/Lisbon. Keep unknown
 deadlines when the publisher supplies no unambiguous closing date.
+Read submission windows, funding deadlines and extensions in the relevant
+offer. Match separate award
+extensions by name, edition and explicit former day. Unresolved changes
+leave the deadline unknown. A dated short working-day window can establish
+historical closure only when no later window or renewal is evident.
+Leave the date unset when the notice gives
+only a duration. An activity end is evidence of completion, separate from
+the application deadline. The scan reports elapsed deadlines, other closures
+and undated current records before shared retention.
 Reconcile IDs and first-seen timestamps against the previous source pair.
 Send previously published calls with a deadline as expired when they close
 early or the deadline passes. Shared retention ends six calendar months
@@ -30,7 +41,9 @@ after the deadline. New historical calls are excluded.
 When a closure omits the deadline, use the matched prior deadline.
 
 The inventory job restarts news pagination once on count drift, duplicate
-slugs or a missing interior page. If both passes fail, scan readable news
+slugs or a missing interior page. Each pass scans all advertised pages.
+The retry accepts identical repeats only with complete unique coverage.
+Conflicting items prevent publication. If both passes fail, scan readable news
 entries from either pass and retain the prior publication. A failed directory
 leaves other known directories and details scannable. Unresolved inventory
 gaps prevent publication.
