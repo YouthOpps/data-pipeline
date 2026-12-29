@@ -12,7 +12,7 @@ Dates are drawn from explicit application closings or windows. An undated recrui
 
 ## Access and policy
 
-After a local page failure, collection continues through known permitted hubs and details. A direct HTTP 404 or 410 on a programme detail counts as a removal. Missing inventory pages and unresolved errors prevent publication of partial data. Publisher refusals, challenges and cooldowns stop collection.
+After a local page failure, collection continues through known permitted hubs and details. The collector skips malformed inventory links, checks the remaining cards and pager, and reports unresolved coverage gaps before publication. Equivalent links share one programme request. A direct HTTP 404 or 410 on a programme detail counts as a removal. Missing inventory pages and unresolved errors prevent publication of partial data. Publisher refusals, challenges and cooldowns stop collection.
 
 Each attempt reads the literal current Google robots response before programme collection. Every request uses `YouthOppsBot/1.0 (+https://youthopps.org/bot/)` and respects actual restrictions and any stronger active publisher timing. The established defaults are at most five requests in a rolling minute, at least 12.2 seconds after a response, and at least 30 seconds from an inventory response to the next inventory request. Source metadata carries refusals and cooldowns. The collector logs the same minimal continuation fields before the publication token is minted, so a failed publication can preserve restrictions through the previous exact ordinary collector log. Old logs without these fields leave prior history unknown.
 

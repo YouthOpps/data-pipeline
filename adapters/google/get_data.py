@@ -31,6 +31,7 @@ PROGRAMME_PATH = re.compile(
     r"students/[a-z0-9-]+-internships|[a-z0-9-]+-internships)/?"
 )
 EXCLUDED = re.compile(r"skill[- ]?bridge|gcareer", re.I)
+CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 TRACKING_PARAMETERS = frozenset((
     "utm_source", "utm_campaign", "utm_medium", "utm_content", "utm_term",
     "src", "ref",
@@ -271,35 +272,70 @@ def content_path(path):
     )
 
 
-def _links(document, url):
-    links = {}
+def _target(url, href):
+    try:
+        return urlsplit(urljoin(url, href))
+    except ValueError:
+        return None
+
+
+def _links(document, url, links, malformed, gaps):
+    english = {("hl", "en"), ("hl", "en-US")}
     for node in document.walk():
         href = node.attrs.get("href")
         if node.tag != "a" or not href:
             continue
-        target = urlsplit(urljoin(url, href))
-        if target.scheme == "https" and target.netloc == "www.google.com":
-            links.setdefault(target.path.rstrip("/"), (target, node.text()))
-    return links
+        target = _target(url, href)
+        if target is None:
+            gaps.append(f"Malformed Google link at {urlsplit(url).path}")
+            continue
+        if target.scheme != "https" or target.netloc != "www.google.com":
+            continue
+        key = target.path.rstrip("/")
+        if not PROGRAMME_PATH.fullmatch(key):
+            if content_path(target.path) and not CONTROL.search(href):
+                links.setdefault(key, (target.path, False))
+            continue
+        if not PROGRAMME_PATH.fullmatch(target.path) or CONTROL.search(href):
+            malformed.add(key)
+            continue
+        excluded = bool(EXCLUDED.search(key) or EXCLUDED.search(node.text()))
+        if not excluded:
+            parameters = parse_qsl(target.query, keep_blank_values=True)
+            if any(parameter not in TRACKING_PARAMETERS
+                   and (parameter, value) not in english
+                   for parameter, value in parameters):
+                gaps.append(f"Unrecognized Google link parameters at {key}")
+                continue
+        previous = links.setdefault(key, (target.path, excluded))
+        if previous[1] != excluded:
+            gaps.append(f"Conflicting Google programme scope at {key}")
+            if not excluded:
+                links[key] = (target.path, excluded)
 
 
-def _next_page(document, head_links, url):
+def _next_page(document, head_links, url, gaps):
     current = urlsplit(url)
     candidates = set()
     for node in chain(head_links, document.walk()):
         href = node.attrs.get("href")
-        if not href or node.tag not in {"a", "link"}:
+        if node.tag not in {"a", "link"}:
             continue
         rel = (node.attrs.get("rel") or "").casefold().split()
         label = (node.attrs.get("aria-label") or "").casefold()
         if "next" not in rel and label != "next page":
             continue
-        target = urlsplit(urljoin(url, href))
-        if (target.scheme, target.netloc, target.path.rstrip("/")) != (
-            "https", "www.google.com", current.path.rstrip("/")
-        ) or not target.query:
-            raise ValueError("Unexpected Google inventory navigation "
-                             f"at {current.path}")
+        target = _target(url, href) if href else None
+        if (target is None or CONTROL.search(href)
+                or target.scheme != "https"
+                or target.netloc != "www.google.com"
+                or target.path.rstrip("/") != current.path.rstrip("/")
+                or target.path.endswith("//")
+                or not target.query or not target.query.isascii()
+                or " " in target.query):
+            gaps.append(f"Unexpected Google inventory navigation "
+                        f"at {current.path}")
+            continue
         candidates.add(f"{target.path}?{target.query}")
     if len(candidates) > 1:
         raise ValueError(f"Multiple Google next pages at {current.path}")
@@ -319,7 +355,9 @@ def _page(client, path, stats, gaps, inventory=False):
             stats["gone_details"] += 1
             return None
         # Only defer page failures. Cooldowns and request limits stop the run.
-        if not (re.match(r"HTTP (?:404|408|410|5\d\d) at /", message)
+        if message == "Publisher redirect limit exceeded":
+            message = f"{route}: {message}"
+        elif not (re.match(r"HTTP (?:404|408|410|5\d\d) at /", message)
                 or re.fullmatch(r"/\S+ failed with \w+", message)):
             raise
         gaps.append(message)
@@ -549,8 +587,9 @@ def _iie_evidence(document, text):
         return True
     for node in document.walk():
         if node.tag == "a":
-            host = urlsplit(node.attrs.get("href") or "").hostname or ""
-            if host == "iie.org" or host.endswith(".iie.org"):
+            target = _target(ENTRY, node.attrs.get("href") or "")
+            host = target.hostname if target else None
+            if host and (host == "iie.org" or host.endswith(".iie.org")):
                 return True
     return False
 
@@ -561,6 +600,7 @@ def get_data(client, stats):
     rows, gaps = [], []
     stats["gone_details"] = 0
     counts = Counter()
+    malformed, inventory_keys = set(), set()
     for path, name in HUBS.items():
         if name == "apprenticeships":
             details.pop(path.rstrip("/"), None)
@@ -575,41 +615,42 @@ def get_data(client, stats):
                 if result is None:
                     break
                 document, title, head_links = result
-                links.update(_links(document, ORIGIN + page))
+                if name != "apprenticeships":
+                    _links(document, ORIGIN + page, links, malformed, gaps)
+                next_page = _next_page(document, head_links, ORIGIN + page, gaps)
                 if name == "apprenticeships":
                     if page != path:
                         raise ValueError("Unexpected apprenticeship pagination")
-                    rows.append(_record(path.rstrip("/"), path, title, document,
-                                        stats))
-                page = _next_page(document, head_links, ORIGIN + page)
+                    try:
+                        rows.append(_record(path.rstrip("/"), path, title,
+                                            document, stats))
+                    except ValueError as error:
+                        gaps.append(f"{path}: {error}")
+                page = next_page
         except ValueError as error:
             gaps.append(f"{urlsplit(page).path}: {error}")
+        inventory_keys.update(links)
         if name == "student":
             required = [hub.rstrip("/") for hub in HUBS
                         if hub.startswith(STUDENTS) and hub != STUDENTS]
             if not all(hub in links for hub in required):
                 gaps.append("Google student navigation is incomplete")
         if name != "apprenticeships":
-            for key, (target, label) in links.items():
+            for key, (target_path, excluded) in links.items():
                 if not PROGRAMME_PATH.fullmatch(key):
                     continue
-                if EXCLUDED.search(key) or EXCLUDED.search(label):
+                if excluded:
                     stats["excluded_scope"] += 1
                     continue
-                parameters = parse_qsl(target.query, keep_blank_values=True)
-                english = {("hl", "en"), ("hl", "en-US")}
-                if any(parameter not in TRACKING_PARAMETERS
-                       and (parameter, value) not in english
-                       for parameter, value in parameters):
-                    gaps.append(f"Unrecognized Google link parameters at {key}")
-                    continue
-                details.setdefault(key, target.path)
+                details.setdefault(key, target_path)
                 counts[name] += 1
         directory = name in {
             "scholarships", "programmes", "internships", "early-career",
         }
         if directory and not counts[name]:
             gaps.append(f"Google {name} programme links are unreadable")
+    for key in sorted(malformed - inventory_keys):
+        gaps.append(f"Malformed Google programme link at {key}")
     stats["inventory_links"] = dict(counts)
     for key, path in details.items():
         try:
