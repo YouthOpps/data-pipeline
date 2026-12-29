@@ -11,11 +11,9 @@ import unicodedata
 import urllib.parse
 from importlib import import_module
 
-MissingDocument = import_module(
+Unavailable = import_module(
     "adapters.hr-university-of-zagreb.access"
-).MissingDocument
-
-
+).Unavailable
 
 SOURCE_ID = "hr-university-of-zagreb"
 SOURCE_URL = (
@@ -396,18 +394,32 @@ def application_deadline(text):
     opening_date = r"\d{1,2}\.\s*[a-z]+\s*\d{4}\s*\.?"
     pattern = (
         r"(?:(?:krajnji\s+)?rok\s+(?:za\s+)?"
-        r"(?:(?:podnosenje|predaju)\s+(?:(?:prvih|svih)\s+)?)?"
+        r"(?:(?:podnosenje|predaju|slanje)\s+"
+        r"(?:(?:prvih|svih)\s+)?)?"
         r"prijav(?:u|a|e|nih\s+dokumenata)"
-        r"(?:\s+(?:na\s+natjecaj|za\s+stipendiju))?"
+        r"(?:\s+(?:na\s+natjecaj|za\s+stipendij[eu]))?"
         r"(?:\s*:\s*|\s+)(?:je\s+)?"
+        r"(?:od\s+" + opening_date + r"\s*do\s+)?"
         r"(?:zakljucno\s+(?:s|do)\s+|do\s+|istjece\s+)?"
+        r"|natjecaj (?:je )?otvoren do\s+"
+        r"|(?:se mogu|mogu se|mozete) prijaviti do\s+"
+        r"|prijave (?:na natjecaj )?zaprimaju se zakljucno s\s+"
+        r"|rok za dostavu prijava:\s*(?:kandidati|studenti|prijavitelji)"
+        r"\s+(?:moraju|trebaju)\s+(?:dostaviti|poslati|predati)\s+"
+        r"(?:prijave|prijavu|dokumentaciju)\s+do\s+(?:zakljucno\s+)?"
+        r"(?:(?:ponedjeljka|utorka|srijede|cetvrtka|petka),?\s+)?"
+        r"|period za (?:preliminarne )?(?:online )?prijave je od\s+"
+        r"\d{1,2}\.\s*\d{1,2}\.\s*\d{4}\.?\s*do\s+"
         r"|prijave\s+(?:su\s+)?(?:otvorene|moguce|traju|se zaprimaju)\s+do\s+"
         r"|prijave na natjecaj pocinju [^!?]{0,100}?i traju do\s+"
+        r"|prijave za [^!?]{0,180}?traju do\s+"
         r"|prijave\s+(?:su moguce od|zapocinju)\s+"
         + opening_date
         + r"\s*(?:godine\s+)?(?:i traju\s+)?do\s+"
         r"|prijav(?:u|nu dokumentaciju)\b[^.!?]{0,140}?"
-        r"najkasnije\s+(?:zakljucno\s+s|do)\s+)" + date
+        r"najkasnije\s+(?:zakljucno\s+s|do)\s+)"
+        r"(?:\d{1,2}\.\s*[a-z]+\s+(?:tj\.|odnosno|ili)\s+)?"
+        + date
     )
     for match in re.finditer(pattern, normalized):
         day, month, year = match.groups()
@@ -476,6 +488,15 @@ def application_deadline(text):
                 .date()
                 .isoformat()
             )
+        except (ValueError, KeyError):
+            continue
+    for day, month, year in re.findall(
+        r"(?:application deadline\s*:?\s*|applications close on\s+)"
+        r"(\d{1,2})\s+([a-z]+)\s+(\d{4})", normalized
+    ):
+        try:
+            closing = datetime(int(year), english_months[month], int(day))
+            dates.add(closing.date().isoformat())
         except (ValueError, KeyError):
             continue
     return next(iter(dates)) if len(dates) == 1 else None
@@ -629,7 +650,7 @@ def parse_scholarships(block):
             key=SOURCE_URL + "|category-" + code,
         )
         record["classification"]["evidence"].extend(material_facts(current))
-        record["deadline"] = application_deadline(current)
+        record["deadline"] = suboffer_deadline(current)
         if "konacni rezultati natjecaja" in folded(current):
             record["status"] = "expired"
         records.append(record)
@@ -686,7 +707,9 @@ def parse_vacancies(root):
                 text[text.index(match[0]) :],
             )
         )
-        records[-1]["deadline"] = vacancy_deadline(text)
+        records[-1]["deadline"] = (
+            vacancy_deadline(text) or records[-1]["deadline"]
+        )
     if not records:
         raise AdapterError("Rectorate vacancies not found", "parse")
     return records
@@ -734,6 +757,16 @@ def parse_research(root):
 
 
 def discover_calls(client, seed, category):
+    """Reconcile a moving archive with one complete, paced rescan."""
+    for attempt in range(2):
+        cards = scan_calls(client, seed, category)
+        if cards is not None:
+            return cards
+        print("Pagination changed", seed, "attempt", attempt + 1)
+    raise AdapterError("Incomplete listing pagination: " + seed)
+
+
+def scan_calls(client, seed, category):
     pending, seen, cards = [seed], set(), {}
     listed_urls = set()
     advertised_total = None
@@ -742,7 +775,11 @@ def discover_calls(client, seed, category):
         if url in seen:
             continue
         seen.add(url)
-        root = read_html(client, url)
+        try:
+            root = read_html(client, url)
+        except Unavailable as error:
+            print("Unavailable listing", url, error)
+            return None
         items = nodes(root, class_name="news-list-item")
         if not items:
             raise AdapterError("Missing call listing: " + url, "parse")
@@ -755,7 +792,9 @@ def discover_calls(client, seed, category):
             listed_urls.add(target)
             title = link.text()
             if re.search(
-                r"^(?:rezultati|konacni rezultati|obavijest o rezultatima)",
+                r"^(?:rezultati|konacni rezultati|obavijest o rezultatima|"
+                r"najava natjecaja|online info sesije|informacije vezane uz "
+                r"natjecaj)",
                 folded(title),
             ):
                 continue
@@ -766,9 +805,7 @@ def discover_calls(client, seed, category):
                 if advertised_total is not None and advertised_total != int(
                     total[1]
                 ):
-                    raise AdapterError(
-                        "Listing changed during pagination: " + seed, "parse"
-                    )
+                    return None
                 advertised_total = int(total[1])
             for link in nodes(box, "a"):
                 target = public_url(
@@ -781,7 +818,7 @@ def discover_calls(client, seed, category):
                 ):
                     pending.append(target)
     if advertised_total is not None and len(listed_urls) != advertised_total:
-        raise AdapterError("Incomplete listing pagination: " + seed, "parse")
+        return None
     print(
         f"Listing {seed}: {len(seen)} pages, {len(listed_urls)} identities",
         file=sys.stderr,
@@ -859,12 +896,7 @@ def suboffer_record(
         key=url + "|" + key,
         kind=kind,
     )
-    record["deadline"] = suboffer_deadline(facts)
-    record["status"] = (
-        "expired"
-        if re.search(r"natjecaj (?:je )?zatvoren", folded(facts))
-        else "unknown"
-    )
+    record["deadline"] = record["deadline"] or suboffer_deadline(facts)
     return record
 
 
@@ -890,7 +922,10 @@ def parse_suboffers(content, title, url, category):
                     continue
                 if not re.search(r"mobilnosti|kandidati|prijav", norm):
                     continue
-                if norm.startswith("za sastavnice"):
+                if norm.startswith("za sastavnice") or re.search(
+                    r"\bsastavnice\s+(?:vrse rangiranje|salju|dostavljaju)\b",
+                    norm,
+                ):
                     continue
                 if "stavkama" in norm:
                     sentences = re.split(
@@ -1162,23 +1197,32 @@ def parse_suboffers(content, title, url, category):
                     kind="programme-overview",
                 )
             )
+            # A single course's closing does not define the overview.
+            records[-1]["deadline"] = None
         return records
     return records
 
 
-def ended_exchange(title):
-    """Only a named exchange cycle, with both academic years specified."""
-    match = re.search(
-        r"studentsku razmjenu (?:u (?:zimskom|ljetnom) semestru )?"
-        r"u?\s*ak\.\s*god\.\s*(20\d{2})\.?/\s*(20\d{2})",
-        folded(title),
-    )
-    return bool(match and int(match[2]) < datetime.now(ZAGREB).year)
-
-
 def ended_cycle(title):
-    """Use only the explicitly named cycle of a time-bound offer."""
+    """Use an explicit edition or cycle, never the card publication date."""
     text = folded(title)
+    today = datetime.now(ZAGREB).date()
+    years = re.findall(r"\b20\d{2}\b", text)
+    if not years or max(map(int, years)) >= today.year:
+        return False
+    if re.search(
+        r"\b(?:akademsku mobilnost|kraci posjet|stipendij\w*|"
+        r"ljetn\w* skol\w*|summer (?:school|university|academy|session)|"
+        r"festival|fellowship|nagrad\w*|strucn\w* praks\w*|"
+        r"seed fund|diplomski studij|journey)\b",
+        text,
+    ) and re.search(
+        r"(?:\b(?:u|za)\s+20\d{2}\.?\s*(?:g\.|godin\w*)|"
+        r"\b20\d{2}\.?(?:\s*[-/]\s*(?:20)?\d{2}\.?)?\s*\)?$)",
+        text,
+    ):
+        short = re.search(r"\b(20\d{2})\.?\s*[-/]\s*(\d{2})\b", text)
+        return not short or int(short[1][:2] + short[2]) < today.year
     match = re.search(
         r"(?:ak\.?\s*god\.?|akademsk[a-z]+ godin[a-z]+|"
         r"zimski semestar|ljetni semestar)\s*"
@@ -1190,10 +1234,10 @@ def ended_cycle(title):
     start, end = match.groups()
     if len(end) == 2:
         end = start[:2] + end
-    return int(end) == int(start) + 1 and int(end) < datetime.now(ZAGREB).year
+    return int(end) == int(start) + 1 and int(end) < today.year
 
 
-def ended_course(text, title=""):
+def course_end(text, title=""):
     """Read delivery dates only from an attendance clause or schedule."""
     normalized = " ".join(folded(text).split())
     heading = " ".join(folded(title).split())
@@ -1206,11 +1250,14 @@ def ended_course(text, title=""):
     for match in re.finditer(
         r"(?:(?:od\s+)?\d{1,2}\.\s*(?:[a-z]+\s*)?(?:do|[–-])\s*"
         r"(?P<day>\d{1,2})\.\s*)?"
-        r"(?P<month>[a-z]+)\s+(?P<year>20\d{2})\b",
+        r"(?P<month>[a-z]+)\s+(?P<year>20\d{2})\b"
+        r"|od\s+\d{1,2}\.\s*\d{1,2}\.\s*20\d{2}\.?\s*do\s*"
+        r"(?P<end_day>\d{1,2})\.\s*(?P<end_month>\d{1,2})\.\s*"
+        r"(?P<end_year>20\d{2})\b",
         normalized,
     ):
         month = match["month"]
-        if month not in months and month not in MONTHS:
+        if month and month not in months and month not in MONTHS:
             continue
         lead = normalized[max(0, match.start() - 150):match.start()]
         direct = heading and lead.rstrip().endswith(heading)
@@ -1224,7 +1271,7 @@ def ended_course(text, title=""):
             r"pohadan|izvod|odvij|trajanju|ostvariti se|"
             r"ljetn[a-z]* skol[a-z]*|summer school|summer program|"
             r"winter school|tecaj|radionic|course dates|attendance|"
-            r"programi|program traje|u periodu|u ciklusima|"
+            r"programi|program traje|u ciklusima|"
             r"program uzivo|sesije|akademija|summer academy|"
             r"winter university|winter course|summer program|"
             r"ljetn[a-z]* program|ljetn[a-z]* skol[a-z]*|"
@@ -1233,6 +1280,18 @@ def ended_course(text, title=""):
             r"[^!?]{0,110}$", lead
         )
         following = normalized[match.end():match.end() + 55]
+        if match["end_day"]:
+            delivery = re.search(
+                r"(?:odrz\w*|odvij\w*|izvod\w*|pohad\w*|attendance|"
+                r"course dates|program traje|ostvariti se|"
+                r"organizir\w*[^.!?]{0,40}\b(?:skol\w*|tecaj\w*|course))"
+                r"[^.!?]{0,60}$", lead
+            )
+            if not delivery or re.search(
+                r"prijav|registrac|upis|rok|deadline|application|registration",
+                re.split(r"[.!?]", lead)[-1],
+            ):
+                continue
         if not (delivery or direct or re.match(
             r"\.?\s*organizir[a-z]*\s+(?:ljetn|zimsk|tecaj|"
             r"[“\"]?kosovo international summer academy)", following
@@ -1247,8 +1306,21 @@ def ended_course(text, title=""):
             not delivery or exclusions[-1].start() > delivery.start()
         ):
             continue
+        if match["end_day"]:
+            try:
+                end = datetime(
+                    int(match["end_year"]), int(match["end_month"]),
+                    int(match["end_day"]),
+                ).date()
+            except ValueError:
+                continue
+            dates.append(end)
+            continue
         if not match["day"] and month not in months:
-            if not re.search(r"odrzavanja ispita je\s*\d{1,2}\.\s*$", lead):
+            if not re.search(
+                r"(?:odrzavanja ispita je\s*\d{1,2}\.|"
+                r"(?:do|i|tijekom|u|od)\s+(?:kraja|pocetka)?)\s*$", lead
+            ):
                 continue
         number = months.get(month) or MONTHS[month]
         year = int(match["year"])
@@ -1262,7 +1334,7 @@ def ended_course(text, title=""):
             end = (end.replace(day=28) + timedelta(days=4)).replace(day=1)
             end -= timedelta(days=1)
         dates.append(end)
-    return bool(dates) and max(dates) < datetime.now(ZAGREB).date()
+    return max(dates, default=None)
 
 
 def ended_mobility(text):
@@ -1306,6 +1378,21 @@ def parse_call(root, url, category):
         category = "scholarships"
     offers = parse_suboffers(content, title, url, category)
     if offers:
+        if all(r["kind"] == "programme-overview" for r in offers):
+            shared = [
+                sentence for node, line in notice_blocks(content)
+                if node.tag == "p"
+                for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z])", line)
+                if re.search(
+                    r"\b(?:za sve (?:tecajeve|programe|skole|ljetne skole)|"
+                    r"for all (?:courses|programmes|programs|schools))\b",
+                    folded(sentence),
+                )
+            ]
+            common = application_deadline(" ".join(shared))
+            for offer in offers:
+                if not offer["deadline"]:
+                    offer["deadline"] = common
         # A single common staff closing applies to all listed activities.
         if "nenastavnog" in folded(title) and "erasmus" in folded(title):
             common = application_deadline(text)
@@ -1365,7 +1452,6 @@ def call_documents(root, url, records):
                 r"natjecaj|poziv|call for|application deadline|announcement|"
                 r"subsidy|scholarship|stipendij", label
             )
-            or all(r["deadline"] or r["status"] == "expired" for r in records)
         ):
             continue
         if re.search(
@@ -1388,14 +1474,29 @@ def call_documents(root, url, records):
 
 
 def queue_documents(queue, root, url, records):
-    for target, label, amendment in call_documents(root, url, records):
+    documents = list(call_documents(root, url, records))
+    has_amendment = any(amendment for _, _, amendment in documents)
+    today = datetime.now(ZAGREB).date().isoformat()
+    for target, label, amendment in documents:
         named = [r for r in records if folded(r["title"]) in label]
         if len(records) > 1 and url == SOURCE_URL:
             named = [r for r in records
                      if folded(r["title"].rsplit(". ", 1)[-1]) in label]
             if not named and re.search(r"kategorij|stipendije za", label):
                 continue
-        ids = [r["id"] for r in named or records]
+        scoped = named or records
+        # A revised schedule may restore eligibility while the original
+        # call remains the only source of the application deadline.
+        if not amendment and all(
+            r["deadline"] or r["status"] == "expired"
+            or (
+                not has_amendment
+                and (r.get("_edition_ended") or r.get("_course_end", today) < today)
+            )
+            for r in scoped
+        ):
+            continue
+        ids = [r["id"] for r in scoped]
         queue.append((target, label, amendment, ids))
 
 
@@ -1483,6 +1584,7 @@ def document_terms(client, records, queue):
     failures = {}
     separate = {}
     amendments = {}
+    schedules = {}
     for target, label, amendment, ids in sorted(
         queue, key=lambda item: (item[2], item[0], item[1])
     ):
@@ -1498,7 +1600,7 @@ def document_terms(client, records, queue):
                 seen[target] = " ".join(
                     page.extract_text() for page in reader.pages
                 )
-            except (PdfReadError, UnicodeError, MissingDocument) as error:
+            except (PdfReadError, UnicodeError, Unavailable) as error:
                 failures[target] = str(error) or type(error).__name__
                 continue
         text = seen[target]
@@ -1517,7 +1619,7 @@ def document_terms(client, records, queue):
                         original["title"] + " - " + title,
                         target, original["category"], text,
                     )
-                    if ended_exchange(original["title"]):
+                    if original["status"] == "expired":
                         offer["status"] = "expired"
                     group = separate.setdefault(key, {})
                     if target in group:
@@ -1552,6 +1654,14 @@ def document_terms(client, records, queue):
                 changes.append((amendment_date(text), deadline))
             elif deadline and not record["deadline"]:
                 record["deadline"] = deadline
+            if amendment and (
+                "_course_end" in record or "_edition_ended" in record
+            ):
+                end = course_end(text)
+                if end:
+                    schedules.setdefault(record["id"], []).append(
+                        (amendment_date(text), end.isoformat())
+                    )
             if deadline or amendment or record["status"] == "expired":
                 evidence = record["classification"]["evidence"]
                 reference = "Official terms: " + target
@@ -1569,19 +1679,38 @@ def document_terms(client, records, queue):
                   reason)
         path = urllib.parse.urlsplit(next(iter(failures))).path
         raise AdapterError(f"{len(failures)} incomplete documents: {path}")
+    today = datetime.now(ZAGREB).date().isoformat()
     for record in records:
+        end = record.pop("_course_end", None)
+        edition_ended = record.pop("_edition_ended", False)
+        if record["id"] in schedules:
+            end = amended_deadline(schedules[record["id"]])
+            edition_ended = False
+        if edition_ended or (end and end < today):
+            record["status"] = "expired"
         if record["id"] in amendments:
+            # A deadline change alone cannot reopen a closed call or edition.
             record["deadline"] = amended_deadline(amendments[record["id"]])
     return parse_inventory(records)
 
 
 def get_data(client):
     documents = []
-    root = read_html(client, SOURCE_URL)
-    current = current_scholarship(root)
-    records = parse_scholarships(current)
-    queue_documents(documents, current, SOURCE_URL, records)
-    root = read_html(client, CATALOGUE_URL)
+    records = []
+    errors = []
+    try:
+        root = read_html(client, SOURCE_URL)
+        current = current_scholarship(root)
+        records = parse_scholarships(current)
+        queue_documents(documents, current, SOURCE_URL, records)
+    except (Unavailable, AdapterError, UnicodeError) as error:
+        print("Incomplete scholarship hub", error)
+        errors.append(SOURCE_URL)
+    try:
+        root = read_html(client, CATALOGUE_URL)
+    except (Unavailable, AdapterError, UnicodeError) as error:
+        print("Incomplete faculty directory", error)
+        root = Node()
     faculties = sorted(
         {
             public_url(urllib.parse.urljoin(CATALOGUE_URL, link.attrs["href"]))
@@ -1595,24 +1724,38 @@ def get_data(client):
         }
     )
     if not faculties:
-        raise AdapterError("Empty faculty catalogue", "parse")
+        print("Empty faculty catalogue")
+        errors.append(CATALOGUE_URL)
     for url in faculties:
-        root = read_html(client, url)
-        programmes = parse_courses(root, url)
-        queue_programmes(documents, root, url, programmes)
-        records.extend(programmes)
+        try:
+            root = read_html(client, url)
+            programmes = parse_courses(root, url)
+            queue_programmes(documents, root, url, programmes)
+            records.extend(programmes)
+        except (Unavailable, AdapterError, UnicodeError) as error:
+            print("Incomplete faculty", url, error)
+            errors.append(url)
     for url, parser in (
         (RECTORATE_URL, parse_vacancies), (RESEARCH_URL, parse_research)
     ):
-        root = read_html(client, url)
-        offers = parser(root)
-        queue_sections(documents, root, url, offers)
-        records.extend(offers)
+        try:
+            root = read_html(client, url)
+            offers = parser(root)
+            queue_sections(documents, root, url, offers)
+            records.extend(offers)
+        except (Unavailable, AdapterError, UnicodeError) as error:
+            print("Incomplete inventory", url, error)
+            errors.append(url)
     calls = {}
     for seed, category in LISTINGS.items():
-        for url, item in discover_calls(client, seed, category).items():
+        try:
+            cards = discover_calls(client, seed, category)
+        except (Unavailable, AdapterError, UnicodeError) as error:
+            print("Incomplete archive", seed, error)
+            errors.append(seed)
+            continue
+        for url, item in cards.items():
             calls.setdefault(url, item)
-    errors = []
     for url, (_, category) in sorted(calls.items()):
         try:
             root = read_html(client, url, False)
@@ -1626,32 +1769,42 @@ def get_data(client):
                 r"online savjetovanje|najava (?:objave|raspisa)", heading
             ):
                 continue
-            if ended_mobility(content.text()) or ended_cycle(
-                offers[0]["title"]
+            body = content.text()
+            ended = ended_mobility(body)
+            edition_ended = ended_cycle(heading)
+            if category in ("training", "internships") or re.search(
+                r"(?:odrz\w*|odvij\w*|izvod\w*|pohad\w*|organizir\w*)"
+                r"[^.!?]{0,60}\bod \d{1,2}\.", folded(body)
             ):
+                end = course_end(body, heading)
+                for offer in offers:
+                    if end:
+                        offer["_course_end"] = end.isoformat()
+                    if edition_ended:
+                        offer["_edition_ended"] = True
+            else:
+                ended = ended or edition_ended
+            cycle = re.search(
+                r"\b(?:stipendij\w*|studij\w*|razmjen\w*|mobilnost\w*)"
+                r"[^.!?]{0,80}\b((?:akademsk\w+ godin\w+|ak\. god\.)"
+                r"\s*20\d{2}\.?\s*/\s*(?:20)?\d{2})\b",
+                folded(body),
+            )
+            if cycle and not re.search(
+                r"\b20\d{2}\b", folded(body)[cycle.end():]
+            ):
+                ended = ended or ended_cycle(cycle[1])
+            if ended:
                 for offer in offers:
                     offer["status"] = "expired"
-            else:
-                # A linked amendment may change the delivery period.
-                if category in ("training", "internships") and ended_course(
-                    content.text(), heading
-                ):
-                    amended = any(
-                        amendment for _, _, amendment in call_documents(
-                            content, url, offers
-                        )
-                    )
-                    if not amended:
-                        for offer in offers:
-                            offer["status"] = "expired"
-                queue_documents(documents, content, url, offers)
+            queue_documents(documents, content, url, offers)
             records.extend(offers)
-        except (AdapterError, UnicodeError) as error:
+        except (Unavailable, AdapterError, UnicodeError) as error:
             print("Incomplete notice", url, error)
             errors.append(url)
     print(f"Queued {len(documents)} document references")
     if errors:
-        raise AdapterError(f"{len(errors)} incomplete notices")
+        raise AdapterError(f"{len(errors)} incomplete resources: {errors[0]}")
     print(
         f"Discovered {len(faculties)} faculty pages and {len(calls)} notices",
         file=sys.stderr,

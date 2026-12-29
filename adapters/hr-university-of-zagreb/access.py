@@ -15,8 +15,8 @@ from common.rate_limit import RateLimit, _retry_delay
 from common.robots import Blocked
 
 
-class MissingDocument(RuntimeError):
-    """An official document is no longer available."""
+class Unavailable(RuntimeError):
+    """A single resource failed without a publisher-wide restriction."""
 
 
 class Budget(RateLimit):
@@ -116,12 +116,12 @@ class University(Client):
             if status in (301, 302, 303, 307, 308) and headers.get("Location"):
                 url = urljoin(url, headers["Location"])
                 continue
-            if status in (404, 410):
-                raise MissingDocument(f"HTTP {status} at {parts.path}")
-            if status != 200 or not body.startswith(b"%PDF-"):
+            if status == 429:
                 raise RuntimeError(f"Document HTTP {status} at {parts.path}")
+            if status != 200 or not body.startswith(b"%PDF-"):
+                raise Unavailable(f"Invalid document HTTP {status} at {parts.path}")
             return body
-        raise RuntimeError("Too many document redirects")
+        raise Unavailable("Too many document redirects")
 
     def _request(self, url, inventory):
         request = Request(url, headers={"User-Agent": USER_AGENT})
@@ -167,11 +167,18 @@ class University(Client):
                 if not attempt and (status == 429 or 500 <= status < 600):
                     print(f"HTTP {status} at {path}, paced retry")
                     continue
+                if status in (404, 410) and self.rules is not None:
+                    raise Unavailable(f"HTTP {status} at {path}")
+                if status >= 500 or status in (408, 400, 422):
+                    raise Unavailable(f"HTTP {status} at {path}")
                 return status, headers, body
             except (OSError, IncompleteRead) as error:
                 # An unreadable quota or challenge response cannot be cleared.
                 if attempt or status in (429, 503) or not transient(error):
-                    raise RuntimeError(
+                    failure = (
+                        RuntimeError if status in (429, 503) else Unavailable
+                    )
+                    raise failure(
                         f"{path}: {type(error).__name__}"
                     ) from error
                 print(f"{path}: interrupted transport, paced retry")
