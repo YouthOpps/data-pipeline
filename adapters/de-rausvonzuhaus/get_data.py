@@ -9,7 +9,7 @@ import re
 import ssl
 import time
 import urllib.parse
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 from urllib.request import Request
 
 from common import rate_limit, timing
@@ -56,6 +56,7 @@ class VacancyCards(HTMLParser):
         self.url = url
         self.pages = set()
         self.next_pages = set()
+        self.error = None
         self.cards = []
         self.detail_links = set()
         self.card = None
@@ -69,11 +70,11 @@ class VacancyCards(HTMLParser):
             or not self.document_complete
             or self.detail_links != {card["url"] for card in self.cards}
         ):
-            raise ValueError("Incomplete or empty vacancy listing")
+            self.error = self.error or "Incomplete or empty vacancy listing"
 
     def handle_starttag(self, tag, attributes):
         attributes = dict(attributes)
-        classes = attributes.get("class", "").split()
+        classes = (attributes.get("class") or "").split()
         href = attributes.get("href") or ""
         if tag in ("a", "link"):
             relations = (attributes.get("rel") or "").lower().split()
@@ -82,10 +83,11 @@ class VacancyCards(HTMLParser):
             self.detail_links.add(href)
         if tag == "a" and "lmm-item" in classes:
             if self.card is not None:
-                raise ValueError("Nested vacancy card")
+                self.error = "Nested vacancy card"
+                self.capture = None
             self.card = {
-                "url": attributes.get("href", ""),
-                "title": " ".join(attributes.get("data-title", "").split()),
+                "url": href,
+                "title": " ".join((attributes.get("data-title") or "").split()),
                 "paragraphs": [],
                 "programme": "",
             }
@@ -103,7 +105,7 @@ class VacancyCards(HTMLParser):
             target = urllib.parse.urlsplit(urllib.parse.urljoin(self.url, href))
         except ValueError:
             if forward:
-                raise ValueError("Unreadable vacancy next page") from None
+                self.error = "Unreadable vacancy next page"
             return
         path = target.path.rstrip("/")
         supported = (
@@ -114,13 +116,9 @@ class VacancyCards(HTMLParser):
             )
         )
         url = target._replace(fragment="").geturl()
-        if forward:
-            if (not supported or not href or url == self.url
-                    or re.search(r"\s|%(?![0-9a-fA-F]{2})", href)):
-                raise ValueError("Unsupported vacancy next page")
-            self.next_pages.add(url)
-            return
         if not supported:
+            if forward:
+                self.error = "Unsupported vacancy next page"
             return
         query = urllib.parse.parse_qs(target.query)
         numbered = any(
@@ -129,7 +127,13 @@ class VacancyCards(HTMLParser):
             and values[0].isdigit()
             for key, values in query.items()
         )
-        if numbered or path != "/lastminute":
+        if not (forward or numbered or path != "/lastminute"):
+            return
+        if not href or re.search(r"\s|%(?![0-9a-fA-F]{2})", href):
+            self.error = "Unreadable vacancy page link"
+        elif forward:
+            self.next_pages.add(url)
+        else:
             self.pages.add(url)
 
     def handle_data(self, value):
@@ -335,7 +339,7 @@ class AccessText(HTMLParser):
             or bool(
                 re.search(
                     r"display\s*:\s*none|visibility\s*:\s*hidden",
-                    attrs.get("style", ""),
+                    attrs.get("style") or "",
                     re.I,
                 )
             )
@@ -426,7 +430,7 @@ class Publisher(Client):
                     response = error
                 except (OSError, HTTPException) as error:
                     reason = getattr(error, "reason", error)
-                    if isinstance(reason, ssl.SSLError):
+                    if isinstance(reason, ssl.SSLCertVerificationError):
                         raise RuntimeError("Publisher TLS failure") from error
                     if attempt:
                         path = urllib.parse.urlsplit(url).path
@@ -455,7 +459,7 @@ class Publisher(Client):
                         if headers.get("Content-Encoding") == "gzip":
                             body = gzip.decompress(body)
                     except (OSError, HTTPException, EOFError) as error:
-                        if isinstance(error, ssl.SSLError):
+                        if isinstance(error, ssl.SSLCertVerificationError):
                             raise RuntimeError("Publisher TLS failure") from error
                         if status == 429:
                             raise RuntimeError(
@@ -486,8 +490,9 @@ class Publisher(Client):
                 if status == 429 and attempt:
                     raise RuntimeError(f"HTTP 429 at {path}: cooldown")
                 if attempt or (status != 429 and status not in transient):
-                    if inventory and (
-                        status in (404, 408, 410) or 500 <= status < 600
+                    if inventory and status != 200 and not (
+                        status in (301, 302, 303, 307, 308)
+                        and headers.get("Location")
                     ):
                         raise PageError(f"HTTP {status} at {path}")
                     return status, headers, body
@@ -524,32 +529,48 @@ def get_data(client):
             reason = str(error)
         except (UnicodeError, LookupError):
             reason = "Invalid inventory encoding"
+        except ValueError:
+            reason = "Invalid inventory URL or redirect"
+        except RuntimeError as error:
+            # The shared client also raises RuntimeError for cooldowns.
+            if str(error) != "Publisher redirect limit exceeded":
+                raise
+            reason = str(error)
         else:
-            try:
-                page = VacancyCards(document, url)
-            except ValueError as error:
-                reason = str(error)
-            else:
-                reason = None
+            page = VacancyCards(document, url)
+            pending.extend(sorted((page.pages | page.next_pages) - visited))
+            reason = page.error
+            if len(page.next_pages) > 1:
+                reason = "Ambiguous vacancy next page"
+            elif page.next_pages:
+                successor = target = next(iter(page.next_pages))
+                while target in next_links:
+                    target = next_links[target]
+                if target == url:
+                    reason = "Repeated vacancy next page"
+                else:
+                    next_links[url] = successor
         if reason:
             path = urllib.parse.urlsplit(url).path
             print(f"Inventory page {path}: {reason}", flush=True)
             failure = failure or f"{path}: {reason}"
             continue
-        if len(page.next_pages) > 1:
-            raise ValueError("Ambiguous vacancy next page")
-        if page.next_pages:
-            target = next_links[url] = next(iter(page.next_pages))
-            while target in next_links:
-                if target == url:
-                    raise ValueError("Repeated vacancy next page")
-                target = next_links[target]
-        pending.extend(sorted((page.pages | page.next_pages) - visited))
         for card in page.cards:
-            key = urllib.parse.urljoin(url, card["url"])
+            try:
+                key = urllib.parse.urljoin(url, card["url"])
+            except ValueError:
+                failure = failure or "Unreadable vacancy detail URL"
+                continue
             card["url"] = key
             if key in cards and cards[key] != card:
-                raise ValueError("Conflicting duplicate vacancy")
+                reason = "Conflicting duplicate vacancy"
+                path = urllib.parse.urlsplit(key).path
+                identity = re.fullmatch(r"/lastminute/detail/([0-9]+)", path)
+                if identity:
+                    reason += f" {identity[1]}"
+                print(reason, flush=True)
+                failure = failure or reason
+                continue
             cards[key] = card
         print(f"Page {len(visited)}: {len(page.cards)} cards")
     if failure:
