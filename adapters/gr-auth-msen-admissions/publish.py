@@ -85,6 +85,7 @@ _DEADLINE = re.compile(
 
 
 SOURCE_ID = 'gr-auth-msen-admissions'
+CLOSING_ZONE = ZoneInfo('Europe/Athens')
 DISPLAY_NAME = 'Aristotle University of Thessaloniki'
 ATTRIBUTION = (
     'Source: Aristotle University of Thessaloniki, Materials Science '
@@ -173,7 +174,7 @@ def read_intakes(text):
 
 
 def format_records(page, previous, checked):
-    """Only publish a complete, unambiguous set of current intakes."""
+    """Format current intakes and elapsed deadlines for known cohorts."""
     if not re.search(r'</body\s*>\s*(?:</html\s*>)?\s*$', page, re.I):
         raise ValueError('Incomplete admissions page')
     text = visible(page)
@@ -201,19 +202,22 @@ def format_records(page, previous, checked):
         raise ValueError('Unconfirmed rolling review')
 
     prior = {row['id']: row for row in previous}
+    elapsed = deadline is not None and deadline < checked.astimezone(
+        CLOSING_ZONE
+    ).date()
     stamp = checked.isoformat(timespec='milliseconds')
     records = []
     for year, (places, opened) in sorted(intakes.items()):
-        if not opened:
-            continue
-        if deadline and deadline < checked.astimezone(
-            ZoneInfo('Europe/Athens')
-        ).date():
+        if not opened and not elapsed:
             continue
         row = record_from_intake(
             year, places, deadline.isoformat() if deadline else None, stamp
         )
         old = prior.get(row['id'])
+        if elapsed:
+            if not old:
+                continue
+            row['status'] = 'expired'
         if old:
             row['created_at'] = old['created_at']
             row['first_seen_at'] = old['first_seen_at']
@@ -223,7 +227,7 @@ def format_records(page, previous, checked):
                 row['updated_at'] = old['updated_at']
         records.append(row)
     print(f'Pages 1, intakes {len(intakes)}, excluded '
-          f'{len(intakes) - len(records)}, current {len(records)}')
+          f'{len(intakes) - len(records)}, submitted {len(records)}')
     return records
 
 

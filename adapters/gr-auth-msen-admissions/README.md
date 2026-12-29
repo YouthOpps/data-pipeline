@@ -13,11 +13,11 @@ international applicants from EU and non-EU countries. Applications receive
 rolling review until the places fill. The June deadline was inside an HTML
 comment. July dates concern confirmation, tuition or final results. The
 record therefore has no deadline. The collector excludes explicitly closed
-or full cohorts and keeps a visible application deadline through the end
-of the Athens calendar day. Ambiguous or incomplete evidence fails the
-refresh. The ID ends in the intake year and month, so a new cohort can
-replace a closed one. The first-seen and creation times persist across
-refreshes. Only a content change advances the update time.
+or full cohorts from current admissions and keeps a visible application
+deadline through the end of the Athens calendar day. Ambiguous or incomplete
+evidence fails the refresh. The ID ends in the intake year and month, so a
+new cohort can replace a closed one. The first-seen and creation times
+persist across refreshes. Only a content change advances the update time.
 
 The [daily Action](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-gr-auth-msen-admissions.yml)
 runs at 19:08 UTC with the shared AUTH publisher queue. It checks robots
@@ -28,6 +28,10 @@ main-branch timing artifact, then backs it up before creating a publication
 token. The backup contains only operational pacing data.
 
 The Action publishes the complete data and metadata pair atomically.
+Previously published cohorts with elapsed application deadlines remain
+in the record count as expired through the Athens calendar day six months
+after the deadline. This includes newly visible elapsed deadlines and
+cohorts that disappear from the page. A current renewal takes precedence.
 A blocked or failed scan updates only existing metadata and preserves the
 last successful records. A first failure leaves the source absent. For an
 authorized host check, call `get_data(AdmissionsClient(...))` and
