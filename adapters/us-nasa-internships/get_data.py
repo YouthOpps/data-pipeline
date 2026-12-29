@@ -6,6 +6,7 @@ from http.client import HTTPException
 import re
 import ssl
 import time
+import zlib
 from urllib.error import HTTPError
 from urllib.request import Request
 
@@ -66,7 +67,7 @@ class NASAClient(Client):
                 if attempt or not (status == 429 or 500 <= status < 600):
                     return status, headers, body
                 print(f"HTTP {status} at {url}, retrying after pacing")
-            except (OSError, HTTPException, EOFError) as error:
+            except (OSError, HTTPException, EOFError, zlib.error) as error:
                 reason = getattr(error, "reason", error)
                 if status == 429 and attempt:
                     raise RuntimeError(
@@ -109,8 +110,8 @@ def get_data(client):
                 raise
             failures.append(f"NASA topic {topic_id}: {error}")
             continue
-        except (OSError, HTTPException, EOFError, ValueError, LookupError,
-                TypeError) as error:
+        except (OSError, HTTPException, EOFError, zlib.error, ValueError,
+                LookupError, TypeError) as error:
             failures.append(f"NASA topic {topic_id}: {type(error).__name__}")
             continue
         topics[url] = topic
