@@ -54,6 +54,10 @@ the current inventory. After a local request failure, collection continues
 with known permitted URLs. The collector keeps validated numbered and next
 links by page number. If a page fails, it still reads the other advertised
 pages and their articles. It never constructs a URL for a missing page.
+Identical cards for the same native article URL share one detail request,
+even across pages. Malformed cards and conflicting evidence leave a coverage
+gap. The collector finishes known permitted pages and details before reporting
+the incomplete scan.
 An indexed or linked article returning 404,
 missing inventory pages, unresolved redirects to
 missing pages and exhausted retries prevent publication of partial data.
