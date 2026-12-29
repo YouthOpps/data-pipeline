@@ -22,7 +22,7 @@ def collect(previous, client):
     else:
         client.limiter.collect_until = float("inf")
     client.check_robots(client.check_access())
-    records = source.get_data(client)
+    records = source.get_data(client, previous)
     print(f"Read {len(records)} projects")
     return publish.format_records(records, previous)
 
