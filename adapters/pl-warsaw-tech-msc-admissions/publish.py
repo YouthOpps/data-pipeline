@@ -33,7 +33,7 @@ def stamp(value):
     return value.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
 
 
-def application(window):
+def application(window, closed):
     """Distinguish a registration period from subsequent document dates."""
     period = re.match(
         rf'({DAY}|\d{{1,2}})(?:\s*(?:[-–—]|to)\s*({DAY}))?', window, re.I)
@@ -57,8 +57,11 @@ def application(window):
     else:
         month = re.match(r'[A-Za-z]+ \d{4}', window)
         if not month or month[0].split()[0].lower() not in MONTHS:
-            raise AdmissionError('Unclear registration period')
-        label = month[0]
+            if not closed:
+                raise AdmissionError('Unclear registration period')
+            label = ''
+        else:
+            label = month[0]
         opening = None
     deadline = day(end) if end else None
     if opening and deadline and deadline < opening:
@@ -112,10 +115,8 @@ def schedules(url, heading, text):
         if (intake and intake[-1].lower() in MONTHS
                 and intake[-1].lower() != class_day.strftime('%B').lower()):
             raise AdmissionError('Intake and class dates disagree')
-        if CLOSED.search(notice + ' ' + window):
-            print(f'Excluded closed {cohort} {programme} {number}')
-            continue
-        opening, deadline, closing, label = application(window)
+        closed = bool(CLOSED.search(notice + ' ' + window))
+        opening, deadline, closing, label = application(window, closed)
         if deadline and deadline >= class_day:
             raise AdmissionError('Application closes after classes start')
         name = f'{cohort} MSc'
@@ -135,7 +136,9 @@ def schedules(url, heading, text):
             f'Warsaw University of Technology lists registration for '
             f'{name} {when} {label}.'
         )
-        if 'to be updated' in window.lower():
+        if closed:
+            summary = f'Warsaw University of Technology lists {name} as closed.'
+        elif 'to be updated' in window.lower():
             summary += ' Registration dates are provisional.'
         if re.search(r'only for candidates who do not need', notice, re.I):
             summary += ' This round is limited to applicants who do not need'
@@ -155,7 +158,7 @@ def schedules(url, heading, text):
         if docs:
             summary += f' Qualified applicants upload documents by {docs[1]}.'
         summary += f' Classes begin on {classes[1]}.'
-        yield key, name, opening, deadline, closing, class_day, summary
+        yield key, name, opening, deadline, closing, class_day, summary, closed
 
 
 def format_records(pages, previous, checked):
@@ -164,16 +167,18 @@ def format_records(pages, previous, checked):
     now = stamp(checked)
     prior = {item['id']: item for item in previous}
     records = {}
-    seen = set()
+    seen = {}
     for url, (heading, text, _) in pages.items():
         for facts in schedules(url, heading, text):
-            key, name, opening, deadline, closing, classes, summary = facts
+            key, name, opening, deadline, closing, classes, summary, closed = facts
             identifier = f'{SOURCE}-{key}'
             if identifier in seen:
+                if seen[identifier] == facts:
+                    continue
                 raise AdmissionError(f'Ambiguous intake {key}')
-            seen.add(identifier)
+            seen[identifier] = facts
             print(f'{key}: registration {opening}, cutoff {deadline}')
-            elapsed = (checked > closing if closing else
+            elapsed = closed or (checked > closing if closing else
                        deadline is not None and today > deadline)
             if (elapsed and identifier not in prior) or (
                     not elapsed and today >= classes):
@@ -183,6 +188,10 @@ def format_records(pages, previous, checked):
             status = 'open' if is_open else 'unknown'
             if elapsed:
                 status = 'expired'
+            cutoff = (stamp(closing) if closing else
+                      deadline.isoformat() if deadline else None)
+            if closed and not cutoff:
+                cutoff = prior[identifier].get('deadline')
             record = {
                 'id': identifier,
                 'title': f'{name} for international applicants',
@@ -190,8 +199,7 @@ def format_records(pages, previous, checked):
                 'published_at': None, 'summary': summary,
                 'tags': ['masters', 'admissions', 'international-students'],
                 'location': None,
-                'deadline': (stamp(closing) if closing else
-                             deadline.isoformat() if deadline else None),
+                'deadline': cutoff,
                 'language': 'en', 'summary_language': 'en',
                 'category': 'other', 'categories': ['other'],
                 'kind': 'opportunity', 'host_countries': ['PL'],
