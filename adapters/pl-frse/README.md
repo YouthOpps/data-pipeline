@@ -55,7 +55,11 @@ year. Use the article's publication year
 or explicit edition to identify that reference. A year alone never supplies
 a closing date. Conflicting years and renewals require further verification.
 Previously published targets and catalogue references require separate
-verification. Missing award rules require a verified official alternative.
+verification. For missing award rules, require one same-origin overview on
+the current contest card and verify the organiser's nomination or self-application
+instructions. Reject ambiguous alternatives and independent references to
+missing rules. Use current card links for supporting material. Keep the
+historical award hash separately for identity continuity.
 Other unresolved
 details fail the refresh and preserve the previous pair.
 
@@ -72,7 +76,9 @@ recover creation and first-seen timestamps from the approved pre-refresh
 revision when source, ID and URL match. Keep the update
 timestamp for unchanged records. Explicit closures exclude even undated
 calls. Check the edition and application window before applying historical
-closure wording. Date-only deadlines run through the Warsaw calendar day.
+closure wording. Date-only deadlines run through the Warsaw calendar day. When an
+application closing statement gives a time, store the Warsaw instant with its UTC offset.
+Prefer a timed statement over a date-only repeat for the same day.
 Unknown deadlines stay unknown. Retain the original deadline for confirmed
 early closures when the publisher removes it. Forward newly established or
 corrected elapsed deadlines for previously published records with expired

@@ -589,8 +589,7 @@ def make_record(
 def record_identity(url, reference=None):
     """Keep URL hashes and literal recruitment references."""
     # The official overview is the same award when its edition rules disappear.
-    if url == _EDU_AWARD_PAGES[_EDU_PRIMARY_RULES]:
-        url = _EDU_PRIMARY_RULES
+    url = AWARD_IDENTITIES.get(url, url)
     identity = url + ("|" + reference if reference else "")
     return hashlib.sha256(
         (SOURCE_ID + "|" + identity).encode()).hexdigest()[:24]
@@ -807,7 +806,7 @@ def closing_dates(blocks, *, adjacent=False):
             if (adjacent and not tail.strip() and index + 1 < len(blocks)
                     and _DATE.match(blocks[index + 1])):
                 tail = " " + blocks[index + 1]
-            match = re.match(r"\s*(?:dnia\s+)?", tail)
+            match = re.match(r"\s*(?:(?:dnia|w dniu)\s+)?", tail)
             date = _DATE.match(tail, match.end())
             if date is None:
                 continue
@@ -833,8 +832,19 @@ def closing_dates(blocks, *, adjacent=False):
             except ValueError:
                 continue
             evidence = closing.group() + tail[:date.end()]
+            closing_date = value.date().isoformat()
+            clock = re.match(
+                r"\s*(?:r\.?\s*)?\(?\s*(?:o\s+)?(?:godz\.?\s*)?"
+                r"([01]?\d|2[0-3]):([0-5]\d)(?![\d:])",
+                tail[date.end():], re.I)
+            if clock and not re.match(
+                    r"\s*[-–]", tail[date.end() + clock.end():]):
+                value = value.replace(hour=int(clock[1]), minute=int(clock[2]),
+                                      tzinfo=ZoneInfo("Europe/Warsaw"))
+                closing_date = value.isoformat(timespec="seconds")
+                evidence += clock.group()
             dates.append({
-                "date": value.date().isoformat(),
+                "date": closing_date,
                 "evidence": evidence
             })
     return [
@@ -1113,18 +1123,14 @@ def read_calendar(gaps):
     return root, links
 
 
-_EDU_ORIGIN = "https://eduinspiracje.org.pl/"
-_EDU_RULES = _EDU_ORIGIN + "eduinspiracje/regulamin"
-_EDU_PRIMARY_RULES = _EDU_ORIGIN + "eduinspirator/regulamin"
-_EDU_AWARD_PAGES = {
-    _EDU_RULES: _EDU_ORIGIN + "eduinspiracje/o-konkursie",
-    _EDU_PRIMARY_RULES: _EDU_ORIGIN + "eduinspirator/o-konkursie",
-    _EDU_ORIGIN + "eduinspiracje-media/regulamin":
-        _EDU_ORIGIN + "eduinspiracje-media/o-konkursie",
+# Preserve the original hash for an award previously published under its rules.
+AWARD_IDENTITIES = {
+    "https://eduinspiracje.org.pl/eduinspirator/o-konkursie":
+        "https://eduinspiracje.org.pl/eduinspirator/regulamin",
 }
 _EDU_SELF_APPLICATION = re.compile(
-    r"zgłosić swoją kandydaturę poprzez wypełnienie formularza "
-    r"zgłoszeniowego", re.I)
+    r"zgłosić swoją kandydaturę|samodzielnie zgłosić|"
+    r"zgłosić się przez formularz", re.I)
 _NOMINATION_ONLY = re.compile(
     r"nie ma możliwości samodzielnego zgłoszenia|"
     r"nie wymaga samodzielnego zgłoszenia|"
@@ -1133,36 +1139,49 @@ _NOMINATION_ONLY = re.compile(
     r"pierwszym etapem jest przyznanie przez nas nominacji", re.I)
 
 
+def unambiguous_award(text):
+    """Accept exactly one application route for a missing rules page."""
+    return bool(_NOMINATION_ONLY.search(text)) != bool(
+        _EDU_SELF_APPLICATION.search(text))
+
+
 def verified_award_overview(rules, pages, candidates, catalogues, parents):
     """Check the alternative and its dependencies."""
-    overview = _EDU_AWARD_PAGES[rules]
-    if overview not in pages:
-        return False
-    text = detail_content(pages[overview]).text()
-    if rules == _EDU_PRIMARY_RULES:
-        if (_NOMINATION_ONLY.search(text)
-                or not _EDU_SELF_APPLICATION.search(text)):
-            return False
-    elif not _NOMINATION_ONLY.search(text):
-        return False
+    if not is_rules_page(rules) or rules.endswith("/obwieszczenie-o-konkursie"):
+        return None
     cards = [links for _, links, _ in catalogues if rules in links]
-    if len(cards) != 1 or overview not in cards[0]:
-        return False
+    if len(cards) != 1:
+        return None
+    origin = urllib.parse.urlsplit(rules).netloc
+    alternatives = {
+        link for link in cards[0] if link in pages and link != rules
+        and not is_rules_page(link)
+        and urllib.parse.urlsplit(link).netloc == origin
+    }
+    if len(alternatives) != 1:
+        return None
+    overview = alternatives.pop()
+    text = detail_content(pages[overview], overview).text()
+    if not unambiguous_award(text):
+        return None
     catalog_parents = {parent for parent in parents if parent in pages and
                        urllib.parse.urlsplit(parent)._replace(
                            query="").geturl()
                        == SOURCE_URL + "konkursy"}
     if not catalog_parents or parents - catalog_parents - {overview}:
-        return False
-    return not any(urllib.parse.urldefrag(link).url == rules
+        return None
+    referenced = any(urllib.parse.urldefrag(link).url == rules
                    for other in candidates
                    if other in pages and other != overview
                    for link in material_links(one(nodes(pages[other], "main"),
                                                   "detail main"), other))
+    return None if referenced else overview
 
 
-# Authenticated published catalogue immediately before the observed rotation.
-# Reuse only candidate URLs and categories.
+def is_rules_page(url):
+    return bool(re.search(r"regulamin|lista-plikow|obwieszczenie-o-konkursie",
+                          urllib.parse.urlsplit(url).path, re.I))
+
 
 def known_news_candidates(records):
     return {
@@ -1186,7 +1205,7 @@ def results_only_news(title, content):
                  r"zgłoś|weź udział", text, re.I):
         dates = application_dates(content)
         today = datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
-        if not dates or any(item["date"] >= today for item in dates):
+        if not dates or any(item["date"][:10] >= today for item in dates):
             return False
     return True
 
@@ -1356,6 +1375,33 @@ def application_dates(content, fields=None):
     return dates
 
 
+def invitation(text):
+    """Recognize an invitation in the current round, including undated calls."""
+    return bool(re.search(
+        r"trwa (?:nowy |kolejny )?nab[oó]r|otwart[yae] nab[oó]r|"
+        r"przyjmujemy zgłoszenia|zapraszamy do udziału|zgłoś|weź udział|"
+        r"zapisz się|zarejestruj|składać wnioski|aplikuj|"
+        r"rejestracja (?:trwa|otwarta)|"
+        r"czekamy na (?:wnioski|zgłoszenia)|nab[oó]r .{0,30}otwarty",
+        current_round(text), re.I))
+
+
+def edition_year(title, text):
+    years = re.findall(
+        r"(?:nabór|konkurs|edycja|rejestracja|zapisy)\s+(20\d{2})",
+        title + " " + text, re.I)
+    return max(years, default="")
+
+
+def current_invitation(title, text):
+    """Allow undated invitations unless they describe an elapsed edition."""
+    text = current_round(text)
+    year = edition_year(title, text)
+    today = datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
+    return invitation(text) and (
+        not year or year >= today[:4] or bool(_RENEWAL.search(text)))
+
+
 def live_announcement(content, title):
     """Require a current application window or a dated invitation."""
     text = current_round(content.text())
@@ -1364,14 +1410,8 @@ def live_announcement(content, title):
         return False
     dates = application_dates(content)
     if dates:
-        return any(item["date"] >= today for item in dates)
-    if not re.search(
-            r"trwa (?:nowy |kolejny )?nab[oó]r|otwart[yae] nab[oó]r|"
-            r"przyjmujemy zgłoszenia|"
-            r"zapraszamy do udziału|zgłoś|weź udział|zapisz się|"
-            r"rejestracja|zarejestruj|składać wnioski|aplikuj|"
-            r"czekamy na (?:wnioski|zgłoszenia)|nab[oó]r .{0,30}otwarty",
-            text, re.I):
+        return any(item["date"][:10] >= today for item in dates)
+    if not (invitation(text) or re.search(r"rejestracja", text, re.I)):
         return False
     context = re.sub(r"Data publikacji:\s*\d+\.\d+\.\d{4}\s*r\.?", "", text)
     dates = []
@@ -1383,12 +1423,9 @@ def live_announcement(content, title):
         dates.append(f"{year}-{month:02d}-{day:02d}")
     if dates:
         return max(dates) >= today
-    years = re.findall(
-        r"(?:nabór|konkurs|edycja|rejestracja|zapisy)\s+(20\d{2})",
-        title + " " + context, re.I)
-    return bool(years and (
-        max(years) > today[:4] or
-        max(years) == today[:4] and _RENEWAL.search(text)))
+    year = edition_year(title, context)
+    return bool(year > today[:4] or
+                year == today[:4] and _RENEWAL.search(text))
 
 
 def programme_content(root, url):
@@ -1440,7 +1477,7 @@ def has_successor(url, year, today, pages, catalogues, supporting):
                     # A published application window can span New Year.
                     text = detail_content(pages[target], target).text()
                     if (application_closed("", text) or not any(
-                            item["date"] >= today
+                            item["date"][:10] >= today
                             for item in closing_dates([current_round(text)]))):
                         continue
                 if any(rule in pages and rule.startswith(target + "/")
@@ -1490,7 +1527,7 @@ def historical_rules(url, parents, pages, previous, catalogues, supporting):
                   sorted(publications), file=sys.stderr)
             return False
         dates = closing_dates([text, headline])
-        if any(item["date"] >= today or not item["date"].startswith(year)
+        if any(item["date"][:10] >= today or not item["date"].startswith(year)
                for item in dates):
             return False
         headline_date = re.search(
@@ -1499,7 +1536,7 @@ def historical_rules(url, parents, pages, previous, catalogues, supporting):
         if headline_date:
             month = _MONTHS[headline_date[2].lower()]
             day = int(headline_date[1])
-            if any(item["date"][5:] != f"{month:02d}-{day:02d}"
+            if any(item["date"][5:10] != f"{month:02d}-{day:02d}"
                    for item in dates):
                 return False
         if (dates and re.search(rf"\b{year}\b", headline)
@@ -1584,7 +1621,8 @@ def read_pages(previous):
                     card_label = f"{label} card {index}"
                     titles = {node.text() for node in nodes(card, "h2")}
                     pairs = list(link_pairs(card, url))
-                    links = sorted({link for _, link in pairs})
+                    links = sorted({urllib.parse.urldefrag(link).url
+                                    for _, link in pairs})
                     if len(titles) != 1 or not all(titles):
                         gaps.append(card_label + ": missing or ambiguous title")
                     else:
@@ -1729,6 +1767,7 @@ def read_pages(previous):
     inventory_page(gaps, read, "https://erasmusplus.org.pl/dokumenty")
     if gaps:
         raise AdapterError("Unresolved requests: " + ", ".join(gaps), "fetch")
+    alternatives = {}
     for rules, error in unresolved.items():
         parents = referrers.get(rules, set())
         try:
@@ -1748,19 +1787,24 @@ def read_pages(previous):
             for parent in parents:
                 supporting.get(parent, set()).discard(rules)
             continue
-        if (rules not in _EDU_AWARD_PAGES or not verified_award_overview(
-                rules, pages, candidates, catalogues, parents)):
+        try:
+            overview = verified_award_overview(
+                rules, pages, candidates, catalogues, parents)
+        except AdapterError as layout:
+            gaps.append(str(layout))
+            continue
+        if not overview:
             gaps.append(str(error))
             continue
         del candidates[rules]
-        overview = _EDU_AWARD_PAGES[rules]
+        alternatives[overview] = rules
         supporting.get(overview, set()).discard(rules)
         print("Verified official award overview for missing rules: " +
               overview,
               file=sys.stderr)
     if gaps:
         raise AdapterError("Unresolved requests: " + ", ".join(gaps), "fetch")
-    return pages, candidates, catalogues, supporting
+    return pages, candidates, catalogues, supporting, alternatives
 
 
 def detail_content(root, url="", *, supporting=False):
@@ -1970,9 +2014,10 @@ def record_from_content(url, title, content, category, reference=None):
     ]
     closings = application_dates(content, fields)
     record["application_dates"] = closings
-    unique = sorted({entry["date"] for entry in closings})
-    if len(unique) == 1 and kind != "programme-overview":
-        record["deadline"] = unique[0]
+    unique = {entry["date"] for entry in closings}
+    days = {date[:10] for date in unique}
+    if len(days) == 1 and kind != "programme-overview":
+        record["deadline"] = max(unique)
     term = " ".join(
         n.text() for n in nodes(content, class_name="term_box_content"))
     today = datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
@@ -1981,9 +2026,9 @@ def record_from_content(url, title, content, category, reference=None):
     if record["application_closed"]:
         record["status"] = "expired"
     elif record["deadline"]:
-        if record["deadline"] < today:
+        if record["deadline"][:10] < today:
             record["status"] = "expired"
-        elif (record["deadline"] > today and re.search(
+        elif (record["deadline"][:10] > today and re.search(
                 r"zapraszamy|prześlij|należy przesłać|prosimy o przesłanie|"
                 r"przyjmujemy|trwa nabór|zgłoszenia do|na zgłoszenia czekamy",
                 text,
@@ -2061,47 +2106,83 @@ def anchored_offers(content):
     return offers
 
 
+def contest_identifier(url, rule):
+    """Match a rules filename to the announcement's contest slug."""
+    filename = urllib.parse.urlsplit(rule).path.rsplit("/", 1)[-1]
+    identifier = re.sub(r"^regulamin-(?:konkursu-)?|\.pdf$",
+                        "", filename.casefold())
+    slug = urllib.parse.unquote(url.rsplit("/", 1)[-1]).casefold()
+    slug = re.sub(r"\s+", "-", slug)
+    return identifier if identifier and identifier in slug else None
+
+
+def contest_support(record, catalogues, documents, prior):
+    """Join current cards by direct target or verified contest rules."""
+    url = record["url"].split("#", 1)[0]
+    links = {urllib.parse.urldefrag(link).url
+             for link in record["details"]["links"]}
+    targets = set()
+    for _, card, _ in catalogues:
+        if url in card:
+            targets.update(card)
+    if targets or record["category"] != "competitions":
+        return targets - {url}
+    rules = {link for link in links if is_rules_page(link)
+             and urllib.parse.urlsplit(link).path.lower().endswith(".pdf")}
+    if not rules:
+        return set()
+    previous = {item["url"] for item in
+                prior.get("details", {}).get("supporting", [])}
+    matches = set()
+    for title, card, _ in catalogues:
+        for target in card:
+            if target not in documents or target == url:
+                continue
+            origin = urllib.parse.urlsplit(target).netloc
+            for rule in rules:
+                if urllib.parse.urlsplit(rule).netloc != origin:
+                    continue
+                identifier = contest_identifier(url, rule)
+                if rule in card or (identifier and (
+                        target in previous or
+                        identifier.replace("-", " ") in title.casefold())):
+                    matches.add(target)
+    return matches if len(matches) == 1 else set()
+
+
 def parse_inventory(pages, previous):
-    documents, candidates, catalogues, supporting = pages
+    documents, candidates, catalogues, supporting, alternatives = pages
     prior_urls = {item["url"] for item in previous}
+    prior_records = {item["id"]: item for item in previous}
     records = {}
     excluded = []
     attachments = set().union(*supporting.values()) if supporting else set()
-    primary_rules = _EDU_PRIMARY_RULES
-    primary_overview = _EDU_AWARD_PAGES[primary_rules]
-    overview_title = None
-    if primary_rules not in documents:
-        titles = [title for title, links, _ in catalogues
-                  if primary_rules in links and primary_overview in links]
-        if titles:
-            overview_title = one(titles, "EduInspirator catalogue title")
-    support_roots = {
-        "https://selfieplus.frse.org.pl/",
-        "https://selfieplus.frse.org.pl/o-selfie",
-        "https://etwinning.pl/konkursy/konkursy-polskie",
-        SOURCE_URL + "wydawnictwo",
-        SOURCE_URL + "wydawnictwo/regulamin",
-    }
-    if not overview_title:
-        support_roots.add(primary_overview)
+    card_links = {link for _, links, _ in catalogues for link in links}
+    supporting_pages = set()
+    for _, links, _ in catalogues:
+        notices = {link for link in links
+                   if link.endswith("/obwieszczenie-o-konkursie")}
+        if notices:
+            supporting_pages.update(link for link in links
+                                    if is_rules_page(link) and link not in notices)
     layouts = []
     for url in sorted(candidates, key=lambda value: (value in ALIASES, value)):
         category = candidates[url]
         root = documents[url]
-        if url in support_roots or (
-                url in attachments and url != primary_rules and
-            ("regulamin" in urllib.parse.urlsplit(url).path or
-             "lista-plikow" in url)):
+        if (url in supporting_pages or
+                (url in attachments and is_rules_page(url)
+                 and url not in card_links)):
             excluded.append(
                 (url, "supporting catalogue or rules, not another call"))
             continue
-        if url == primary_overview and overview_title:
-            try:
-                content = detail_content(root, url)
-            except AdapterError as error:
-                layouts.append(str(error))
+        if url in alternatives:
+            content = detail_content(root, url)
+            if _NOMINATION_ONLY.search(content.text()):
+                excluded.append((url, "publisher explicitly requires nomination"))
                 continue
-            record = record_from_content(url, overview_title, content, category)
+            title = one([title for title, links, _ in catalogues
+                         if alternatives[url] in links], "award catalogue title")
+            record = record_from_content(url, title, content, category)
             record["kind"] = "programme-overview"
             if record["status"] != "expired":
                 record["status"] = "unknown"
@@ -2152,8 +2233,10 @@ def parse_inventory(pages, previous):
         else:
             specialized = any(nodes(root, class_name=name)
                               for name in ("financing_details", "events_details"))
-            titles = (nodes(content, "h2") if specialized or url == primary_rules
+            titles = (nodes(content, "h2") if specialized or is_rules_page(url)
                       else nodes(root, "h1"))
+            if not titles and is_rules_page(url):
+                titles = nodes(root, "h1")
             if not titles or not titles[0].text():
                 path = urllib.parse.urlsplit(url).path[:120]
                 layouts.append("Missing title: " + path)
@@ -2215,15 +2298,21 @@ def parse_inventory(pages, previous):
                 (url, "parent of separately collected anchored calls"))
             continue
         canonical = ALIASES.get(url, url)
-        if url.endswith("/wydawnictwo/obwieszczenie-o-konkursie"):
+        if url in card_links and url.endswith("/obwieszczenie-o-konkursie"):
             category = "grants"
             title = one(
                 [
                     label for label, targets, _ in catalogues
-                    if any("/wydawnictwo" in target for target in targets)
+                    if url in targets
                 ],
                 "publishing call catalogue title",
             )
+        if (category == "competitions" and not is_news
+                and not application_dates(content)
+                and not application_closed("", text)
+                and not current_invitation(title, text)):
+            excluded.append((url, "no current application evidence"))
+            continue
         record = record_from_content(canonical, title, content, category)
         if is_news and record["application_dates"]:
             dates = sorted({item["date"] for item in record["application_dates"]})
@@ -2240,17 +2329,8 @@ def parse_inventory(pages, previous):
     for record in records.values():
         url = record["url"].split("#", 1)[0]
         linked = set(supporting.get(url, set())) - {url}
-        # These mappings attach evergreen context to the current discovered
-        # round while retaining the already published canonical identities.
-        if urllib.parse.urlsplit(url).netloc == "selfieplus.frse.org.pl":
-            linked.add("https://selfieplus.frse.org.pl/o-selfie")
-        elif url == primary_rules:
-            linked.add(
-                "https://eduinspiracje.org.pl/eduinspirator/o-konkursie")
-        elif "/wydawnictwo/obwieszczenie-o-konkursie" in url:
-            linked.add(SOURCE_URL + "wydawnictwo/regulamin")
-        elif "nasz-projekt-etwinning" in url:
-            linked.add("https://etwinning.pl/konkursy/konkursy-polskie")
+        linked.update(contest_support(
+            record, catalogues, documents, prior_records.get(record["id"], {})))
         record["details"]["supporting"] = []
         for link in sorted(linked):
             if link not in documents:
