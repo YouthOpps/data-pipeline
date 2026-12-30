@@ -75,11 +75,11 @@ def make_record(profile, checked=None):
     """Normalize only facts extracted from the current official detail page."""
     now = checked or utc_now()
     category, categories = LEVEL_CATEGORIES[profile["level"]]
-    if profile["level"] == "Studierende" and re.search(
-        r"Abschlussarbeit|Masterarbeit",
-        profile["title"],
-    ):
-        category, categories = "training", ["training"]
+    if profile["level"] == "Studierende":
+        if re.search(r"Abschlussarbeit|Masterarbeit", profile["title"]):
+            category, categories = "training", ["training"]
+        elif re.match(r"Praktikum\b", profile["title"], re.IGNORECASE):
+            category, categories = LEVEL_CATEGORIES["Praktikanten"]
     summary, window, requirements = summarize_detail(profile)
     status = "unknown"
     if window:
