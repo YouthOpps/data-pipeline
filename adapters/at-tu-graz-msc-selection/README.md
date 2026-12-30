@@ -47,12 +47,15 @@ each target with YouthOppsBot. It respects refusals, indexing directives,
 publisher delays and quotas. Default spacing is 12.2 seconds after each
 request and 30 seconds before another inventory request.
 
-A disconnect or timeout while opening a request allows one paced retry.
-The first such failure raises the physical gap to at least 60 seconds.
-Each further failure doubles the gap up to five minutes, preserving any
-stronger floor. Both attempts contribute to the timing saved for future
-runs. The calendar still requires a usable robots result. A failed body
-read or close ends the attempt without replay.
+Each request allows up to four attempts for transient connection, transfer
+or gzip errors and HTTP 408, 429 or 5xx responses. Each attempt observes
+publisher timing, including Retry-After and quota resets. Retryable failures
+double the physical gap with a minimum of 60 seconds and a cap of five
+minutes on increases. The saved 300-second gap from the December 30 robots
+disconnects and any longer restrictions take precedence. Even the final
+failure contributes to saved timing. Certificate verification failures,
+refusals and challenges stop collection immediately. The calendar requires
+a usable robots result, including a confirmed 404 or 410.
 
 The workflow restores timing from the latest trusted main workflow artifact
 and source metadata. It uploads operational timing before creating a write
@@ -63,4 +66,5 @@ An initial failure leaves the source absent.
 
 [Source scope](https://github.com/YouthOpps/data-pipeline/issues/422) ·
 [Robots disconnect](https://github.com/YouthOpps/data-pipeline/issues/657) ·
-[Calendar migration](https://github.com/YouthOpps/data-pipeline/issues/756)
+[Calendar migration](https://github.com/YouthOpps/data-pipeline/issues/756) ·
+[Transport recovery](https://github.com/YouthOpps/data-pipeline/issues/1211)

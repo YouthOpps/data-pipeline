@@ -2,7 +2,7 @@
 
 from datetime import date
 import gzip
-from http.client import HTTPException
+from http.client import HTTPException, IncompleteRead
 from html.parser import HTMLParser
 import re
 import ssl
@@ -10,6 +10,7 @@ import time
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request
+import zlib
 
 from common import http_access
 from common.robots import Blocked
@@ -139,6 +140,25 @@ def denies_indexing(directives, *, headers=False):
     return False
 
 
+def check_refusal(path, status, body):
+    """Check readable response bytes for publisher access controls."""
+    if re.search(
+        rb"(?is)<(?:title|h1)\b[^>]*>\s*(?:access denied|"
+        rb"request blocked|verify (?:that )?you are human|"
+        rb"checking your browser|just a moment|login required)|"
+        rb"/cdn-cgi/challenge-platform/|id=['\"]challenge-form|"
+        rb"\b(?:verify (?:that )?you are human|"
+        rb"complete the captcha)\b",
+        body,
+    ):
+        raise Blocked(f"Publisher challenge at {path}")
+    if status >= 400 and re.search(
+        rb"\b(?:access denied|request blocked|login required|"
+        rb"human verification|captcha)\b", body, re.I
+    ):
+        raise Blocked(f"Publisher refusal at {path}")
+
+
 class CalendarClient(http_access.Client):
     """Check response bodies before retrying and retain completion spacing."""
 
@@ -146,29 +166,19 @@ class CalendarClient(http_access.Client):
         limiter = self.limiter
         path = urlsplit(url).path
         request = Request(url, headers={"User-Agent": http_access.USER_AGENT})
-        for attempt in range(2):
+        for attempt in range(1, 5):
             if inventory:
                 limiter.retry_at = max(limiter.retry_at, limiter.inventory_at)
             limiter.wait(inventory)
-            print(f"GET {path} (attempt {attempt + 1})", flush=True)
+            print(f"GET {path} (attempt {attempt})", flush=True)
+            status = None
+            failure = None
+            cause = None
             try:
                 try:
                     response = self.opener.open(request, timeout=90)
                 except HTTPError as error:
                     response = error
-                except (OSError, HTTPException) as error:
-                    reason = getattr(error, "reason", error)
-                    if isinstance(reason, (ConnectionError, TimeoutError)):
-                        # Learn even on the last attempt for the next run.
-                        gap = max(60, min(300, 2 * limiter.physical_gap))
-                        limiter.physical_gap = max(limiter.physical_gap, gap)
-                        print(f"Physical gap: {limiter.physical_gap}s")
-                    if attempt or isinstance(reason, ssl.SSLError):
-                        raise RuntimeError(
-                            f"{path}: {type(reason).__name__}"
-                        ) from error
-                    print(f"{path}: {type(reason).__name__}, retrying")
-                    continue
                 with response:
                     status, headers = response.status, response.headers
                     limiter.observe(status, headers)
@@ -176,28 +186,41 @@ class CalendarClient(http_access.Client):
                         raise Blocked(f"Publisher challenge at {path}")
                     if status in (401, 403, 451):
                         raise Blocked(f"HTTP {status} at {path}")
-                    body = response.read()
-                    if body.startswith(b"\x1f\x8b"):
+                    encoding = headers.get("Content-Encoding", "").strip().lower()
+                    try:
+                        body = response.read()
+                    except IncompleteRead as error:
+                        if encoding in ("", "identity") and (
+                            not error.partial.startswith(b"\x1f\x8b")
+                        ):
+                            check_refusal(path, status, error.partial)
+                        raise
+                    if encoding == "gzip" or body.startswith(b"\x1f\x8b"):
                         body = gzip.decompress(body)
-                if re.search(
-                    rb"(?is)<(?:title|h1)\b[^>]*>\s*(?:access denied|"
-                    rb"request blocked|verify (?:that )?you are human|"
-                    rb"checking your browser|just a moment|login required)|"
-                    rb"/cdn-cgi/challenge-platform/|id=['\"]challenge-form|"
-                    rb"\b(?:verify (?:that )?you are human|"
-                    rb"complete the captcha)\b",
-                    body,
-                ):
-                    raise Blocked(f"Publisher challenge at {path}")
-                if status >= 400 and re.search(
-                    rb"\b(?:access denied|request blocked|login required|"
-                    rb"human verification|captcha)\b", body, re.I
-                ):
-                    raise Blocked(f"Publisher refusal at {path}")
-                if attempt or status not in (429, 500, 502, 503, 504):
+                    check_refusal(path, status, body)
+                if status not in (408, 429) and not 500 <= status < 600:
                     return status, headers, body
-                print(f"HTTP {status} at {path}, retrying after pacing")
+                failure = f"HTTP {status} at {path}"
+            except (OSError, HTTPException, EOFError, zlib.error) as error:
+                # A close error must never mask a refusal from the response.
+                if isinstance(error.__context__, Blocked):
+                    raise Blocked(str(error.__context__)) from error
+                reason = getattr(error, "reason", error)
+                if isinstance(reason, ssl.SSLCertVerificationError) or (
+                    status is not None and 400 <= status < 500
+                    and status not in (408, 429)
+                ):
+                    raise RuntimeError(
+                        f"{path}: {type(reason).__name__}"
+                    ) from error
+                failure = f"{path}: {type(reason).__name__}"
+                cause = error
             finally:
+                # Learn even on the last attempt for the next run.
+                if failure:
+                    gap = max(60, min(300, 2 * limiter.physical_gap))
+                    limiter.physical_gap = max(limiter.physical_gap, gap)
+                    print(f"Physical gap: {limiter.physical_gap}s")
                 limiter.complete(inventory)
                 now = time.time()
                 gap = max(limiter.physical_gap, limiter.robots_delay)
@@ -206,6 +229,11 @@ class CalendarClient(http_access.Client):
                 limiter.retry_at = max(limiter.retry_at, now + gap)
                 if inventory:
                     limiter.inventory_at = now + limiter.inventory_gap
+            if attempt == 4:
+                if cause is None:
+                    return status, headers, body
+                raise RuntimeError(failure) from cause
+            print(f"{failure}, retrying after pacing")
 
 
 def get_data(client):
