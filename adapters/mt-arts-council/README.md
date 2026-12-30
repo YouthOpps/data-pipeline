@@ -1,23 +1,16 @@
 # Arts Council Malta
 
-> **Current execution:** run [fetch-mt-arts-council](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-mt-arts-council.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
-
+**Paused.** The [funding and robots refusals](https://github.com/YouthOpps/data-pipeline/issues/25#issuecomment-8137026616) cover the origin used by both inventories. The adapter stops before publisher access. Resume only after documented clearance for both refusals, review of retained timing and refusal state, and separate authorization for the ordinary workflow.
 
 This adapter indexes the official [Funding Programmes](https://artscouncilmalta.gov.mt/en/apply-now/) and [Opportunities](https://artscouncilmalta.gov.mt/en/opportunities/) listings. It publishes only `datas/mt-arts-council/{data,metadata}.json`. The source is an independent factual index: original titles, publisher links, explicit listing states, supported basic classifications and short original summaries. It does not copy descriptions, images, application documents or personal contacts.
 
 ## Complete inventory, reduced field depth
 
-Every declared funding page is retrieved, following its literal `data-next-page` link until its native `data-page` reaches the stable `data-max-page`. The reviewed first page declares eight pages. The last template may still advertise a ninth link; a link beyond the explicit maximum is not a further declared page. A changed maximum during a scan, a missing/invalid continuation, a cycle, duplicate final identities or an empty inventory fails the collection instead of truncating it. There is no fixed record count or arbitrary page cap.
+No independently permitted official API or feed covering both archives has been established. The [government service directory](https://github.com/YouthOpps/data-pipeline/issues/25#issuecomment-8200394882) describes application steps. The collector uses the publisher's listings for individual calls.
 
-Transient transport and server failures receive one paced retry. If funding coverage remains incomplete, the adapter still checks the permitted opportunity hub and its observed loader before failing the refresh. A malformed card link fails validation after the remaining verified funding continuations and permitted hub checks. Refusals, challenges, unresolved robots access and timing stops end collection immediately.
+Funding follows the native next link through the declared final page. The opportunity archive follows explicit next links or checks the linked theme scripts for the preloaded Isotope grid. An unexplained loader, conflicting pagination, incomplete card or unresolved request failure prevents replacement. A recoverable funding gap still allows the opportunity check. Explicit refusals and timing stops end collection immediately.
 
-The opportunity hub embeds its entire inventory in `.publications .element-item` cards. On 15 October 2026, all 84 cards were present in the initial response, with contiguous native `data-relevance` positions 1–84. The observed own `script.js` contains two active load-more handlers (opportunities and funded projects). Both increase a visible counter and slice existing Isotope `filteredItems`; they reveal hidden elements without fetching another result page. The adapter follows that exact script link and verifies both handlers and reveal functions on every collection. Unsupported network continuation or changed loader semantics fails collection. It never invents an API or search URL.
-
-This replaces the former 219-request material/qualification audit. The new inventory covers every native listing page and the complete preloaded opportunity hub, while collecting fewer fields per listing. It does not fetch 130 detail pages or their PDFs and does not retain the old 138 hardcoded profiles, module/annual-edition expansions, qualification recipes or document fingerprints. A grouped programme listing remains one programme overview; it does not become multiple independently described modules, places or awards. The prior 138-record count is not the new count or evidence of current collection.
-
-Each retained record represents a concrete programme/call card and its literal individual publisher URL. Generic funding guidance, generic opportunity/call directories, fiscal deductions, ordinary film/symposium attendance, an external call-catalogue referral and umbrella initiative news are explicit exclusions. The named training/grant rows under the umbrella remain independently indexed. The known Artivisti announcement crosspost is represented by its funding canonical; the alternate URL remains provenance. Changed known crosspost titles fail review rather than silently collapsing a new call. New genuine cards are collected dynamically; no fixed-count shortcut or first-known-record early stop is used. No safe incremental update boundary is established, so each run performs the complete listing scan.
-
-Identity uses `mt-arts-council-` plus a deterministic digest of the exact canonical individual URL. It does not depend on card position, mutable titles or generated presentation IDs. Funding cards must also retain a valid native `post-<id>` marker. Repeated identical links count once. Records with the same ID merge only when all facts and evidence agree apart from sighting timestamps. Conflicts and case-insensitive duplicate final IDs fail validation. The index can contain a standing programme and a distinct explicitly advertised call, without manufacturing one record per capacity place.
+IDs use the canonical individual URL digest. Repeated cards with the same URL and matching facts count once. Distinct URLs retain their own identities and first sightings, including dated calls alongside standing programmes. Opportunity cards require evidence of an individual offer. Directory, policy, fiscal and attendance notices use semantic exclusions. Current coverage and classification require confirmation after clearance.
 
 ## Dates, closure and unknown fields
 
@@ -27,19 +20,11 @@ The publisher’s closed class or trailing “closed” title sets the status to
 
 No eligibility, benefits, destination, citizenship requirement or qualification is inferred from the publisher's Maltese location or the title. Host/eligible-country arrays remain empty and location stays null. Title language remains unknown; summaries are English. The source publisher country is MT. Classification uses the funding-list context or clear title words for jobs, training and traineeships; other classifications remain unknown. Original links carry the provider's full terms and current application details.
 
-## Access and reviewed recovery
+## Access and recovery
 
-Only HTTP 404 or 410 means a missing robots file. HTTP 401, 403 or 451, a genuine challenge or an applicable disallow stops collection with `state: blocked` and preserves the refusal. Other unexpected robots responses fail closed. HTTP 429 retains the publisher cooldown. The [December 28 robots refusal and October 15 funding refusal](https://github.com/YouthOpps/data-pipeline/issues/25#issuecomment-8137026616) keep this workflow paused. The historical recovery below applies only to its documented attempts.
+A missing robots file (404 or 410) permits collection. HTTP 401, 403 or 451, a genuine challenge or an applicable prohibition produces a blocked result. The current hold is explicit in the adapter. An expired artifact cannot release it.
 
-The prior hosted failure was specifically the first robots request: [run 38073040828](https://github.com/YouthOpps/data-pipeline/actions/runs/38073040828), attempt 1, at head `a97e28475634b9ff61489a11cd6378c9dafc67ae`. Its owned artifact 11677184845 has digest `sha256:38476379c439f6e907b2ee8787595ce1b3731f0c7add08477d0d1f1cceffaffa` and exactly one native start. [Run 38073085228](https://github.com/YouthOpps/data-pipeline/actions/runs/38073085228), attempt 1 at the same head, retained that same start and refused before new source traffic. Its artifact 11678320011 has digest `sha256:7509f5ad862fe2460a925db4275942e4e766fcc809737e5751173f6b9d3bffb6`.
-
-The separately reviewed robots migration is limited to that exact original two-attempt chain, with the two additional proven zero-publisher failures described below, complete source history, immutable heads and both owned full artifact digests/states. It reclassifies only the inherited robots-only refusal bit. All actual history, maximum embargoes and any stronger local limits/refusals remain retained; an unknown or mixed hold is not cleared. The known latest embargo was 1791654520.8156075, not an assumed zero. The first migration also carries the reviewed native/research guard 1792070136.1917381 (the MAX of actual completion plus retained physical/page spacing and embargo). This is a conservative infrastructure handoff, not a reset of unknown state. A fresh startup adds at least 60 seconds of quiet. Any new completed attempt requires its own newest trusted artifact; this migration cannot substitute for a missing, expired, corrupt or untrusted later artifact. A changed original history fails closed. The former first-family bootstrap is removed because this family already has production history.
-
-The first merge delivery then failed before publisher access: [push 38745452175](https://github.com/YouthOpps/data-pipeline/actions/runs/38745452175) and [manual 38745452432](https://github.com/YouthOpps/data-pipeline/actions/runs/38745452432), both attempt 1 at `e60eab85cf26eb1bfa6b0c9eaa93d8f13924b5fc`. The push saw the queued manual attempt and correctly refused the original two-run migration; the manual then correctly refused the push's missing artifact. Neither reached collection or generated publisher timing state. Recovery excludes only these two failures after fresh validation of exact repository/source, workflow, event, attempt, head, failure conclusion, complete job inventory hash, complete job-log hash and expected terminal error, and an empty artifact inventory. These checks apply both to chronology selection and the migration's complete-history guard. Changed or unavailable evidence fails closed; any unknown later attempt remains subject to normal strict artifact restoration. This is not a general missing-artifact fallback.
-
-The reviewed native journal has SHA-256 `75f52de2a8b2e7d613cb039cb5f22bdf61bb6b56c5c870dcdb3deec5817d8785`. Recovery carries its complete starts, observed/completion timestamps, physical/page intervals, repeated-429 count, embargo and refusal bit, alongside both original owned states. Numeric restrictions use MAX, retained starts use their union, and live local refusals remain binding; only the two exactly proven robots-only bits are reclassified. The journal had no native refusal or repeated 429. The absolute page guard remains 1792070136.1917381, and hosted startup adds at least 60 seconds. [Maintainer approval](https://github.com/YouthOpps/data-pipeline/issues/25#issuecomment-6194427011) binds this full-state handoff. Native collection, normalization, cleanup and publication behavior are unchanged; the complete 120/74 evidence below is reused without a new publisher crawl. Offline actual-function controls cover the recovery and fail-closed branches, not production success.
-
-The separate maintainer enables the disabled workflow before merging the accepted recovery, first confirming no queued/active run. Only the resulting automatic merge push is intended. An unexpected old-head attempt requires provenance review; do not pair enablement with an additional manual dispatch or ignore a new missing artifact.
+The last published metadata carries the publisher budget, including outstanding embargoes and refusals. A newer unpublished attempt requires its verified pacing artifact. Missing operational state requires review before access. For the first authorized refresh, reconcile the known refusals and any remaining timing restrictions and provide a verified starting budget if the previous state is unavailable.
 
 Actual content HTTP 401/403/451, clear visible human-verification/refusal and genuine robots Disallow retain a hard hold requiring reviewed recovery. Primary/body visible text is checked even outside expected cards and in long documents; footer, navigation, aside, noscript, script and semantic template decorations are excluded. Ordinary captcha JavaScript is not a content refusal. Redirects stop before an unreviewed destination; normal TLS verification is never disabled. A timed 429 ends the current attempt, retains at least 30 minutes of backoff (exponentially increasing on subsequent failures), and doubles the current physical and page intervals, including already stricter restored intervals. Longer valid Retry-After wins. Later attempts fast-fail during the embargo; once it expires, a normal bounded retry still uses the slower retained limits. On 429, malformed Retry-After is unusable timing evidence: the durable exponential minimum still applies without inventing a permanent content refusal. Unsupported retry instructions on other responses fail closed. A 429 alone is not a permanent content refusal.
 
@@ -53,19 +38,13 @@ User-Agent: YouthOppsBot/1.0 (+https://youthopps.org/bot/)
 
 The existing source family `youthopps-artscouncilmalta-publisher-v1`, private local journal and lock are preserved. New and restored budgets require at least 12.2 seconds after each response completes, including body reads and errors. Older intervals rise to this minimum. Longer limits, starts, embargoes and refusals carry forward. At most five requests may start in any rolling 60 seconds. Every successive inventory page, including the first preloaded opportunity hub after funding pagination, waits at least 30 seconds after the previous inventory completes. Robots and the loader asset share the physical budget without being promoted into inventory pagination. Durable 429 adaptation applies to both intervals. Local collection and production for this publisher must not overlap across machines; local locking alone cannot serialize separate runners.
 
-The existing daily **04:00 UTC** schedule (`0 4 * * *`), merge-path/manual triggers, repository/main guard, source credentials, serialized queue, 50-minute job and one-hour token lifetime are unchanged. The complete smaller listing scan fits the existing 2,100-second prepublication/collection and 2,490-second whole-run caps without extending them. Publication/failure phases remain bounded at 180 seconds and trusted export at 30 seconds. Production restores state before snapshot/authentication reads, keeps its lifecycle lock through export, and scans exact completed attempt jobs chronologically, including prior completed attempts hidden by queued older-ID reruns. Missing or ambiguous history/artifacts stops before publisher access. Finalized state is exported atomically, including on failures; a fresh output signal alone enables artifact upload. Artifacts contain infrastructure state, not records or credentials.
+The existing daily **04:00 UTC** schedule (`0 4 * * *`), merge-path/manual triggers, repository/main guard, source credentials, serialized queue, 50-minute job and one-hour token lifetime are unchanged. The complete smaller listing scan fits the existing 2,100-second prepublication/collection and 2,490-second whole-run caps without extending them. Publication/failure phases remain bounded at 180 seconds and trusted export at 30 seconds. Production checks the source workflow for newer attempts, including reruns, and keeps its lifecycle lock through export. Finalized state is exported atomically, including on failures; a fresh output signal alone enables artifact upload. Artifacts contain infrastructure state, not records or credentials.
 
 After complete inventory validation and ID reconciliation, `common.data_source.retain_expired` keeps previously indexed expired records through six calendar months after actual expiry, including dated history absent from the new inventory. New deadlines take precedence. Retained history keeps its first and last sightings. The final sorted records determine the count and are validated before atomic publication. Failed or incomplete scans preserve the previous records and success time. Before first success, failure creates no source folder.
 
-## Run and acceptance
+## Production verification
 
-Python 3.12/POSIX, standard library only. The Action adds the repository root to `PYTHONPATH` for the shared retention helper from #846.
-
-```sh
-PYTHONPATH=. python -B adapters/mt-arts-council/adapter.py
-```
-
-The single native test performs a complete genuine nonpublishing collection, validates all records and prints one complete JSON array on stdout. Diagnostics go to stderr; it does not save datasets or use publication credentials. The workflow's sole application command is `python -B adapters/mt-arts-council/adapter.py --publish`. DATA_SOURCE_TOKEN is used only for source publication, and GITHUB_TOKEN reads trusted workflow artifacts. The complete native test on 15 October 2026 passed in 340.404 seconds: 47 funding cards and 84 opportunity cards yielded 120 raw records after 10 explicit exclusions and one Artivisti crosspost merge; final explicit-closure/deadline cleanup of the complete retained actual source yields 74. These are observed counts, not acceptance caps. Eleven actual source requests had a minimum physical start gap of 12.931 seconds, at most three starts per rolling minute, and a minimum inventory completion gap of 30.001 seconds. The actual current website consumer accepted all 120 raw, 74 filtered and a valid derived-empty result in memory. Conditional state/access guards were subsequently checked against every retained actual source response without new publisher requests; every non-temporal record field remained identical. Independent QA is required before PR delivery. No production enable, dispatch, source publication or website success is certified by local collection; a separate maintainer owns those gates.
+The existing [workflow](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-mt-arts-council.yml) runs Python 3.12 on Linux. After authorized recovery, check both archives, continuation coverage, crossposts, application deadlines, retained records, the published pair and the deployed website. The historical [production attempt](https://github.com/YouthOpps/data-pipeline/actions/runs/38752546989) stopped on the funding refusal.
 
 ## Source display name
 
@@ -125,27 +104,7 @@ markers, timing floors, caps, tests and workflow remain unchanged. This is
 conditional IO maintenance, not pacing modernization, access approval or hold
 recovery.
 
-The source workflow remains disabled. Existing restrictions, refusal states and
-exact reviewed recovery fingerprints remain binding; this maintenance authorizes
-no publisher requests or production recovery.
-
-The earlier README describes a120-raw/74-filtered native collection. This
-maintenance has not independently reconstructed its complete original
-source/receipt/record chain or retained raw-body availability. No fresh full-
-native acceptance is established here.
-
-The current immutable published pair was absent at data11536bfa. Absence is not
-a valid empty source result or successful consumer/native proof. No dataset was
-fabricated or published.
-
-Validation is limited to bounded ordinary private
-entry/restore/request/export/lifecycle and original retry/redirect/legacy cases,
-plus whole-source protected business-AST and original envelope/literal
-comparison. No advanced descriptor campaign, publisher/native request, actual
-journal operation, ZIP download or workflow action is performed by the author.
-Independent exact-revision review is required before delivery. Refs #295. Issue
-#295 remains open.
-
+The source workflow remains disabled. The journal safeguards apply throughout collection and recovery.
 
 ### Interrupted journal writes
 
