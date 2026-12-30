@@ -283,7 +283,8 @@ REOPENING = (
 
 # A superlative such as "mais alargado programa" describes the programme.
 AMENDMENT = (
-    r"\b(?:prorrogad[oa]s?|prorroga(?:cao)?|(?<!mais )alargad[oa]s?|"
+    r"\b(?:prorrogad[oa]s?|prorroga(?:cao)?|"
+    r"(?!(?<=mais )alargados? programas?\b)alargad[oa]s?|"
     r"novo prazo|prazo revisto)\b"
 )
 
