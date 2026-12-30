@@ -28,7 +28,10 @@ duplicate cards, and fetch each selected URL once through the detail queue.
 Inspect articles with missing headlines. Alternate FRSE routes require
 an independently discovered detail or a verified news article layout.
 Repeated pages, ambiguous links and missing targets leave coverage gaps.
-Verify the application window in the article. Headlines without call
+Use the same current-round paragraphs and labelled fields for news
+selection and deadline extraction. Check tentative wording in the closing
+statement so an estimated grant amount elsewhere cannot mask a deadline.
+Headlines without call
 wording can escape discovery. Recheck previously published news links
 and current recommendations alongside the index ([#537](https://github.com/YouthOpps/data-pipeline/issues/537)).
 
@@ -64,7 +67,9 @@ dates describe attendance and neither notice states a closing date.
 ## Dates and publication
 
 Canonical URLs, recruitment references and named offer fragments preserve
-identities. Keep creation and first-seen timestamps and retain the update
+identities. For verified returning records absent from the current pair,
+recover creation and first-seen timestamps from the approved pre-refresh
+revision when source, ID and URL match. Keep the update
 timestamp for unchanged records. Explicit closures exclude even undated
 calls. Check the edition and application window before applying historical
 closure wording. Date-only deadlines run through the Warsaw calendar day.
