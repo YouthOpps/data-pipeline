@@ -573,6 +573,7 @@ def live_record(title, url, category, text, key=None, kind="opportunity"):
         r"prijave su zatvorene", folded(text)
     ):
         record["status"] = "expired"
+        record["_closed_by_publisher"] = True
     return record
 
 
@@ -673,6 +674,7 @@ def parse_scholarships(block):
         record["deadline"] = suboffer_deadline(current)
         if "konacni rezultati natjecaja" in folded(current):
             record["status"] = "expired"
+            record["_closed_by_publisher"] = True
         records.append(record)
     return records
 
@@ -735,7 +737,7 @@ def parse_vacancies(root):
     return records
 
 
-def parse_research(root):
+def parse_research(root, sections):
     candidates = []
     keys = {}
     for block in content_blocks(root):
@@ -771,6 +773,7 @@ def parse_research(root):
                 kind="institutional-grant",
             )
         )
+        sections[anchor] = records[-1]
     if not records:
         raise AdapterError("Research call inventory missing", "parse")
     return records
@@ -1406,7 +1409,7 @@ def course_end(text, title=""):
     return max(dates, default=None)
 
 
-def ended_mobility(text):
+def mobility_end(text):
     """A fixed mobility period is an eligibility bound, not a deadline."""
     normalized = folded(text)
     ends = set()
@@ -1426,7 +1429,7 @@ def ended_mobility(text):
     ):
         value = match[1] or match[2]
         ends.add(datetime.strptime(value, "%d.%m.%Y").date())
-    return bool(ends) and max(ends) < datetime.now(ZAGREB).date()
+    return max(ends).isoformat() if ends else None
 
 
 def parse_call(root, url, category):
@@ -1594,17 +1597,13 @@ def queue_programmes(queue, root, url, records, errors):
                 queue_documents(queue, row, url, [programme], errors)
 
 
-def queue_sections(queue, root, url, records, errors):
+def queue_sections(queue, root, url, sections, errors):
     for block in content_blocks(root):
         anchor = block.attrs.get("id")
         if not anchor:
             continue
-        scoped = [r for r in records if r["url"] == url + "#" + anchor]
-        if url == RESEARCH_URL:
-            headings = [n.text() for n in block.walk()
-                        if n.tag in ("h1", "h2", "h3")]
-            scoped = [r for r in records if r["title"] in headings]
-        queue_documents(queue, block, url, scoped, errors)
+        if anchor in sections:
+            queue_documents(queue, block, url, [sections[anchor]], errors)
 
 
 def document_track(record, label, text):
@@ -1658,35 +1657,48 @@ def amended_deadline(changes):
     )
 
 
-def document_terms(client, records, queue):
+def read_documents(client, queue):
+    """Recheck missing documents once after all independent URLs."""
+    from pypdf import PdfReader
+    from pypdf.errors import PdfReadError
+
     seen = {}
-    by_id = {r["id"]: r for r in records}
     failures = {}
+    pending = dict.fromkeys(item[0] for item in queue)
+    for delayed in (False, True):
+        for target in pending:
+            if delayed:
+                print("Rechecking attachment",
+                      urllib.parse.urlsplit(target).path)
+                client.delayed.add(target)
+            try:
+                reader = PdfReader(BytesIO(client.pdf(target)))
+                text = " ".join(page.extract_text() for page in reader.pages)
+                if not text.strip():
+                    raise Unavailable("Unreadable PDF")
+            except (PdfReadError, UnicodeError, Unavailable, ValueError) as error:
+                failures[target] = error
+                continue
+            seen[target] = text
+            failures.pop(target, None)
+        pending = failures.copy()
+    return seen, failures
+
+
+def document_terms(client, records, queue):
     separate = {}
     amendments = {}
     schedules = {}
-    for target, label, amendment, ids in sorted(
-        queue, key=lambda item: (item[2], item[0], item[1])
-    ):
+    mobility_dates = {}
+    queue = sorted(queue, key=lambda item: (item[2], item[0], item[1]))
+    seen, failures = read_documents(client, queue)
+    records = parse_inventory(records)
+    by_id = {r["id"]: r for r in records}
+    for target, label, amendment, ids in queue:
         offers = [by_id[key] for key in ids]
         if target in failures:
             continue
-        if target not in seen:
-            from pypdf import PdfReader
-            from pypdf.errors import PdfReadError
-
-            try:
-                reader = PdfReader(BytesIO(client.pdf(target)))
-                seen[target] = " ".join(
-                    page.extract_text() for page in reader.pages
-                )
-            except (PdfReadError, UnicodeError, Unavailable) as error:
-                failures[target] = str(error) or type(error).__name__
-                continue
         text = seen[target]
-        if not text.strip():
-            failures[target] = "Unreadable PDF"
-            continue
         deadline = application_deadline(text)
         if len(offers) == 1 and "/bilaterala/" in target.lower():
             original = offers[0]
@@ -1701,12 +1713,19 @@ def document_terms(client, records, queue):
                     )
                     if original["status"] == "expired":
                         offer["status"] = "expired"
+                    for field in (
+                        "_closed_by_publisher", "_mobility_end",
+                        "_edition_ended", "_course_end",
+                    ):
+                        if field in original:
+                            offer[field] = original[field]
                     group = separate.setdefault(key, {})
                     if target in group:
                         if group[target]["title"] != offer["title"]:
                             raise AdapterError("Conflicting bilateral titles")
                         continue
                     group[target] = offer
+                    by_id[offer["id"]] = offer
                     offers = [offer]
                 elif key in separate:
                     offers = [
@@ -1714,9 +1733,9 @@ def document_terms(client, records, queue):
                         if folded(offer["title"].rsplit(" - ", 1)[-1])
                         in label.replace("_", " ")
                     ]
-                    if not offers and deadline:
+                    if not offers and (deadline or mobility_end(text)):
                         raise AdapterError(
-                            "Unmatched bilateral deadline amendment"
+                            "Unmatched bilateral timing amendment"
                         )
         for record in offers:
             if len(offers) > 1 and record["url"] != SOURCE_URL:
@@ -1729,12 +1748,18 @@ def document_terms(client, records, queue):
                 folded(text),
             ):
                 record["status"] = "expired"
+                record["_closed_by_publisher"] = True
             if deadline and amendment:
                 changes = amendments.setdefault(record["id"], [])
                 changes.append((amendment_date(text), deadline))
             elif deadline and not record["deadline"]:
                 record["deadline"] = deadline
-            if amendment and (
+            mobility = mobility_end(text) if amendment else None
+            if mobility:
+                mobility_dates.setdefault(record["id"], []).append(
+                    (amendment_date(text), mobility)
+                )
+            elif amendment and (
                 "_course_end" in record or "_edition_ended" in record
             ):
                 end = course_end(text)
@@ -1748,25 +1773,67 @@ def document_terms(client, records, queue):
                 if reference not in evidence:
                     evidence.append(reference)
                     evidence.extend(material_facts(text))
+    now = datetime.now(ZAGREB)
+    today = now.date().isoformat()
+    for key, changes in mobility_dates.items():
+        by_id[key]["_mobility_end"] = amended_deadline(changes)
+    unresolved = set()
+    for target, _, amendment, ids in queue:
+        if target not in failures:
+            continue
+        error = failures[target]
+        path = urllib.parse.urlsplit(target).path
+        for key in ids:
+            record = by_id[key]
+            deadline = record.get("deadline")
+            if key in amendments:
+                deadline = amended_deadline(amendments[key])
+            end = record.get("_mobility_end")
+            closed = record.get("_closed_by_publisher")
+            historical = (
+                isinstance(error, access.Missing)
+                and key not in separate
+                and (not end or end < today)
+                and (closed or (end and not record.get("_shared_mobility")))
+                and (not deadline or (
+                    deadline < today if len(deadline) == 10
+                    else datetime.fromisoformat(deadline) < now
+                ))
+            )
+            if not historical:
+                unresolved.add(target)
+            parent = urllib.parse.urlsplit(record["url"]).path
+            print(
+                "Historical attachment" if historical else "Incomplete attachment",
+                path, str(error) if isinstance(error, access.Missing)
+                else type(error).__name__,
+                "amendment" if amendment else "call",
+                "record", key, "parent", parent, "deadline", deadline,
+                "closed", bool(closed), "mobility end", end,
+                "edition ended", bool(record.get("_edition_ended")),
+            )
+    if unresolved:
+        path = urllib.parse.urlsplit(min(unresolved)).path
+        raise AdapterError(f"{len(unresolved)} incomplete documents: {path}")
     if separate:
         records = [r for r in records if r["id"] not in separate]
         for group in separate.values():
             records.extend(group.values())
     print(f"Read {len(seen)} distinct call documents")
-    if failures:
-        for target, reason in failures.items():
-            print("Incomplete attachment", urllib.parse.urlsplit(target).path,
-                  reason)
-        path = urllib.parse.urlsplit(next(iter(failures))).path
-        raise AdapterError(f"{len(failures)} incomplete documents: {path}")
-    today = datetime.now(ZAGREB).date().isoformat()
     for record in records:
+        record.pop("_closed_by_publisher", None)
+        record.pop("_shared_mobility", None)
+        mobility = record.pop("_mobility_end", None)
         end = record.pop("_course_end", None)
         edition_ended = record.pop("_edition_ended", False)
         if record["id"] in schedules:
             end = amended_deadline(schedules[record["id"]])
             edition_ended = False
-        if edition_ended or (end and end < today):
+        if record["id"] in mobility_dates:
+            edition_ended = False
+        if edition_ended or (end and end < today) or (
+            mobility and mobility < today
+        ):
             record["status"] = "expired"
         if record["id"] in amendments:
             # A deadline change alone cannot reopen a closed call or edition.
@@ -1816,13 +1883,16 @@ def get_data(client):
         except (Unavailable, AdapterError, UnicodeError) as error:
             print("Incomplete faculty", url, error)
             errors.append(url)
-    for url, parser in (
-        (RECTORATE_URL, parse_vacancies), (RESEARCH_URL, parse_research)
-    ):
+    for url in (RECTORATE_URL, RESEARCH_URL):
         try:
             root = read_html(client, url)
-            offers = parser(root)
-            queue_sections(documents, root, url, offers, errors)
+            sections = {}
+            if url == RESEARCH_URL:
+                offers = parse_research(root, sections)
+            else:
+                offers = parse_vacancies(root)
+                sections = {r["url"].split("#")[-1]: r for r in offers}
+            queue_sections(documents, root, url, sections, errors)
             records.extend(offers)
         except (Unavailable, AdapterError, UnicodeError) as error:
             print("Incomplete inventory", url, error)
@@ -1844,7 +1914,7 @@ def get_data(client):
     delayed = collect_notices(client, first, records, documents, errors)
     print(f"Part 1 complete: {len(delayed)} delayed, "
           f"{len(documents)} document references")
-    return parse_inventory(records), documents, errors, delayed, pending
+    return records, documents, errors, delayed, pending
 
 
 def collect_notices(client, calls, records, documents, errors):
@@ -1864,7 +1934,13 @@ def collect_notices(client, calls, records, documents, errors):
             ):
                 continue
             body = content.text()
-            ended = ended_mobility(body)
+            mobility = mobility_end(body)
+            ended = False
+            if mobility:
+                for offer in offers:
+                    offer["_mobility_end"] = mobility
+                    if len(offers) > 1:
+                        offer["_shared_mobility"] = True
             edition_ended = ended_cycle(heading)
             if category in ("training", "internships") or re.search(
                 r"(?:odrz\w*|odvij\w*|izvod\w*|pohad\w*|organizir\w*|"
@@ -1881,7 +1957,7 @@ def collect_notices(client, calls, records, documents, errors):
                     if edition_ended:
                         offer["_edition_ended"] = True
             else:
-                ended = ended or edition_ended
+                ended = edition_ended
             cycle = re.search(
                 r"\b(?:stipendij\w*|studij\w*|razmjen\w*|mobilnost\w*)"
                 r"[^.!?]{0,80}\b((?:akademsk\w+ godin\w+|ak\. god\.)"
@@ -1894,7 +1970,7 @@ def collect_notices(client, calls, records, documents, errors):
                 ended = ended or ended_cycle(cycle[1])
             if ended:
                 for offer in offers:
-                    offer["status"] = "expired"
+                    offer["_edition_ended"] = True
             queue_documents(documents, content, url, offers, errors)
             records.extend(offers)
         except (Unavailable, AdapterError, UnicodeError) as error:

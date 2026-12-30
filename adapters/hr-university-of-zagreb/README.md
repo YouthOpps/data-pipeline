@@ -79,6 +79,19 @@ offer. An ended call or a notice with complete application terms may need
 no PDF. Documents with amendments are checked separately. A missing or
 unreadable required document fails collection and preserves the prior pair.
 Linked amendments are checked even when the parent period has ended.
+Research documents follow their own section anchors when headings repeat.
+After the regular document queue, missing or unreadable PDFs receive one
+more paced read at the original URL. Recovered documents enter the same
+terms review as the other PDFs. An unresolved required document still
+prevents publication. A persistent HTTP 404 or 410 can be historical only
+when each affected offer has an explicit closure or a verified elapsed
+mobility period and no contradictory current deadline. An old heading or
+an elapsed application date alone cannot establish closure. The log gives
+the document role, offer ID, parent path and timing evidence for each miss.
+Matched mobility amendments supersede the parent period before expiry and
+missing-document checks. Conflicting periods need a unique latest decision.
+An extension through today keeps the period current without creating an
+application deadline.
 An unavailable page leaves known sibling pages and notices in the queue.
 Faculty links and archive cards are checked individually. Identical links
 are collected once. Invalid faculty routes, conflicting card links and
