@@ -12,9 +12,15 @@ from get_data import (
     SOURCE_ID,
     SOURCE_URL,
     WEBSITE_URL,
+    application_dates,
     folded,
     utc_now,
 )
+
+
+# The returning cohort received this attempt stamp in the intervening refresh.
+HISTORY_REVISION = "44dbffabb3aa886cc0f22f8c529c31cea2aebc08"
+RESET_ATTEMPT = "2026-12-29T21:19:52.776Z"
 
 
 def content(record):
@@ -128,8 +134,34 @@ def format_records(records, old, attempt, checked):
             used_ids.add(record["id"])
         before = prior.get(record["id"], {})
         deadline = record.get("deadline")
+        completed = record.pop("_completed", False)
+        ambiguity = record.pop("_ambiguity", None)
         if record["status"] == "expired" and not deadline:
             deadline = before.get("deadline")
+            # A matching event end alone cannot invalidate a closing date.
+            # Require the old notice to describe that schedule without
+            # any corresponding application timing.
+            if deadline and deadline == completed:
+                classification = before.get("classification") or {}
+                excerpts = [before.get("title") or "", before.get("summary") or ""]
+                excerpts.extend(
+                    item for item in classification.get("evidence") or []
+                    if isinstance(item, str) and item.startswith(
+                        ("Published eligibility: ", "Published funding: ")
+                    )
+                )
+                excerpts = [
+                    re.sub(r"https?://\S+", "", item) for item in excerpts
+                ]
+                evidence = folded(" ".join(excerpts))
+                if re.search(
+                    r"\bo evento decorre de \d{1,2} a \d{1,2} de [a-z]+",
+                    evidence,
+                ) and not any(
+                    deadline in application_dates(item, deadline[:4])
+                    for item in excerpts
+                ):
+                    deadline = None
             record["deadline"] = deadline
         elapsed = deadline and (
             deadline < today if len(deadline) == 10
@@ -138,8 +170,20 @@ def format_records(records, old, attempt, checked):
         if elapsed:
             record["status"] = "expired"
             elapsed_count += 1
+            print(f"Elapsed application {record['id']} {deadline}")
         elif record["status"] == "expired":
             concluded_count += 1
+            reason = (
+                f"event ended {completed}" if isinstance(completed, str)
+                else "completed event" if completed else "confirmed closure"
+            )
+            print(f"Concluded offer {record['id']}: {reason}")
+        elif not deadline and ambiguity:
+            print(f"{record['id']}: {ambiguity}")
+        if completed and before and not deadline:
+            # The writer must see the current undated closure.
+            result.append(record)
+            continue
         if record["status"] == "expired" and not (before and deadline):
             continue
         result.append(record)
@@ -153,7 +197,9 @@ def format_records(records, old, attempt, checked):
         )
     if len({record["id"] for record in records}) != len(records):
         raise ValueError("Duplicate reconciled IPDJ identity")
-    undated = sum(not row.get("deadline") for row in result)
+    undated = sum(
+        not row.get("deadline") and row["status"] != "expired" for row in result
+    )
     print(
         f"Current scan: {elapsed_count} elapsed deadlines, "
         f"{concluded_count} other confirmed closures or completed events, "
@@ -192,10 +238,15 @@ def publish(baseline, previous, attempt, state, message, timing, records=None):
         **timing,
     }
     files = {"metadata.json": metadata}
+    history = None
     if success:
         files["data.json"] = records
+        if any(row["first_seen_at"] in (RESET_ATTEMPT, attempt)
+               for row in records):
+            history = HISTORY_REVISION
     revision = data_source.commit(
-        SOURCE_ID, baseline, files, date_zone=ZoneInfo("Europe/Lisbon")
+        SOURCE_ID, baseline, files, date_zone=ZoneInfo("Europe/Lisbon"),
+        history_revision=history,
     )
     if success:
         print(f"Published {metadata['record_count']} records including retention")

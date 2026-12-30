@@ -130,7 +130,36 @@ def retain_expired(records, previous, now, date_zone=LATEST_DAY):
     return active + expired
 
 
-def commit(source, baseline, files, *, date_zone=None):
+def _restore_provenance(source, records, revision):
+    """Recover earlier timestamps only for exact, surviving identities."""
+    history = _read_records(source, revision)
+    if not isinstance(history, list):
+        raise ValueError("Invalid historical source data")
+    prior = {}
+    for row in history:
+        if row["source"] != source or row["id"] in prior:
+            raise ValueError("Invalid historical source identity")
+        prior[row["id"]] = row
+    restored = 0
+    for row in records:
+        old = prior.get(row["id"])
+        if not old or row["source"] != source or any(
+                row[key] != old[key] for key in ("url", "title")):
+            continue
+        changed = False
+        for key in ("created_at", "first_seen_at"):
+            earlier = datetime.fromisoformat(old[key])
+            current = datetime.fromisoformat(row[key])
+            if earlier.utcoffset() is None or current.utcoffset() is None:
+                raise ValueError("Expected timezone-aware provenance")
+            if earlier < current:
+                row[key] = old[key]
+                changed = True
+        restored += changed
+    return restored
+
+
+def commit(source, baseline, files, *, date_zone=None, history_revision=None):
     """Update main without force and reflect the confirmed result in files.
 
     A source opts into retention by passing a date_zone as in retain_expired.
@@ -138,6 +167,10 @@ def commit(source, baseline, files, *, date_zone=None):
     """
     if not os.environ.get("DATA_SOURCE_TOKEN"):
         raise RuntimeError("Missing data-source publication token")
+    if history_revision is not None and (
+            date_zone is None or "data.json" not in files
+            or not re.fullmatch(r"[0-9a-f]{40}", history_revision)):
+        raise ValueError("Historical provenance requires a pinned retained refresh")
     report = None
     outgoing = files
     if date_zone is not None and "data.json" in files:
@@ -149,6 +182,9 @@ def commit(source, baseline, files, *, date_zone=None):
         records = retain_expired(
             files["data.json"], previous, datetime.now(timezone.utc), date_zone
         )
+        if history_revision is not None:
+            records = deepcopy(records)
+            restored = _restore_provenance(source, records, history_revision)
         stored = {row["id"] for row in records}
         expired = sum(row["status"] == "expired" for row in records)
         removed = sum(row["id"] not in stored for row in previous)
@@ -189,4 +225,6 @@ def commit(source, baseline, files, *, date_zone=None):
         submitted.update(metadata)
         files["data.json"] = records
         print(f"{source} at {candidate['sha']}. {report}.", flush=True)
+        if history_revision is not None:
+            print(f"Restored earlier provenance for {restored} records")
     return candidate["sha"]

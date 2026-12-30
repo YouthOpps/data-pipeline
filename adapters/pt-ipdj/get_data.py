@@ -287,13 +287,18 @@ AMENDMENT = (
 )
 
 
-def application_dates(text, context_year=None, published=None):
+def application_dates(text, context_year=None, published=None, *, title=""):
     """Resolve only application dates, using the edition before news context."""
-    value = folded(text)
+    heading = folded(title).rstrip(".")
+    value = re.sub(r"(?<=\d)\.(?=[ªº])", "", folded(text))
+    if heading:
+        value = heading + ". " + value
     start = 0
     for reopening in re.finditer(rf"\b(?:{REOPENING})\b", value):
         start = reopening.start()
     value = value[start:]
+    if start:
+        heading = ""
     closings = set()
     pattern = (
         r"(?:(?:candidaturas|inscricoes)\s+"
@@ -329,6 +334,17 @@ def application_dates(text, context_year=None, published=None):
     date_start = r"\d{1,2}(?:\s+de\s+[a-z]+(?:\s+de\s+\d{4})?)?"
     until = r"ate (?:ao dia |dia |ao proximo dia )?" + date_end
     for expression in (
+        r"\bprorrogado (?:o )?prazo para apresentacao de candidaturas"
+        r"[^.!?;]{0,100}?\s+" + until,
+        r"\b(?:prorrogacao de candidaturas|prazo para apresentacao de "
+        r"candidaturas [^.!?;]{0,110}?foi prorrogado) " + until,
+        r"\b(?:periodo|prazo)(?: anual)? de candidaturas [^.!?;]{0,220}?"
+        r"foi prorrogado " + until,
+        r"\bfoi prorrogado " + until
+        + r"(?=\s+o (?:prazo|periodo)(?: anual)? de candidaturas\b)",
+        r"\b(?:candidaturas|inscricoes) [^.!?;]{0,100}?"
+        r"foram prorrogadas " + until,
+        r"\bperiodo de candidaturas vai decorrer " + until,
         r"\b(?:candidaturas|inscricoes) podem ser (?:apresentadas|submetidas) de "
         + date_start + r" (?:a|ate) " + date_end,
         r"\b(?:candidaturas|inscricoes) (?:para [^.!?;]{1,90}?,? )?"
@@ -422,6 +438,12 @@ def application_dates(text, context_year=None, published=None):
             value,
         )
     )
+    # An announced new date belongs to the advertised intake only when
+    # the heading itself identifies an application extension.
+    if re.search(r"\bprorrogacao das candidaturas\b", heading):
+        matches.extend(re.finditer(
+            r"\bnova data\s*\|\s*" + date_end, value
+        ))
     amendments = set()
     resolved_changes = []
     explicit_years = {}
@@ -445,6 +467,11 @@ def application_dates(text, context_year=None, published=None):
                 # An edition may follow its intake. A dated application
                 # reference can settle the conflict, an edition alone cannot.
                 rollover = published[5:7] == "12" and number == 1
+                if published[5:7] == "12" and re.search(
+                    r"\b(?:de|entre) \d{1,2} de janeiro (?:a|e) \d{1,2} de fevereiro\b",
+                    match[0],
+                ):
+                    rollover = True
                 if int(context_year) != int(published[:4]) + rollover:
                     continue
             year = year or context_year
@@ -471,26 +498,61 @@ def application_dates(text, context_year=None, published=None):
             if not replacement or replacement < closing:
                 return set()
             closing = replacement
-        if extension or re.search(AMENDMENT, match[0]):
+        if extension or re.search(AMENDMENT, match[0]) or match[0].startswith(
+            "nova data"
+        ):
             amendments.add(closing.isoformat())
             end = match.end() + (extension.end() if extension else 0)
             resolved_changes.append((match.start(), end))
         closings.add(closing.isoformat())
     if re.search(AMENDMENT, value):
+        # A heading may introduce the revised date in the body without
+        # repeating the word for extension in that sentence.
+        if (
+            re.search(r"\bprorrogado (?:o )?prazo para apresentacao de "
+                      r"candidaturas\b", heading)
+            and len(closings) == 1
+            and not re.search(AMENDMENT, value[len(heading):])
+            and not re.search(r"\d{1,2} de [a-z]+", heading)
+        ):
+            return closings
         # A bare heading can announce the same change as the dated body.
-        heading = re.match(
+        bare_heading = re.match(
             r"^(?:as )?(candidaturas|inscricoes) "
             r"(?:foram )?(prorrogadas|alargadas)\.\s+", value
         )
         for change in re.finditer(AMENDMENT, value):
             if not any(a <= change.start() < b for a, b in resolved_changes):
+                if change[0].startswith("alargad") and re.match(
+                    r"alargad[oa]s? (?:a |ao |para )?(?:todo o )?"
+                    r"(?:territorio|pais|ambito geografico)\b",
+                    value[change.start():],
+                ):
+                    continue
+                if re.match(
+                    r"(?:prorrogado o prazo para a execucao dos projetos|"
+                    r"prorrogacao do prazo de execucao)\b",
+                    value[change.start():],
+                ):
+                    continue
                 if (
-                    heading and change.start() == heading.start(2)
+                    len(closings) == len(amendments) == 1
+                    and change.start() < len(heading)
+                    and re.search(
+                        r"\b(?:candidaturas|inscricoes|prazo para concorrer)\b",
+                        heading,
+                    )
+                    and not re.search(r"\d{1,2} de [a-z]+", heading)
+                    and any(a > len(heading) for a, _ in resolved_changes)
+                ):
+                    continue
+                if (
+                    bare_heading and change.start() == bare_heading.start(2)
                     and len(closings) == len(amendments) == 1
                     and any(
-                        value[heading.end():a] in ("", "as ")
+                        value[bare_heading.end():a] in ("", "as ")
                         and re.match(
-                            rf"{heading[1]} (?:foram )?{heading[2]}\s+ate\b",
+                            rf"{bare_heading[1]} (?:foram )?{bare_heading[2]}\s+ate\b",
                             value[a:b],
                         )
                         for a, b in resolved_changes
@@ -508,8 +570,8 @@ def application_dates(text, context_year=None, published=None):
     return closings
 
 
-def application_deadline(text, context_year=None, published=None):
-    closings = application_dates(text, context_year, published)
+def application_deadline(text, context_year=None, published=None, *, title=""):
+    closings = application_dates(text, context_year, published, title=title)
     return next(iter(closings)) if len(closings) == 1 else None
 
 
@@ -663,7 +725,7 @@ def parse_detail(root, url, published=None):
         "", folded(body),
     ).strip()
     notice = title.rstrip(".") + ". " + body
-    record["deadline"] = application_deadline(notice, year, published)
+    record["deadline"] = application_deadline(body, year, published, title=title)
     if not programme and re.search(AMENDMENT, folded(title)):
         former = re.search(
             r"\binicialmente previsto para o dia (\d{1,2}) de ([a-z]+)\b", value
@@ -697,10 +759,13 @@ def parse_detail(root, url, published=None):
             record["_closed"] = True
     elif record["deadline"] and record["deadline"] < today:
         record["status"] = "expired"
-    elif not record["deadline"] and completed_event(
-        title, value, today, year, published
-    ):
-        record["status"] = "expired"
+    elif not record["deadline"]:
+        completion = completed_event(title, value, today, year, published)
+        if completion:
+            record["status"] = "expired"
+            record["_completed"] = completion
+        elif re.search(AMENDMENT, folded(notice)):
+            record["_ambiguity"] = "unresolved application amendment"
     # Publication and event dates are not application deadlines.
     return record
 
@@ -988,6 +1053,8 @@ def split_offers(root, record):
     for key, section in sections.items():
         facts = " ".join(section["facts"])
         track = dict(record)
+        track.pop("_completed", None)
+        track.pop("_ambiguity", None)
         track["id"] = hashlib.sha256(
             (
                 SOURCE_ID
@@ -1048,17 +1115,24 @@ def split_offers(root, record):
         else:
             closings = application_dates(facts, year, published)
             if not closings and not re.search(AMENDMENT, folded(facts)):
-                closings = application_dates(shared, year, published)
+                closings = application_dates(
+                    introduction, year, published, title=record["title"]
+                )
             track["deadline"] = (
                 next(iter(closings)) if len(closings) == 1 else None
             )
         if closed(folded(offer), today, track["deadline"]):
             track["status"] = "expired"
-        if not track["deadline"] and completed_event(
-            track["title"], folded(facts), today, year, published,
-            shared=introduction,
-        ):
-            track["status"] = "expired"
+        if not track["deadline"]:
+            completion = completed_event(
+                track["title"], folded(facts), today, year, published,
+                shared=introduction,
+            )
+            if completion:
+                track["status"] = "expired"
+                track["_completed"] = completion
+            elif re.search(AMENDMENT, folded(offer)):
+                track["_ambiguity"] = "unresolved application amendment"
         if track["deadline"] and track["deadline"] < today:
             track["status"] = "expired"
         result.append(track)
@@ -1307,10 +1381,10 @@ def completed_event(title, text, today, context_year, published, shared=""):
             date = publication_date(
                 f"{year}-{MONTHS[month]:02d}-{int(day):02d}"
             )
-            return bool(date and date < today and not re.search(
+            return date if date and date < today and not re.search(
                 r"\b(?:candidaturas|inscricoes|prazo|ate \d+ de)\b",
                 text[ends[0].end():],
-            ))
+            ) else False
     event = re.search(
         r"webinar|seminario|workshop|conferencia|oficina|sessao|summit",
         heading,
@@ -1327,6 +1401,27 @@ def completed_event(title, text, today, context_year, published, shared=""):
         text,
     ):
         return False
+    if "summit" in heading and "voluntariado" in heading:
+        period = re.search(
+            r"\bo evento decorre de \d{1,2} a (\d{1,2}) de ([a-z]+)"
+            r"(?: de (20\d{2}))?\b", text
+        )
+        if period and period[2] in MONTHS:
+            years.update(re.findall(r"\bsummit (20\d{2})\b", text))
+            year = period[3]
+            if not year and published and years == {published[:4]}:
+                year = published[:4]
+            if not year or (years and years != {year}):
+                return False
+            end = publication_date(
+                f"{year}-{MONTHS[period[2]]:02d}-{int(period[1]):02d}"
+            )
+            if end and end < today and not re.search(
+                rf"\b(?:nova edicao|nova sessao|novo prazo|{REOPENING})\b|"
+                rf"{AMENDMENT}", text
+            ):
+                return end
+            return False
     dates = event_dates(heading, event[0], text, context_year, published, years)
     if not dates and shared:
         # A section's own schedule takes precedence over the introduction.
@@ -1335,7 +1430,7 @@ def completed_event(title, text, today, context_year, published, shared=""):
             parent, event[0], shared, context_year, published, years
         )
     if dates:
-        return max(dates) < today
+        return max(dates) if max(dates) < today else False
     if re.search(r"\b(?:promoveu|reuniu|realizou|organizou)\b", heading):
         return True
     if re.search(
