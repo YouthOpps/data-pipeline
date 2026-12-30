@@ -391,19 +391,30 @@ def _page(client, endpoint, page, previous_total, **fields):
     """Check the advertised boundaries before processing a page."""
     query = urllib.parse.urlencode({"per_page": PAGE_SIZE, **fields})
     url = f"{endpoint}?{query}&page={page}"
-    text, headers = client.get(url, inventory=True)
+    try:
+        text, headers = client.get(url, inventory=True)
+    except UnicodeError as error:
+        raise _IncompletePage("Unreadable WordPress response encoding") from error
     try:
         entries = json.loads(text)
+    except ValueError as error:
+        raise _IncompletePage("Unreadable WordPress JSON") from error
+    try:
         total = int(headers["X-WP-Total"])
         pages = int(headers["X-WP-TotalPages"])
-    except (ValueError, KeyError) as error:
-        raise _IncompletePage("Unreadable WordPress inventory") from error
+    except (TypeError, ValueError, KeyError) as error:
+        raise _IncompletePage("Invalid WordPress pagination headers") from error
     if (
-        total < previous_total
+        total < 0
+        or (not total and previous_total)
+        or (endpoint == CATEGORIES and total < previous_total)
         or pages != (total + PAGE_SIZE - 1) // PAGE_SIZE
+        or page > max(1, pages)
         or not isinstance(entries, list)
     ):
-        raise _IncompletePage("Incomplete or changed WordPress inventory")
+        raise _IncompletePage(
+            f"Invalid WordPress page {page}/{pages} with {total} entries"
+        )
     expected = min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE)
     if endpoint == POSTS and len(entries) > expected:
         # Only surplus copies can be removed without hiding a missing ID.
@@ -592,6 +603,38 @@ def _post_facts(client, entries, taxonomy):
     return rows, exclusions
 
 
+def _reconcile(scan, page, total):
+    """Keep the incoming page and revisit only potentially shifted boundaries."""
+    previous = scan["total"]
+    if total < previous:
+        # A removal can shift every offset. Recheck the old prefix after
+        # reading the remaining pages, without replaying the incoming page.
+        print(f"Posts decreased from {previous} to {total}; rechecking offsets.")
+        scan.update(
+            ids=[None] * ((page - 1) * PAGE_SIZE),
+            rows=[], excluded={}, gaps=list(range(1, page)),
+            failed_gaps=0, last_id=0, next_page=page,
+        )
+    elif total > previous and len(scan["ids"]) == previous and previous % PAGE_SIZE:
+        # A recovery response can extend an already visited partial last page.
+        last = scan["next_page"] - 1
+        offset = (last - 1) * PAGE_SIZE
+        removed = set(scan["ids"][offset:])
+        scan["rows"] = [
+            row for row in scan["rows"] if row["native"] not in removed
+        ]
+        for native in removed:
+            scan["excluded"].pop(native, None)
+            scan["excluded"].pop(str(native), None)
+        if last not in scan["gaps"]:
+            scan["gaps"].append(last)
+        scan["ids"][offset:] = [None] * min(PAGE_SIZE, total - offset)
+        scan["last_id"] = max(
+            (i for i in scan["ids"] if i is not None), default=0
+        )
+    scan["total"] = total
+
+
 def get_data(client, scan):
     """Read contiguous pages, then retry gaps once before accepting coverage."""
     if scan["taxonomy"] is None:
@@ -618,17 +661,33 @@ def get_data(client, scan):
             rows, excluded = _post_facts(client, entries, taxonomy)
             if len(entries) != min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE):
                 raise _IncompletePage("Incomplete WordPress posts page")
+            _reconcile(scan, page, total)
+            recovering = page < scan["next_page"]
+            ids = [entry["id"] for entry in entries]
+            offset = (page - 1) * PAGE_SIZE
+            before = scan["ids"][:offset]
+            after = scan["ids"][offset + PAGE_SIZE:]
+            if ids and (
+                ids[0] <= max((i for i in before if i is not None), default=0)
+                or ids[-1] >= min(
+                    (i for i in after if i is not None), default=ids[-1] + 1
+                )
+            ):
+                raise _IncompletePage("Overlapping WordPress post IDs")
         except Blocked:
             raise
         except RuntimeError as error:
             if not total or not _recoverable(error):
                 raise
+            total = max(total, scan["total"])
+            if total > scan["total"]:
+                _reconcile(scan, page, total)
+            pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
             if recovering:
                 print(f"Page {page} unresolved: {error}", flush=True)
                 scan["failed_gaps"] += 1
                 continue
             print(f"Page {page} pending recovery: {error}", flush=True)
-            scan["total"] = total
             scan["gaps"].append(page)
             scan["ids"].extend(
                 [None] * min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE)
@@ -636,8 +695,6 @@ def get_data(client, scan):
             scan["next_page"] += 1
             continue
 
-        offset = (page - 1) * PAGE_SIZE
-        ids = [entry["id"] for entry in entries]
         if recovering:
             scan["gaps"].pop(index)
             scan["ids"][offset : offset + len(ids)] = ids
@@ -646,7 +703,6 @@ def get_data(client, scan):
             scan["next_page"] += 1
         scan["rows"].extend(rows)
         scan["excluded"].update(excluded)
-        scan["total"] = total
         scan["last_id"] = max(scan["last_id"], ids[-1] if ids else 0)
     print(
         f"Read {len(scan['ids'])} posts. "
