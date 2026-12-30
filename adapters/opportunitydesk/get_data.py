@@ -956,25 +956,24 @@ def _roundup(title, article, link, diagnostics):
     """Require distinct listings or application paths within a collection."""
     collection = _COLLECTION.search(title)
     pair = collection and collection["count"] == "2"
+    group = r"(?:roles|positions|tracks|jobs|places|programs|opportunities|internships|events)"
+    awards = re.search(r"\b(?:fellowships|scholarships|grants|awards)\b", title, re.I)
+    if awards:
+        group = r"(?:fellowships|scholarships|grants|awards)"
     common_terms = (
-        r"(?:roles|positions|tracks) (?:share|use) "
+        rf"{group} (?:share|use) "
         r"(?:(?:the )?same |a single |one |a common |a shared |an? )?"
         r"(?:application(?: form| process| portal)?|deadline|recruitment process"
         r"|selection process|closing date)\b")
     shared = any(re.search(
         r"\b(?:(?:single|one|common|shared) application (?:form )?|deadline )"
         r"for all (?:listed |these |of the )?"
-        r"(?:tracks|positions|places|awards|programs|scholarships|opportunities"
-        r"|jobs|internships|events|grants|fellowships)\b"
-        r"|\bapply once for all (?:listed )?(?:roles|positions|tracks|jobs|places"
-        r"|awards|scholarships|programs|opportunities)\b"
-        rf"|\ball {common_terms}",
+        rf"{group}\b"
+        rf"|\bapply once for all (?:listed )?{group}\b"
+        rf"|\b(?:all|the) {common_terms}",
         line, re.I) for line in article.blocks)
-    if shared:
-        return None, "shared terms"
-    if _event_roundup(title, article.blocks):
-        return "independently dated events", None
-    if not collection:
+    events = _event_roundup(title, article.blocks)
+    if not collection and not events:
         return None, None
     source = urlsplit(link)
     names = set()
@@ -1013,10 +1012,27 @@ def _roundup(title, article, link, diagnostics):
     diagnostics.update(targets=len(targets))
     if len(targets) >= 2 and len(sections) >= 2:
         return "separate applications", None
+    if awards and collection and collection["count"]:
+        # A track note within one award is local. A standalone instruction
+        # after the final numbered award can govern the entire programme.
+        last = re.compile(rf"^{collection['count']}[.)]\s+")
+        closing = False
+        for line in article.blocks:
+            if re.match(r"^\d+[.)]\s+", line):
+                closing = bool(last.match(line))
+            elif closing and re.fullmatch(
+                    r"(?:submit )?(?:one|single|shared|common) application"
+                    r"(?: form)? for all (?:listed )?tracks[.!]?", line, re.I):
+                shared = True
+    # A group's shared terms may follow the list. A statement within one
+    # listing cannot override distinct application destinations elsewhere.
+    if shared:
+        return None, "shared terms"
+    if events:
+        return "independently dated events", None
     if pair and any(re.search(
             r"\b(?:(?:one application (?:form )?|apply once) for (?:both|either)"
-            r"|hiring for both) (?:listed )?(?:roles|positions|tracks|jobs|places"
-            r"|awards|scholarships|programs|opportunities)\b"
+            rf"|hiring for both) (?:listed )?{group}\b"
             rf"|\bboth {common_terms}",
             line, re.I) for line in article.blocks):
         return None, "shared terms for both entries"
