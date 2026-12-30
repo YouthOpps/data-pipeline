@@ -47,7 +47,12 @@ can overlap and omit uncategorized posts. Both inventories
 require complete pages and unique IDs. A surplus identical copy on one page
 counts once. Conflicting copies or too few distinct posts leave a coverage
 gap. Appended posts can increase the total
-when strictly increasing IDs reconcile with the terminal count. Missing pages
+when strictly increasing IDs reconcile with the terminal count. If a
+recovery response extends a partial final page, the collector rechecks
+that page. A complete page advertising fewer posts can signal a removal
+and shifted offsets. The collector keeps that page, reads the remaining
+pages and rechecks earlier offsets against the new inventory. Overlapping
+IDs leave a gap. Missing pages
 or articles invalidate the scan. Edits that preserve counts can occur during
 a crawl.
 
