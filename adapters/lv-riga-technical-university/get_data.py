@@ -694,8 +694,8 @@ CLOSING = (
     r"(?:application deadline|apply by|submit(?:ted)? by|deadline for applications)"
     r"\s*(?:is|:)?\s*(?P<day>[A-Za-z]+ \d{1,2},? \d{4}|\d{1,2} [A-Za-z]+ \d{4}|\d{4}-\d{2}-\d{2})"
     r"(?:\s*(?:at|,)?\s*(?P<clock>\d{1,2}[:.]\d{2})(?:\s*(?P<ampm>AM|PM))?"
-    r"\s*\(?(?P<zone>Riga(?: time)?|Latvia(?:n)? time|Europe/Riga|EEST|EET|UTC|GMT|Z|"
-    r"(?:UTC|GMT)?\s*[+-]\d{1,2}(?::?\d{2})?)?\)?)?"
+    r"\s*\(?(?P<zone>Riga(?: time)?|Latvia(?:n)? time|Europe/Riga|EEST|EET|"
+    r"(?:UTC|GMT)?\s*[+-]\d{1,2}(?::?\d{2})?|UTC|GMT|Z)?\)?)?"
 )
 
 
