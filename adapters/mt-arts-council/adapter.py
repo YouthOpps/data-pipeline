@@ -481,6 +481,21 @@ def save_budget(state):
     journal_commit(state)
 
 
+def next_start(state, starts, now, inventory):
+    return max(
+        now,
+        state["not_before"],
+        state["completed_at"] + state["interval"],
+        starts[-1] + state["interval"] if starts else 0,
+        starts[-5] + 60 if len(starts) >= 5 else 0,
+        (
+            state["inventory_completed_at"] + state["page_interval"]
+            if inventory
+            else 0
+        ),
+    )
+
+
 def pace(inventory=False):
     """Keep real starts within durable physical and inventory-page limits."""
     if ACCESS_HOLD:
@@ -500,18 +515,7 @@ def pace(inventory=False):
                 "Retained embargo requires a later ordinary attempt", "access"
             )
         starts = [v for v in state["starts"] if v > now - 60]
-        target = max(
-            now,
-            state["not_before"],
-            state["completed_at"] + state["interval"],
-            starts[-1] + state["interval"] if starts else 0,
-            starts[-5] + 60 if len(starts) >= 5 else 0,
-            (
-                state["inventory_completed_at"] + state["page_interval"]
-                if inventory
-                else 0
-            ),
-        )
+        target = next_start(state, starts, now, inventory)
         if target + 120 > time.time() + (_PHASE_END - time.monotonic()):
             raise AdapterError(
                 "Retained publisher backoff exceeds phase budget", "access"
@@ -598,7 +602,7 @@ def redirect_target(current, location, publisher):
     return destination
 
 
-def transport_bytes(
+def request_bytes(
     url,
     method="GET",
     headers=None,
@@ -633,102 +637,107 @@ def transport_bytes(
                 file=sys.stderr,
                 flush=True,
             )
-        try:
-            if publisher:
-                journal_preopener()
-            response = _OPENER.open(request, timeout=request_timeout(publisher))
-        except urllib.error.HTTPError as error:
-            response = error
-        except (urllib.error.URLError, OSError) as error:
-            if publisher:
-                raise publisher_transport_error(error, current) from None
-            raise
-        with response:
-            status = response.status
-            response_headers = response.headers
-            retry = response.headers.get("Retry-After")
-            if publisher:
-                record_retry_after(retry, rate_limited=status == 429)
-            if publisher and status == 429:
-                with locked_budget():
-                    state = load_budget()
-                    state["rate_failures"] += 1
-                    state["not_before"] = max(
-                        state["not_before"],
-                        time.time()
-                        + 1800 * 2 ** min(state["rate_failures"] - 1, 20),
-                    )
-                    state["interval"] = max(24, state["interval"] * 2)
-                    state["page_interval"] = max(60, state["page_interval"] * 2)
-                    state["observed_at"] = time.time()
-                    save_budget(state)
-                raise AdapterError(
-                    "Publisher rate limited; adaptive embargo retained",
-                    "access",
-                    status,
-                )
-            challenge = (
-                response_headers.get("cf-mitigated", "").lower() == "challenge"
-            )
-            if publisher and (status in (401, 403, 407, 451, 511) or challenge):
-                with locked_budget():
-                    state = load_budget()
-                    state["blocked"] = True
-                    state["observed_at"] = time.time()
-                    save_budget(state)
-                refused = urllib.parse.urlsplit(current)
-                provenance = urllib.parse.urlunsplit(
-                    (
-                        refused.scheme,
-                        refused.hostname or "",
-                        refused.path,
-                        "",
-                        "",
-                    )
-                )
-                reason = (
-                    "Publisher challenge"
-                    if challenge
-                    else "Publisher refused access"
-                )
-                raise PublisherBlocked(
-                    f"{reason}: HTTP {status}: " + provenance,
-                    "access",
-                    status,
-                )
-            location = response.headers.get("Location")
-            is_redirect = status in (301, 302, 303, 307, 308)
-            if is_redirect:
-                body = b""
-            else:
-                declared = response.headers.get("Content-Length")
-                if declared and (
-                    not declared.isdigit() or int(declared) > byte_limit
-                ):
+        completion = (
+            publisher_completion(current, inventory)
+            if publisher else contextlib.nullcontext()
+        )
+        with completion:
+            try:
+                if publisher:
+                    journal_preopener()
+                response = _OPENER.open(request, timeout=request_timeout(publisher))
+            except urllib.error.HTTPError as error:
+                response = error
+            except (urllib.error.URLError, OSError) as error:
+                if publisher:
+                    raise publisher_transport_error(error, current) from None
+                raise
+            with response:
+                status = response.status
+                response_headers = response.headers
+                retry = response.headers.get("Retry-After")
+                if publisher:
+                    record_retry_after(retry, rate_limited=status == 429)
+                if publisher and status == 429:
+                    with locked_budget():
+                        state = load_budget()
+                        state["rate_failures"] += 1
+                        state["not_before"] = max(
+                            state["not_before"],
+                            time.time()
+                            + 1800 * 2 ** min(state["rate_failures"] - 1, 20),
+                        )
+                        state["interval"] = max(24, state["interval"] * 2)
+                        state["page_interval"] = max(60, state["page_interval"] * 2)
+                        state["observed_at"] = time.time()
+                        save_budget(state)
                     raise AdapterError(
-                        ("Oversized or invalid response length"), ("fetch")
+                        "Publisher rate limited; adaptive embargo retained",
+                        "access",
+                        status,
                     )
-                try:
-                    body = response.read(byte_limit + 1)
-                except (urllib.error.URLError, OSError, IncompleteRead) as error:
-                    if publisher:
-                        raise publisher_transport_error(
-                            error, current
-                        ) from None
-                    raise
-                if (
-                    len(body) > byte_limit
-                    or declared
-                    and len(body) != int(declared)
-                ):
-                    raise AdapterError(
-                        "Incomplete or oversized response", "fetch"
+                challenge = (
+                    response_headers.get("cf-mitigated", "").lower() == "challenge"
+                )
+                if publisher and (status in (401, 403, 407, 451, 511) or challenge):
+                    with locked_budget():
+                        state = load_budget()
+                        state["blocked"] = True
+                        state["observed_at"] = time.time()
+                        save_budget(state)
+                    refused = urllib.parse.urlsplit(current)
+                    provenance = urllib.parse.urlunsplit(
+                        (
+                            refused.scheme,
+                            refused.hostname or "",
+                            refused.path,
+                            "",
+                            "",
+                        )
                     )
-                encoding = response.headers.get("Content-Encoding", "identity")
-                if encoding != "identity":
-                    raise AdapterError(
-                        ("Unsupported response content encoding"), ("fetch")
+                    reason = (
+                        "Publisher challenge"
+                        if challenge
+                        else "Publisher refused access"
                     )
+                    raise PublisherBlocked(
+                        f"{reason}: HTTP {status}: " + provenance,
+                        "access",
+                        status,
+                    )
+                location = response.headers.get("Location")
+                is_redirect = status in (301, 302, 303, 307, 308)
+                if is_redirect:
+                    body = b""
+                else:
+                    declared = response.headers.get("Content-Length")
+                    if declared and (
+                        not declared.isdigit() or int(declared) > byte_limit
+                    ):
+                        raise AdapterError(
+                            ("Oversized or invalid response length"), ("fetch")
+                        )
+                    try:
+                        body = response.read(byte_limit + 1)
+                    except (urllib.error.URLError, OSError, IncompleteRead) as error:
+                        if publisher:
+                            raise publisher_transport_error(
+                                error, current
+                            ) from None
+                        raise
+                    if (
+                        len(body) > byte_limit
+                        or declared
+                        and len(body) != int(declared)
+                    ):
+                        raise AdapterError(
+                            "Incomplete or oversized response", "fetch"
+                        )
+                    encoding = response.headers.get("Content-Encoding", "identity")
+                    if encoding != "identity":
+                        raise AdapterError(
+                            ("Unsupported response content encoding"), ("fetch")
+                        )
         if status in (301, 302, 303, 307, 308):
             if not location or redirect == 5:
                 raise AdapterError(
@@ -2531,39 +2540,34 @@ FUNDING_URL = "https://artscouncilmalta.gov.mt/en/apply-now/"
 OPPORTUNITIES_URL = "https://artscouncilmalta.gov.mt/en/opportunities/"
 
 
-def request_bytes(url, **kwargs):
-    """Retain a completion guard even after HTTP, TLS or body-read failure."""
+def record_completion(state, completed, inventory):
+    state["completed_at"] = max(state["completed_at"], completed)
+    if inventory:
+        state["inventory_completed_at"] = max(
+            state["inventory_completed_at"], completed
+        )
+    state["observed_at"] = max(state["observed_at"], completed)
+
+
+@contextlib.contextmanager
+def publisher_completion(url, inventory):
+    """Persist each physical response, including redirects and failed reads."""
     global _PUBLISHER_GATE_FAILED
-    publisher = kwargs.get("publisher", False)
-    if publisher and _PUBLISHER_GATE_FAILED:
-        raise AdapterError("Publisher completion persistence failed", "access")
     try:
-        return transport_bytes(url, **kwargs)
+        yield
     finally:
-        if publisher:
-            _PUBLISHER_GATE_FAILED = True
-            completed = time.time()
-            with locked_budget():
-                state = load_budget()
-                state["completed_at"] = max(state["completed_at"], completed)
-                if kwargs.get("inventory"):
-                    state["inventory_completed_at"] = max(
-                        state["inventory_completed_at"], completed
-                    )
-                state["observed_at"] = max(state["observed_at"], completed)
-                save_budget(state)
-            _PUBLISHER_GATE_FAILED = False
-            print(
-                json.dumps(
-                    {
-                        "event": "request_complete",
-                        "url": url,
-                        "time": completed,
-                    }
-                ),
-                file=sys.stderr,
-                flush=True,
-            )
+        _PUBLISHER_GATE_FAILED = True
+        completed = time.time()
+        with locked_budget():
+            state = load_budget()
+            record_completion(state, completed, inventory)
+            save_budget(state)
+        _PUBLISHER_GATE_FAILED = False
+        print(
+            json.dumps({"event": "request_complete", "url": url, "time": completed}),
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def canonical_url(value):
@@ -2948,35 +2952,14 @@ def opportunity_archive():
     records, exclusions, count = [], [], 0
     card_error = None
     while True:
-        if url in visited:
-            raise AdapterError("Opportunity pagination cycle", "parse")
         visited.add(url)
         status, _, body = fetch_public(url, inventory=True)
         if status != 200:
             raise AdapterError(f"Opportunity hub HTTP {status}", "fetch", status)
         root = document_root(body.decode("utf-8", "strict"))
-        links = {
-            node.attrs.get("href")
-            for node in root.walk()
-            if "next" in node.attrs.get("rel", "").split()
-        }
-        anchors = [
-            node for node in root.walk()
-            if "data-max-page" in node.attrs or "data-next-page" in node.attrs
-        ]
-        if anchors:
-            anchor = one(anchors, "opportunity pagination")
-            expected_max = page_limit(anchor, len(visited), expected_max)
-            if len(visited) < expected_max:
-                target = anchor.attrs.get("data-next-page")
-                if target or not links:
-                    links.add(target)
-            elif links:
-                raise AdapterError("Conflicting opportunity continuation", "parse")
-        elif links or expected_max is not None:
-            raise AdapterError("Unproven opportunity page coverage", "parse")
-        else:
-            check_loader(root)
+        following, expected_max = opportunity_next(
+            root, url, visited, expected_max
+        )
         try:
             rows, dropped, size = opportunity_cards(root, url)
         except AdapterError as error:
@@ -2987,14 +2970,54 @@ def opportunity_archive():
             records.extend(rows)
             exclusions.extend(dropped)
             count += size
-        if not links:
+        if not following:
             if card_error:
                 raise card_error
             return records, exclusions, count
-        targets = {
-            continuation(url, target, OPPORTUNITIES_URL) for target in links
-        }
-        url = one(list(targets), "opportunity continuation")
+        url = following
+
+
+def opportunity_next(root, url, visited, expected_max):
+    """Distinguish linked pages, native totals and a preloaded grid."""
+    links = set()
+    terminal = False
+    for node in root.walk():
+        if "next" not in node.attrs.get("rel", "").split():
+            continue
+        if "disabled" in node.attrs or node.attrs.get("aria-disabled") == "true":
+            terminal = True
+        else:
+            links.add(node.attrs.get("href"))
+    if terminal and links:
+        raise AdapterError("Conflicting opportunity next links", "parse")
+    anchors = [
+        node for node in root.walk()
+        if "data-max-page" in node.attrs or "data-next-page" in node.attrs
+    ]
+    if anchors:
+        anchor = one(anchors, "opportunity pagination")
+        expected_max = page_limit(anchor, len(visited), expected_max)
+        if len(visited) < expected_max:
+            if terminal:
+                raise AdapterError("Premature opportunity end marker", "parse")
+            target = anchor.attrs.get("data-next-page")
+            if target or not links:
+                links.add(target)
+        elif links:
+            raise AdapterError("Conflicting opportunity continuation", "parse")
+    elif expected_max is not None:
+        raise AdapterError("Missing opportunity pagination metadata", "parse")
+    elif not links and not terminal:
+        if len(visited) > 1:
+            raise AdapterError("Unproven final opportunity page", "parse")
+        check_loader(root)
+    if not links:
+        return None, expected_max
+    targets = {continuation(url, target, OPPORTUNITIES_URL) for target in links}
+    following = one(list(targets), "opportunity continuation")
+    if following in visited:
+        raise AdapterError("Opportunity pagination cycle", "parse")
+    return following, expected_max
 
 
 def continuation(url, target, listing):
