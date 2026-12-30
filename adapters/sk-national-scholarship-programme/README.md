@@ -215,10 +215,13 @@ also applies to redirects.
 
 ### Shared pacing
 
-The collector combines all available verified pacing uploads for each SAIA
-workflow, the latest published timing and both local journals. The backup
-reader checks repository, workflow, branch, attempt, revision, archive digest
-and bounded contents. It skips missing or expired uploads and empty attempts.
+The collector combines the latest verified NSP pacing state, subsequent
+catalogue uploads, published timing and both local journals. A verified NSP
+upload carries a checkpoint for the family state already merged. Without a
+checkpoint the collector uses the latest available verified state per workflow.
+Run activity orders candidates, including reruns of older builds. The reader
+checks repository, workflow, branch, attempt, revision, archive digest and
+bounded contents. It skips missing or expired uploads and empty attempts.
 A missing history starts with the current run. Known delays, unexpired quotas,
 cooldowns and retained refusals take precedence. Hosted startup adds at least
 60 seconds of quiet time. The shared concurrency group serializes the two jobs.

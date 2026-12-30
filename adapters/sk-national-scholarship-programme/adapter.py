@@ -326,7 +326,10 @@ def application_deadlines(text):
             tzinfo=tz,
         )
         dates.add(closing)
-    return dates
+    timed_days = {value.date() for value in dates if value.tzinfo}
+    return {
+        value for value in dates if value.tzinfo or value.date() not in timed_days
+    }
 
 
 @dataclass(frozen=True)
@@ -377,6 +380,30 @@ def applicant_groups(clause, direction):
     return tracks
 
 
+def applicant_clauses(text, phrases):
+    """Carry a closure predicate across a coordinated list of recipients."""
+    for sentence in re.split(r"[;\n!?]|\.(?=\s|$)", text):
+        parts = re.split(
+            rf"((?:,?\s*\b(?:and|but|while|whereas|a|ale|or|alebo)\b|,)\s*)"
+            rf"(?=(?:{phrases}|{CLOSED.pattern})\b)", sentence,
+        )
+        shared = False
+        for index in range(0, len(parts), 2):
+            clause = parts[index].strip()
+            if index and re.search(
+                r"\b(?:but|while|whereas|ale)\b", parts[index - 1]
+            ):
+                shared = False
+            if re.search(r"\b(?:may|can) apply\b", clause):
+                shared = False
+            has_closure = bool(CLOSED.search(clause))
+            if has_closure:
+                shared = bool(
+                    re.match(r"(?:all )?applications are closed for\b", clause)
+                )
+            yield clause, shared or has_closure
+
+
 def application_scope(text, direction):
     """Bind eligibility and closure to the same directional applicant clause."""
     scope = {
@@ -387,15 +414,10 @@ def application_scope(text, direction):
     }
     phrases = "|".join(scope.values())
     text = re.sub(r"\bph\.d\.", "phd", text.casefold())
-    clauses = re.split(
-        rf"[;\n!?]|\.(?=\s|$)|(?:,?\s*\b(?:and|but|while|whereas|a|ale|or|alebo)\b"
-        rf"|,)\s*"
-        rf"(?=(?:{phrases}|{CLOSED.pattern})\b)", text,
-    )
     tracks, closed, directions = set(), set(), set()
     unscoped = False
     all_closed = False
-    for clause in clauses:
+    for clause, is_closed in applicant_clauses(text, phrases):
         sides = {
             key for key, pattern in scope.items()
             if re.search(rf"\b(?:{pattern})\b", clause)
@@ -403,7 +425,7 @@ def application_scope(text, direction):
         if len(sides) > 1:
             raise AdapterError("Ambiguous NSP mobility direction")
         directions.update(sides)
-        if not sides and CLOSED.search(clause):
+        if not sides and is_closed:
             statement = clause.strip()
             if any(applicant_groups(statement, side) for side in scope):
                 raise AdapterError("Closure without mobility direction")
@@ -423,7 +445,7 @@ def application_scope(text, direction):
             raise AdapterError("Ambiguous applicant groups")
         groups = applicant_groups(clause, direction)
         tracks.update(groups)
-        if CLOSED.search(clause):
+        if is_closed:
             if not groups or re.search(r"\b(?:may|can) apply\b", clause):
                 raise AdapterError("Missing affected applicant groups")
             closed.update(groups)
@@ -503,11 +525,13 @@ def paired_rounds(incoming, outgoing):
     return rounds
 
 
-def discover_links(root, url, news_path, anchors, pending, seen, listing, candidates):
+def discover_links(
+    root, url, news_path, anchors, pending, seen, listing, candidates, next_links
+):
     """Queue independent links before parsing this page's facts."""
     current = urllib.parse.urlsplit(url).path.rstrip("/")
     canonical = url
-    repeated = False
+    next_targets = set()
     for target, link in links(root, url):
         target, fragment = urllib.parse.urldefrag(target)
         path = urllib.parse.urlsplit(target).path
@@ -521,8 +545,8 @@ def discover_links(root, url, news_path, anchors, pending, seen, listing, candid
             if target not in seen:
                 pending[target] = listing
             continue
-        if "next" in rel and target in seen:
-            repeated = True
+        if "next" in rel:
+            next_targets.add(target)
         pagination = "next" in rel or (listing and link.text().strip().isdigit())
         inventory = pagination or path.rstrip("/").endswith(news_path)
         main = "/main/" in path and (
@@ -538,8 +562,15 @@ def discover_links(root, url, news_path, anchors, pending, seen, listing, candid
             continue
         if news_path in path or inventory or fragment in anchors or main or candidate:
             pending[target] = inventory or pending.get(target, False)
-    if repeated:
-        raise AdapterError("Repeated NSP inventory cursor")
+    if len(next_targets) > 1:
+        raise AdapterError("Ambiguous NSP inventory cursor")
+    if next_targets:
+        next_links[url] = next_targets.pop()
+        cursor = next_links[url]
+        while cursor in next_links:
+            if cursor == url:
+                raise AdapterError("Repeated NSP inventory cursor")
+            cursor = next_links[cursor]
     return canonical
 
 
@@ -547,6 +578,7 @@ def read_direction(home, direction, news_path, previous):
     """Discover conditions and dated notices from navigation and news pages."""
     anchors = {track[2] for track in TRACKS if track[0] == direction}
     pending = {home: True}
+    next_links = {}
     seen, notices, gaps = set(), {}, []
     unreadable, verified = {}, set()
     candidates, excluded = set(), set()
@@ -560,7 +592,8 @@ def read_direction(home, direction, news_path, previous):
         try:
             root, complete = page(url, inventory)
             canonical = discover_links(
-                root, url, news_path, anchors, pending, seen, inventory, candidates
+                root, url, news_path, anchors, pending, seen, inventory,
+                candidates, next_links,
             )
             if not complete:
                 raise AdapterError("Incomplete publisher document")
@@ -922,7 +955,6 @@ _ROBOTS = {}
 _RUN_STARTED = time.monotonic()
 _STATE_TRUSTED = False
 _COLLECTION_LOCK = None
-_FAMILY_SOURCES = {SOURCE_ID, "sk-study-in-slovakia"}
 
 
 def utc_now():
@@ -2137,12 +2169,12 @@ def github_pages(path, key):
         page_number += 1
 
 
-def family_backup(source):
-    """Merge all verified uploads, including earlier runs with later attempts."""
-    combined = None
+def backup_runs(source):
+    """Order eligible runs by activity, including reruns of older builds."""
     repository = int(os.environ["GITHUB_REPOSITORY_ID"])
     path = f".github/workflows/fetch-{source}.yml"
     runs = f"/actions/workflows/fetch-{source}.yml/runs?branch=main"
+    candidates = []
     for run in github_pages(runs, "workflow_runs"):
         if (run.get("path") != path or run.get("head_branch") != "main"
                 or run.get("event") not in ("push", "workflow_dispatch", "schedule")
@@ -2150,9 +2182,20 @@ def family_backup(source):
                 or (run.get("head_repository") or {}).get("id") != repository):
             continue
         completed = run["run_attempt"] - (run["status"] != "completed")
-        if not completed:
-            continue
-        run_id = run["id"]
+        if completed:
+            updated = datetime.fromisoformat(run["updated_at"]).timestamp()
+            candidates.append((updated, run["id"], completed, run["head_sha"]))
+    return sorted(candidates, reverse=True)
+
+
+def family_backup(source, checkpoint=0):
+    """Read the latest verified state and uploads since an NSP checkpoint."""
+    combined = None
+    coverage = 0
+    repository = int(os.environ["GITHUB_REPOSITORY_ID"])
+    for updated, run_id, completed, head in backup_runs(source):
+        if updated < checkpoint:
+            break
         artifacts = github_pages(f"/actions/runs/{run_id}/artifacts", "artifacts")
         for artifact in artifacts:
             name, _, suffix = artifact["name"].rpartition("-")
@@ -2161,14 +2204,21 @@ def family_backup(source):
                     or artifact["expired"] or owner.get("head_branch") != "main"
                     or owner.get("repository_id") != repository
                     or owner.get("head_repository_id") != repository
-                    or owner.get("head_sha") != run["head_sha"]
+                    or owner.get("head_sha") != head
                     or owner.get("id") != run_id or not 1 <= int(suffix) <= completed):
                 continue
-            identity = (run_id, int(suffix), run["head_sha"], source)
-            state = download_publisher_artifact(identity, artifact)
-            if state is not None:
+            uploaded = datetime.fromisoformat(artifact["created_at"]).timestamp()
+            if uploaded < checkpoint:
+                continue
+            identity = (run_id, int(suffix), head, source)
+            backup = download_publisher_artifact(identity, artifact)
+            if backup is not None:
+                state, through = backup
+                coverage = max(coverage, through)
                 combined = merge_budget(combined, state) if combined else state
-    return combined
+        if combined and not checkpoint:
+            break
+    return combined, coverage
 
 
 def download_publisher_artifact(identity, artifact):
@@ -2232,7 +2282,14 @@ def download_publisher_artifact(identity, artifact):
             or envelope.get("head_sha") != head
         ):
             raise ValueError("Artifact attempt ownership mismatch")
-        return validate_budget(envelope["state"])
+        state = validate_budget(envelope["state"])
+        checkpoint = (
+            envelope.get("family_checkpoint", 0) if source == SOURCE_ID else 0
+        )
+        uploaded = datetime.fromisoformat(artifact["created_at"]).timestamp()
+        if not numeric(checkpoint) or checkpoint > min(time.time(), uploaded):
+            raise ValueError("Invalid publisher checkpoint")
+        return state, checkpoint
     except Exception:
         raise AdapterError(
             "Exact publisher state artifact unavailable", "access"
@@ -2273,10 +2330,12 @@ def restore_family_state(snapshot):
     if snapshot["files"]:
         own = data_source.read(SOURCE_ID, snapshot, "metadata.json", {})
         incoming = merge_budget(incoming, catalogue_budget(own.get("timing", {})))
-    for source in sorted(_FAMILY_SOURCES):
-        state = family_backup(source)
-        if state is not None:
-            incoming = merge_budget(incoming, state)
+    own_state, checkpoint = family_backup(SOURCE_ID)
+    if own_state:
+        incoming = merge_budget(incoming, own_state)
+    sibling_state, _ = family_backup(sibling, checkpoint)
+    if sibling_state:
+        incoming = merge_budget(incoming, sibling_state)
     files, local = open_budget(SOURCE_URL)
     try:
         combined = merge_budget(local, incoming)
@@ -2320,6 +2379,7 @@ def export_family_state():
             "run_attempt": attempt,
             "head_sha": head,
             "state": budget,
+            "family_checkpoint": time.time(),
         }
         write_budget_output(path, json.dumps(envelope))
 
