@@ -830,6 +830,9 @@ _MULTI_EMPLOYER = re.compile(
     r"|institutions|universities|employers)\b", re.I)
 _DIGEST = re.compile(
     r"\b(?:international|global) job opportunities\b"
+    r"|\bscholarships (?:to study in|for (?:undergraduate|graduate|master(?:'s|s)?|phd)\b)"
+    r"|\binternships (?:and|&) jobs for\b"
+    r"|\b(?:global|international) opportunities (?:for|exclusive to)\b"
     r"|\bopportunities\b.*\b(?:currently|still) open\b"
     r"|\bjob openings\b.*\bworldwide\b"
     r"|\b(?:jobs|job opportunities|internships|fellowships|scholarships"
@@ -933,7 +936,7 @@ def _numbered_collection(title, article, count, targets, labels, diagnostics):
         # other entries. Only the lead can supply that group-level context.
         if re.search(r"\b(?:is|are) (?:hiring|recruiting)\b"
                      r"|\b(?:submit|send) (?:your|their) cv\b"
-                     r"|\bapply once\b(?! for (?:both|either)\b)"
+                     r"|\bapply once\b"
                      r"|\b(?:single|one|same|shared|common) (?:application|deadline"
                      r"|employer|programme|program)\b", " ".join(lead), re.I):
             return False, "recruitment in lead"

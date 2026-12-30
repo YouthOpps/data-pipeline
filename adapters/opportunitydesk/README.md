@@ -100,7 +100,9 @@ title with its employer can identify a listing without the word "job".
 Explicit multi-employer or digest wording, a complete numbered list and
 distinct substantive role or programme headings together can identify a
 roundup even without application links. Digest wording includes opportunities
-currently or still open and worldwide job openings. Recruitment wording
+currently or still open, worldwide job openings, scholarship lists by study
+destination or degree level, internships and jobs for a shared audience,
+and global or international opportunities for a group. Recruitment wording
 before the list can identify a common call. The same wording inside a numbered entry only
 describes that entry. Shared terms and a single employer protect one call.
 One link can belong to one entry.
