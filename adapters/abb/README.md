@@ -34,9 +34,16 @@ Each pass reads identical partition links once. Both sitemap passes and the
 detail scan continue with other permitted URLs after a malformed entry,
 unreadable partition or local request failure when time allows. The client
 retries transient connection errors and server failures with the same pacing.
-After a broken job link, including HTTP 404 or 410, the collector tries
-other advertised URLs for that ID. A malformed entry, unavailable partition or unresolved
-advertised ID fails the scan before publication. Publisher refusals and
+The collector tries other advertised URLs for a broken job link. HTTP 410
+on every alias of the same requisition confirms withdrawal. The closing
+sitemap pass may drop a confirmed closure or a noindex entry. The collector
+retries unresolved details still listed under the same URLs after that pass.
+HTTP 404 alone leaves a detail unresolved. On either error, a header or
+HTML noindex directive takes precedence over withdrawal. The final job
+URL must identify the requested requisition before any page state applies.
+A malformed entry, unavailable
+partition, other candidate change or unresolved advertised ID fails the
+scan before publication. Publisher refusals and
 challenges stop collection.
 A complete scan replaces the source pair atomically. The shared writer
 retains previously published calls as expired for six calendar months
