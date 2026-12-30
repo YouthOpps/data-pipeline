@@ -33,6 +33,22 @@ vacancies as expired through six calendar months after their deadline,
 even if the card disappears. A revised deadline takes precedence.
 The published count includes retained records.
 
+When a card disappears on its closing day, keep its previous revision
+and ID in `pending_expiry` outside the listing. A failed scan preserves
+those references. On a successful refresh, a returning card takes
+precedence. Otherwise the shared retention function uses the original
+record and stamps once the deadline elapses. Withdrawals before the
+closing day and undated withdrawals are excluded.
+
+For [#1246](https://github.com/YouthOpps/data-pipeline/issues/1246),
+the first successful refresh also compares the immutable publications
+immediately before and after the documented loss. Only missing cards
+with a deadline on that refresh's closing day qualify. Subsequent
+refreshes use the recorded pending references. The shared writer reads
+only the referenced identities from this source's published revisions,
+prefers the immediate baseline and applies the same closing-day zone
+and retention window to the complete update.
+
 The daily workflow runs at 14:33 UTC and serializes publisher access.
 The bot checks robots before the listing and applies at least 180 seconds
 after each physical response. Respect stronger waits, rate headers and
