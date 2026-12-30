@@ -2150,6 +2150,58 @@ def contest_support(record, catalogues, documents, prior):
     return matches if len(matches) == 1 else set()
 
 
+def contest_directory(url, children):
+    """Recognize a programme index with a separate child notice."""
+    prefix = url.rstrip("/") + "/"
+    return any(child.startswith(prefix)
+               and re.search(r"/(?:obwieszczenie-o-konkursie|konkurs-\d{4})$",
+                             child) for child in children)
+
+
+def directory_application(main, url, children):
+    """Keep independent prose, excluding linked cards and standalone actions."""
+    cards = set()
+    parents = {child: node for node in main.walk() for child in node.children
+               if isinstance(child, Node)}
+    for anchor in content_anchors(main):
+        link = discovered_link(url, anchor.attrs.get("href", ""))
+        if not link or urllib.parse.urldefrag(link).url not in children:
+            continue
+        cards.add(anchor)
+        node = parents[anchor]
+        while node is not main:
+            classes = node.attrs.get("class", "").split()
+            if (node.tag in ("article", "li", "tr")
+                    or "desc_holder" in classes
+                    or any(name == "card" or name.endswith("-card")
+                           for name in classes)):
+                cards.add(node)
+                break
+            node = parents[node]
+
+    def copy(node):
+        result = Node(node.tag, node.attrs.items())
+        for child in node.children:
+            if isinstance(child, str):
+                result.children.append(child)
+            elif child not in cards and child.tag != "button":
+                if (child.tag == "a" and invitation(child.text())
+                        and not any(isinstance(part, str) and part.strip()
+                                    for part in node.children)):
+                    continue
+                result.children.append(copy(child))
+        return result
+
+    return copy(main)
+
+
+def competition_evidence(content, title):
+    """Use the same application evidence for a page and its named offers."""
+    text = content.text()
+    return bool(application_dates(content) or application_closed("", text)
+                or current_invitation(title, text))
+
+
 def parse_inventory(pages, previous):
     documents, candidates, catalogues, supporting, alternatives = pages
     prior_urls = {item["url"] for item in previous}
@@ -2158,8 +2210,13 @@ def parse_inventory(pages, previous):
     excluded = []
     attachments = set().union(*supporting.values()) if supporting else set()
     card_links = {link for _, links, _ in catalogues for link in links}
+    directories = {}
     supporting_pages = set()
     for _, links, _ in catalogues:
+        for link in links:
+            children = set(links) | supporting.get(link, set())
+            if contest_directory(link, children.intersection(documents)):
+                directories.setdefault(link, set()).update(children - {link})
         notices = {link for link in links
                    if link.endswith("/obwieszczenie-o-konkursie")}
         if notices:
@@ -2214,7 +2271,11 @@ def parse_inventory(pages, previous):
                 raise AdapterError("No current recruitment references")
             continue
         try:
-            content = detail_content(root, url)
+            if url in directories:
+                main = programme_content(root, url)
+                content = directory_application(main, url, directories[url])
+            else:
+                content = detail_content(root, url)
         except AdapterError as error:
             layouts.append(str(error))
             continue
@@ -2237,11 +2298,17 @@ def parse_inventory(pages, previous):
                       else nodes(root, "h1"))
             if not titles and is_rules_page(url):
                 titles = nodes(root, "h1")
-            if not titles or not titles[0].text():
+            if not titles and url in directories:
+                titles = nodes(content, "h2")
+            if titles and titles[0].text():
+                title = titles[0].text()
+            elif url in directories:
+                title = one([label for label, targets, _ in catalogues
+                             if url in targets], "programme catalogue title")
+            else:
                 path = urllib.parse.urlsplit(url).path[:120]
                 layouts.append("Missing title: " + path)
                 continue
-            title = titles[0].text()
         if re.search(
                 r"bieg erasmusa|gala nagród|erasmus\s*days|"
                 r"dzień autorów|europejski tydzień młodzieży",
@@ -2276,6 +2343,9 @@ def parse_inventory(pages, previous):
         if is_news:
             category = news_category(title, text)
         offers = anchored_offers(content)
+        if url in directories:
+            offers = [(anchor, label, offer) for anchor, label, offer in offers
+                      if competition_evidence(offer, label)]
         if offers:
             for anchor, offer_title, offer in offers:
                 record = record_from_content(url + "#" + anchor, offer_title,
@@ -2308,9 +2378,7 @@ def parse_inventory(pages, previous):
                 "publishing call catalogue title",
             )
         if (category == "competitions" and not is_news
-                and not application_dates(content)
-                and not application_closed("", text)
-                and not current_invitation(title, text)):
+                and not competition_evidence(content, title)):
             excluded.append((url, "no current application evidence"))
             continue
         record = record_from_content(canonical, title, content, category)
@@ -2336,7 +2404,10 @@ def parse_inventory(pages, previous):
             if link not in documents:
                 continue
             try:
-                content = detail_content(documents[link], link, supporting=True)
+                if link in directories:
+                    content = programme_content(documents[link], link)
+                else:
+                    content = detail_content(documents[link], link, supporting=True)
             except AdapterError as error:
                 layouts.append(str(error))
                 continue

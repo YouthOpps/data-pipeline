@@ -59,7 +59,11 @@ verification. For missing award rules, require one same-origin overview on
 the current contest card and verify the organiser's nomination or self-application
 instructions. Reject ambiguous alternatives and independent references to
 missing rules. Use current card links for supporting material. Keep the
-historical award hash separately for identity continuity.
+historical award hash separately for identity continuity. Treat a catalogue
+target with a discovered child notice or annual contest as a programme
+directory. Read the child separately. Exclude child cards and standalone
+action links from the directory's own application evidence and dates. Use
+the full programme content when attaching supporting information.
 Other unresolved
 details fail the refresh and preserve the previous pair.
 
