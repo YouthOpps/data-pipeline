@@ -830,6 +830,8 @@ _MULTI_EMPLOYER = re.compile(
     r"|institutions|universities|employers)\b", re.I)
 _DIGEST = re.compile(
     r"\b(?:international|global) job opportunities\b"
+    r"|\bopportunities\b.*\b(?:currently|still) open\b"
+    r"|\bjob openings\b.*\bworldwide\b"
     r"|\b(?:jobs|job opportunities|internships|fellowships|scholarships"
     r"|scholarship opportunities)\b.*\b(?:currently open|worldwide"
     r"|around the world|across the world|roundup|digest)\b"
