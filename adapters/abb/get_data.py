@@ -95,8 +95,26 @@ def noindex(headers):
                      re.I)
 
 
-class ExcludedJob(Exception):
-    """An unavailable job URL explicitly forbids indexing."""
+class JobUnavailable(Exception):
+    """A final job URL confirms an exclusion or withdrawal."""
+
+
+def check_job_response(key, url, status, headers, body):
+    """Verify the final job identity before interpreting any page state."""
+    match = JOB_PATH.fullmatch(urlsplit(url).path)
+    if not match or match[1] != key:
+        raise ValueError(f"Redirected to another ABB job for {key}")
+    if status == 200:
+        return
+    if noindex(headers):
+        raise JobUnavailable("noindex")
+    parsed = RobotsMarkup()
+    parsed.feed(body.decode("utf-8", errors="replace"))
+    parsed.close()
+    if parsed.noindex:
+        raise JobUnavailable("noindex")
+    if status == 410:
+        raise JobUnavailable("closed")
 
 
 class Careers(Client):
@@ -104,6 +122,7 @@ class Careers(Client):
 
     def __init__(self):
         super().__init__(WEBSITE_URL)
+        self.requested_job = None
         self.limiter = Pacing()
         # The shared wait must fit the remaining Actions job window.
         self.limiter.collect_until = time.monotonic() + 6 * 3600
@@ -114,6 +133,14 @@ class Careers(Client):
             self.limiter.physical_gap, self.rules.delay)
         self.limiter.retry_at = max(
             self.limiter.retry_at, time.time() + self.rules.delay)
+
+    def get(self, url, inventory=False):
+        # The shared client calls _request for each redirect hop.
+        self.requested_job = None if inventory else canonical_job(url)[0]
+        try:
+            return super().get(url, inventory)
+        finally:
+            self.requested_job = None
 
     def _request(self, url, inventory):
         path = urlsplit(url).path
@@ -166,9 +193,9 @@ class Careers(Client):
                             raise ValueError(f"Invalid gzip at {path}") from error
                     if challenge(body, status):
                         raise Blocked(f"Publisher challenge at {path}")
-                    if (not inventory and status in (404, 410)
-                            and JOB_PATH.fullmatch(path) and noindex(headers)):
-                        raise ExcludedJob
+                    if self.requested_job and status in (200, 404, 410):
+                        check_job_response(
+                            self.requested_job, url, status, headers, body)
                 if attempt or not (status == 429 or 500 <= status < 600):
                     return status, headers, body
             finally:
@@ -276,15 +303,18 @@ def candidate_jobs(jobs, previous=()):
 def fetch_documents(client, candidates, errors, inventory=False):
     documents = {}
     for key, urls in candidates.items():
+        gone = 0
         for url in urls:
             try:
                 response = client.get(url, inventory=inventory)
                 documents[key] = response if inventory else parse_detail(
                     key, *response)
                 break
-            except ExcludedJob:
-                documents[key] = (None, "noindex")
-                break
+            except JobUnavailable as error:
+                if str(error) == "noindex":
+                    documents[key] = (None, "noindex")
+                    break
+                gone += 1
             except Blocked:
                 raise
             except (OSError, HTTPException, RuntimeError, ValueError,
@@ -295,37 +325,55 @@ def fetch_documents(client, candidates, errors, inventory=False):
                     raise
                 print(key, type(error).__name__)
         else:
-            errors.append(f"Unavailable ABB document {key}")
+            if gone == len(urls):
+                documents[key] = ({"closed": True}, "closed")
+            else:
+                errors.append(f"Unavailable ABB document {key}")
     return documents
 
 
-class PostingMarkup(HTMLParser):
-    """Read canonical links, robots directives and JSON-LD."""
+class RobotsMarkup(HTMLParser):
+    """Read HTML indexing directives without requiring valid job data."""
 
     def __init__(self):
         super().__init__(convert_charrefs=False)
-        self.parts = None
-        self.postings = []
-        self.canonicals = []
         self.noindex = False
-        self.closed = False
 
     def handle_starttag(self, tag, attrs):
         values = dict(attrs)
-        if values.get("ph-page-state") == "expired":
-            self.closed |= "hide" not in values.get("class", "").split()
-        if tag == "script" and values.get(
-                "type", "").casefold() == "application/ld+json":
-            self.parts = []
-        elif (tag == "link"
-              and "canonical" in values.get("rel", "").casefold().split()):
-            self.canonicals.append(values.get("href"))
-        elif tag == "meta" and values.get("name", "").casefold() in {
+        if tag == "meta" and (values.get("name") or "").casefold() in {
                 "robots", "youthoppsbot", "youthopps"
         }:
-            directives = re.split("[,;\\s]+",
-                                  values.get("content", "").casefold())
+            content = values.get("content")
+            if not content or not content.strip():
+                raise ValueError("Missing ABB robots directive")
+            directives = re.split("[,;\\s]+", content.casefold())
             self.noindex |= bool({"noindex", "none"}.intersection(directives))
+
+
+class PostingMarkup(RobotsMarkup):
+    """Read canonical links, robots directives and JSON-LD."""
+
+    def __init__(self):
+        super().__init__()
+        self.parts = None
+        self.postings = []
+        self.canonicals = []
+        self.closed = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "meta":
+            super().handle_starttag(tag, attrs)
+            return
+        values = dict(attrs)
+        if values.get("ph-page-state") == "expired":
+            self.closed |= "hide" not in (values.get("class") or "").split()
+        if tag == "script" and (values.get(
+                "type") or "").casefold() == "application/ld+json":
+            self.parts = []
+        elif (tag == "link"
+              and "canonical" in (values.get("rel") or "").casefold().split()):
+            self.canonicals.append(values.get("href"))
 
     def handle_data(self, value):
         if self.parts is not None:
@@ -349,10 +397,12 @@ class PostingMarkup(HTMLParser):
 
 
 def parse_detail(key, document, headers):
+    if noindex(headers):
+        return None, "noindex"
     parsed = PostingMarkup()
     parsed.feed(document)
     parsed.close()
-    if parsed.noindex or noindex(headers):
+    if parsed.noindex:
         return None, "noindex"
     closed = parsed.closed
     # ABB also exposes the current requisition state in its page data.
@@ -442,17 +492,29 @@ def reconcile(candidates, documents):
     return postings
 
 
+def check_inventory(candidates, confirmed, documents, errors):
+    """Allow only confirmed withdrawals to disappear between passes."""
+    expected = {key: urls for key, urls in candidates.items()
+                if key in confirmed or key not in documents
+                or documents[key][1] not in {"closed", "noindex"}}
+    if expected != confirmed:
+        errors.append("Discovery inventory changed during collection")
+    return {key: urls for key, urls in candidates.items()
+            if key not in documents and confirmed.get(key) == urls}
+
+
 def get_data(client, previous=()):
     client.check_robots(client.check_access())
     errors = []
     pages = collect_catalog(client, client.get(SOURCE_URL, True)[0], errors)
     candidates = candidate_jobs(inventory(pages, errors), previous)
-    documents = fetch_documents(client, candidates, errors)
+    documents = fetch_documents(client, candidates, [])
     closing = collect_catalog(client, client.get(SOURCE_URL, True)[0], errors)
     if pages.keys() != closing.keys():
         errors.append("ABB sitemap partitions changed")
-    if candidates != candidate_jobs(inventory(closing, errors), previous):
-        errors.append("Discovery inventory changed during collection")
+    confirmed = candidate_jobs(inventory(closing, errors), previous)
+    retry = check_inventory(candidates, confirmed, documents, errors)
+    documents.update(fetch_documents(client, retry, errors))
     if errors:
         raise RuntimeError(f"Incomplete ABB scan ({len(errors)}): {errors[0]}")
     return reconcile(candidates, documents)
