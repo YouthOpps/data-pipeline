@@ -84,6 +84,9 @@ class Budget(RateLimit):
             self.inventory_at = now
         self.retry_at = max(self.retry_at, now + self.physical_gap,
                             now + self.robots_delay)
+        # A fresh runner cannot reuse the previous job's monotonic clock.
+        if self.quota_interval and self.quota_until > now:
+            self.retry_at = max(self.retry_at, now + self.quota_interval)
 
 
 def transient(error):
