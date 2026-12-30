@@ -5,7 +5,6 @@ import contextlib
 import signal
 import threading
 import email.utils
-import fcntl
 import html
 import os
 import pathlib
@@ -77,6 +76,10 @@ class ScopeError(ValueError):
     """Unreviewed or unresolved evidence must not authorize requests."""
 
 
+class AccessBlocked(ScopeError):
+    """An explicit publisher refusal or a verified access challenge."""
+
+
 def require(condition, message):
     if not condition:
         raise ScopeError(message)
@@ -88,7 +91,7 @@ def failure_details(error):
     if re.fullmatch(r'[A-Za-z][A-Za-z0-9_]{0,63}', kind) is None:
         kind = 'Exception'
     message = 'External exception details withheld'
-    if type(error) is ScopeError:
+    if type(error) in (ScopeError, AccessBlocked):
         value = str(error)
         secrets = [
             os.environ.get(name, '')
@@ -103,7 +106,7 @@ def failure_details(error):
 
 
 def report_failure(stage, error, transport=None, *, request=None):
-    """One bounded JSON stderr line; stdout remains the native result only."""
+    """One bounded JSON stderr line."""
     report = {
         'event': 'refresh_failed',
         'stage': stage,
@@ -260,6 +263,10 @@ def validate(state):
 def admit(state, url, method='GET'):
     """Only literal observed public Workday routes; corporate remains denied."""
     validate(state)
+    if any(event['kind'] in {'content_refusal', 'visible_refusal',
+                             'robots_disallow'} for event in state['events']):
+        check_access_hold(state)
+        raise AccessBlocked('Retained publisher refusal')
     require(not state['pending'], 'Unresolved physical transaction')
     require(not state['events'], 'New or unattributed refusal remains global')
     require(type(url) is str and method == 'GET', 'Only public GET admitted')
@@ -320,6 +327,8 @@ class PrivateJournal:
     """Identity-bound private journal draft; disposable-directory controls only."""
 
     def __init__(self, directory):
+        import fcntl
+
         self.os = os
         self.stat = stat
         self.directory = directory
@@ -439,7 +448,6 @@ class PrivateJournal:
 
 USER_AGENT = 'YouthOppsBot/1.0 (+https://youthopps.org/bot/)'
 _OWNED_ALARM = None
-_LOCAL_COORDINATION_GUARD = None
 
 
 class Transport:
@@ -648,7 +656,7 @@ class Transport:
                         self.journal.save(state)
                         state['pending'] = False
                         self.journal.save(state)
-                        raise ScopeError('Retained robots denial')
+                        raise AccessBlocked('Retained robots denial')
                 self.wait(prior, inventory)
                 started = self.time.time()
                 state['observed_at'] = started
@@ -743,9 +751,13 @@ class Transport:
                                        self.time.time())
                         self.journal.save(state)
                         assessed = True
-                        raise ScopeError('Visible publisher refusal retained')
+                        raise AccessBlocked('Visible publisher refusal retained')
                     require(not challenge,
                             'Unrecognized publisher challenge remains pending')
+                    if status in (401, 403, 451):
+                        assessed = True
+                        raise AccessBlocked(
+                            f'Publisher refused access HTTP {status}')
                     if status == 429:
                         assessed = True
                         raise ScopeError(
@@ -1286,349 +1298,8 @@ def collect_body(transport, previous=()):
     return validate_records(records, allow_empty=True)
 
 
-LOCAL_SEED_MACHINE_SHA256 = '11463ef315e49ed08fa5dcf991991d21efa26dfe0b3fff9a3b5d75d93ec973ab'
-LOCAL_STATE_DIRECTORY = '/workspace/work/pladis379-family-state'
-LOCAL_ATTEMPT_CONTINUATION = {
-    'schema':
-        1,
-    'attempt':
-        4,
-    'family':
-        'research-yildiz-pladis',
-    'revision':
-        'pladis379-retained-attempt4-native-v1',
-    'purpose':
-        'native',
-    'previous_state_sha256':
-        '285fde3c5f98827eba000b31ada328184e02ff0ab5d90e281450c826ef7de1c2',
-    'previous_claim_sha256':
-        'a9afa29ab1ea9cf50f2f68810e939ec8705baeb317d3112972bd4e643d06b21e',
-    'original_claim_sha256':
-        '70ae56037238408bb2d65f703bef4fad3da15af1697a71f3c5be9c83e0c53416',
-    'previous_source_sha256':
-        'cabf6f643f21874d7cb39957cac45490d5f95174c89626e0144837273b129484',
-    'previous_outcome':
-        'full-native: outcome 0; semantic omissions subsequently fixed',
-    'research_claim_sha256':
-        'f1f334b5e7dc3d4bc51039635e95d1f36640edef654219c15c54a988e720c98e',
-    'evidence':
-        'https://github.com/YouthOpps/data-pipeline/issues/379#issuecomment-6945488909'
-}
-WORKFLOW_PATH = '.github/workflows/fetch-yildiz-pladis-careers.yml'
-PIPELINE_API = 'https://api.github.com/repos/YouthOpps/data-pipeline'
-
-
-def github_read(path):
-    """Read-only infrastructure, explicitly separate from publisher access."""
-    token = os.environ.get('GITHUB_TOKEN')
-    require(type(token) is str and token, 'GitHub read token required')
-    require((path == '' or path.startswith('/')) and '\\' not in path,
-            'Unsafe GitHub API path')
-    request = urllib.request.Request(
-        PIPELINE_API + path,
-        headers={
-            'Authorization': 'Bearer ' + token,
-            'Accept': 'application/vnd.github+json',
-            'X-GitHub-Api-Version': '2022-11-28',
-            'User-Agent': USER_AGENT
-        })
-
-    class NoRedirect(urllib.request.HTTPRedirectHandler):
-
-        def redirect_request(self, *args):
-            return None
-
-    guard = _LOCAL_COORDINATION_GUARD
-    require(guard is not None, 'Local coordination requires a fixed phase')
-    opener = urllib.request.build_opener(NoRedirect)
-    with guard.deadline_guard():
-        with opener.open(request, timeout=min(30,
-                                              guard.remaining())) as response:
-            require(response.status == 200, 'GitHub coordination lookup failed')
-            raw = response.read(8388609)
-            require(
-                len(raw) <= 8388608, 'GitHub coordination response too large')
-            return json.loads(raw)
-
-
-def local_coordination(owner):
-    """Bound all initial/recheck API calls together, including body and close."""
-    global _LOCAL_COORDINATION_GUARD
-    require(_LOCAL_COORDINATION_GUARD is None,
-            'Local coordination already active')
-    guard = Transport(None)
-    guard.deadline = min(owner.deadline, time.monotonic() + 120)
-    _LOCAL_COORDINATION_GUARD = guard
-    try:
-        with guard.deadline_guard():
-            return verify_local_coordination()
-    finally:
-        _LOCAL_COORDINATION_GUARD = None
-
-
-def verify_local_coordination():
-    """Prove exact workflow absence or disabled state; no status stub."""
-    repository = github_read('')
-    require(
-        repository.get('full_name') == 'YouthOpps/data-pipeline' and
-        repository.get('default_branch') == 'main',
-        'Wrong authenticated repository')
-    branch = github_read('/branches/main')
-    head = branch.get('commit', {}).get('sha')
-    require(
-        type(head) is str and re.fullmatch('[0-9a-f]{40}', head),
-        'Invalid canonical main head')
-    tree = github_read('/git/trees/' + head + '?recursive=1')
-    require(
-        tree.get('truncated') is False and type(tree.get('tree')) is list,
-        'Incomplete canonical tree')
-    matching_paths = [
-        entry for entry in tree['tree'] if entry.get('path') == WORKFLOW_PATH
-    ]
-    workflows = []
-    page = 1
-    while True:
-        result = github_read('/actions/workflows?per_page=100&page=' +
-                             str(page))
-        items = result.get('workflows')
-        require(
-            type(items) is list and type(result.get('total_count')) is int,
-            'Invalid workflow inventory')
-        workflows.extend(items)
-        if len(workflows) >= result['total_count']:
-            require(
-                len(workflows) == result['total_count'],
-                'Workflow inventory changed')
-            break
-        require(items, 'Truncated workflow pagination')
-        page += 1
-    matches = [item for item in workflows if item.get('path') == WORKFLOW_PATH]
-    if matching_paths:
-        require(
-            len(matches) == 1, 'Missing/ambiguous existing workflow identity')
-        workflow_id = matches[0].get('id')
-        require(type(workflow_id) is int, 'Missing exact workflow ID')
-        exact = github_read('/actions/workflows/' + str(workflow_id))
-        require(
-            exact.get('id') == workflow_id and
-            exact.get('path') == WORKFLOW_PATH and
-            exact.get('state') == 'disabled_manually',
-            'Source workflow is not paused')
-        runs = github_read('/actions/workflows/' + str(workflow_id) +
-                           '/runs?per_page=100')
-        require(
-            type(runs.get('workflow_runs')) is list,
-            'Missing exact workflow history')
-        require(
-            all(
-                run.get('status') == 'completed'
-                for run in runs['workflow_runs']),
-            'Source workflow still has an active attempt')
-        # Existing remote attempts require complete owned-artifact restoration,
-        # which this new-source local path intentionally cannot approximate.
-        require(
-            runs.get('total_count') == 0,
-            'Hosted history exists; owned-state restoration required')
-    else:
-        require(not matches, 'Workflow history exists despite absent main path')
-    return head
-
-
-def reviewed_local_continuation():
-    """Only the independently reviewed next attempt may preserve a prior claim."""
-    if LOCAL_ATTEMPT_CONTINUATION is None:
-        return None
-    value = copy.deepcopy(LOCAL_ATTEMPT_CONTINUATION)
-    require(type(value) is dict, 'Invalid local attempt continuation')
-    evidence = value.pop('evidence', '')
-    expected = {
-        'schema':
-            1,
-        'attempt':
-            4,
-        'family':
-            FAMILY,
-        'revision':
-            'pladis379-retained-attempt4-native-v1',
-        'purpose':
-            'native',
-        'previous_state_sha256':
-            '285fde3c5f98827eba000b31ada328184e02ff0ab5d90e281450c826ef7de1c2',
-        'previous_claim_sha256':
-            'a9afa29ab1ea9cf50f2f68810e939ec8705baeb317d3112972bd4e643d06b21e',
-        'original_claim_sha256':
-            '70ae56037238408bb2d65f703bef4fad3da15af1697a71f3c5be9c83e0c53416',
-        'previous_source_sha256':
-            'cabf6f643f21874d7cb39957cac45490d5f95174c89626e0144837273b129484',
-        'previous_outcome':
-            'full-native: outcome 0; semantic omissions subsequently fixed',
-        'research_claim_sha256':
-            'f1f334b5e7dc3d4bc51039635e95d1f36640edef654219c15c54a988e720c98e',
-    }
-    require(
-        type(value.get('schema')) is int and
-        type(value.get('attempt')) is int and value == expected and
-        re.fullmatch(
-            r'https://github\.com/YouthOpps/data-pipeline/issues/379#issuecomment-[1-9][0-9]*',
-            evidence) is not None, 'Unreviewed local attempt continuation')
-    return copy.deepcopy(LOCAL_ATTEMPT_CONTINUATION)
-
-
-def retained_claim(journal, name, expected_sha256):
-    journal.authority()
-    descriptor = os.open(name,
-                         os.O_RDONLY | os.O_NOFOLLOW,
-                         dir_fd=journal.parent)
-    try:
-        info = os.fstat(descriptor)
-        identity = journal.identity(info, False)
-        require(0 < info.st_size <= 8192, 'Unrecognized retained claim size')
-        raw = os.pread(descriptor, info.st_size + 1, 0)
-        require(
-            len(raw) == info.st_size and
-            hashlib.sha256(raw).hexdigest() == expected_sha256,
-            'Retained prior claim changed')
-        current = os.stat(name, dir_fd=journal.parent, follow_symlinks=False)
-        require(
-            journal.identity(current, False) == identity,
-            'Retained prior claim identity changed')
-        return identity
-    finally:
-        os.close(descriptor)
-
-
-def local_attempt_claim(journal, continuation):
-    if continuation is None:
-        require(
-            hashlib.sha256(journal.acknowledged).hexdigest() ==
-            '6ff3fb6d62235e4cfd229b0b59f2b58aed74d94da36bf689656470e829234455',
-            'Initial local state generation is no longer current')
-        return 'native-claim', None
-    state = journal.load()
-    require(
-        hashlib.sha256(journal.acknowledged).hexdigest() ==
-        continuation['previous_state_sha256'],
-        'Prior attempt state generation changed')
-    require(not state['pending'] and not state['events'],
-            'Unresolved restrictions prohibit another local attempt')
-    identities = {}
-    for name, claim_digest in retained_local_claims(continuation):
-        identities[name] = retained_claim(journal, name, claim_digest)
-    return 'local-attempt-4', identities
-
-
-def retained_local_claims(continuation):
-    return (('native-claim', continuation['original_claim_sha256']),
-            ('local-attempt-2', continuation['research_claim_sha256']),
-            ('local-attempt-3', continuation['previous_claim_sha256']))
-
-
-def prepare_local(purpose='native'):
-    """Default-OFF first native handoff; no hosted bootstrap or publication."""
-    require(
-        os.environ.get('GITHUB_ACTIONS') != 'true',
-        'Local native collection cannot run as a hosted job')
-    require(not os.environ.get('DATA_SOURCE_TOKEN'),
-            'Native collection cannot receive publication credentials')
-    reviewed_decision()
-    continuation = reviewed_local_continuation()
-    require(purpose == (continuation['purpose'] if continuation else 'native'),
-            'Local attempt purpose is not independently reviewed')
-    require(
-        type(LOCAL_SEED_MACHINE_SHA256) is str and hashlib.sha256(
-            pathlib.Path('/etc/machine-id').read_bytes()).hexdigest()
-        == LOCAL_SEED_MACHINE_SHA256,
-        'No independently reviewed machine-bound local seed')
-    original_path = pathlib.Path(
-        '/workspace/work/research-yildiz-pladis-state.json')
-    raw = original_path.read_bytes()
-    decode_original(raw)
-    lifecycle = Transport(None)
-    local_coordination(lifecycle)
-    # Installed once by a reviewed local handoff. Runtime never recreates
-    # missing state from old research bytes, including after host/tmp loss.
-    directory = pathlib.Path(LOCAL_STATE_DIRECTORY)
-    require(directory.is_dir(), 'Reviewed local state has not been installed')
-    journal = PrivateJournal(str(directory))
-    try:
-        fcntl.flock(journal.fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        journal.load()
-        claim_name, retained_identity = local_attempt_claim(
-            journal, continuation)
-        # Every local transition is one-shot. Earlier claims remain untouched.
-        # This initial native transition is one-shot. The marker survives every
-        # transport/journal failure and is never automatically cleared. A later
-        # local or hosted handoff requires review of this attempt's exact state.
-        claim_fd = os.open(claim_name,
-                           os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
-                           0o600,
-                           dir_fd=journal.parent)
-        claim = json.dumps(
-            {
-                'held_sha256':
-                    HELD_SHA256,
-                'machine_sha256':
-                    LOCAL_SEED_MACHINE_SHA256,
-                'source_sha256':
-                    hashlib.sha256(pathlib.Path(__file__).read_bytes()
-                                  ).hexdigest()
-            },
-            sort_keys=True).encode()
-        if continuation is not None:
-            payload = json.loads(claim)
-            payload['continuation'] = continuation
-            claim = json.dumps(payload, sort_keys=True).encode()
-        try:
-            require(
-                os.write(claim_fd, claim) == len(claim), 'Short native claim')
-            os.fsync(claim_fd)
-            claim_identity = journal.identity(os.fstat(claim_fd), False)
-            os.fsync(journal.parent)
-        finally:
-            os.close(claim_fd)
-        transport = Transport(journal)
-        transport.deadline = lifecycle.deadline
-        verified_first = False
-
-        def authority():
-            nonlocal verified_first
-            require(original_path.read_bytes() == raw,
-                    'Shared research family provenance changed')
-            journal.authority()
-            if continuation is not None:
-                for name, digest in retained_local_claims(continuation):
-                    require(
-                        retained_claim(journal, name,
-                                       digest) == retained_identity[name],
-                        'Earlier claim identity changed')
-            claim_info = os.stat(claim_name,
-                                 dir_fd=journal.parent,
-                                 follow_symlinks=False)
-            require(
-                journal.identity(claim_info, False) == claim_identity,
-                'Native attempt claim changed')
-            if transport.time.monotonic(
-            ) >= transport.startup_until and not verified_first:
-                local_coordination(transport)
-                verified_first = True
-
-        transport.authority = authority
-        return transport
-    except BaseException:
-        journal.close()
-        raise
-
-
-def collect():
-    transport = prepare_local()
-    try:
-        return collect_body(transport)
-    finally:
-        transport.journal.close()
-
-
 def metadata(records, attempt, previous=None, error=None):
-    """Prepare source status; only a successful atomic commit may publish it."""
+    """Describe the final records on success or the retained records on failure."""
     result = copy.deepcopy(previous) if previous is not None else {
         'source':
             SOURCE,
@@ -1641,20 +1312,25 @@ def metadata(records, attempt, previous=None, error=None):
         'last_success_at':
             None,
     }
-    result.update(last_attempt_at=attempt)
+    result.update(last_attempt_at=attempt, record_count=len(records))
     if error is None:
         validate_records(records, allow_empty=True)
         result.update(status='success',
+                      state='success',
                       message=f'{len(records)} published opportunities',
                       last_success_at=attempt,
                       error=None)
         result.pop('failure_stage', None)
         result.pop('error_type', None)
     else:
+        blocked = isinstance(error, AccessBlocked)
+        message = 'Access blocked' if blocked else 'Refresh failed'
+        details = failure_details(error)
         result.update(status='fail',
-                      message='Refresh failed; last-good data retained',
-                      error=failure_details(error)['message'],
-                      error_type=failure_details(error)['type'],
+                      state='blocked' if blocked else 'failed',
+                      message=f'{message}; last-good data retained',
+                      error=details['message'],
+                      error_type=details['type'],
                       failure_stage='collection')
     return result
 
@@ -2320,10 +1996,6 @@ class OwnedExport:
 
 
 # Exact failed native evidence; this is a restrictive handoff, not recovery.
-CHALLENGE_RUN = 47180620437
-CHALLENGE_HEAD = '53cc99a2aa7d77f4e3f19f2d5cf447f67e7eb8d3'
-CHALLENGE_SOURCE_SHA = (
-    '0125f2cf73038ee04e9d1b74c676965db92b1b4fd7b880d7515792d02864acbf')
 CHALLENGE_STATE_SHA = (
     '79361d55f00688002d86a873bb0249666dc7f81f3a28afd2050f8e8605bb332d')
 CHALLENGE_STATE_BASE64 = (
@@ -2404,109 +2076,28 @@ def reviewed_challenge_state():
     return state
 
 
-def retain_reviewed_challenge(history, state, prior):
-    """Transfer exact failed QA custody; never open the protected service."""
+def check_access_hold(state):
+    # See #540, comment 7389207877. The reviewed receipt survives QA expiry.
+    # A new access decision requires a separately reviewed recovery.
     held = reviewed_challenge_state()
     event = held['events'][-1]
-    if event in state['events']:
-        # A genuine normal owned successor already carries this event. Preserve
-        # all MAX/union fields without depending forever on expiring QA assets.
-        return merge(state, held)
-    require(prior and prior[-1]['run']['id'] == 47061636343 and
-            prior[-1]['run']['run_attempt'] == 1,
-            'Unreviewed normal history after the challenge')
-    http = history.http
-    def guard_qa_custody():
-        workflow = http.api('/actions/workflows/440020605')
-        require(workflow.get('id') == 440020605 and
-                workflow.get('path') ==
-                '.github/workflows/qa-pladis540-native-capacity.yml' and
-                workflow.get('state') == 'disabled_manually',
-                'Challenge QA workflow is not retired')
-        inventory = hosted_pages(http, '/actions/workflows/440020605/runs',
-                                 'workflow_runs')
-        latest = http.api(f'/actions/runs/{CHALLENGE_RUN}')
-        require(len(inventory) == 1 and
-                inventory[0].get('id') == latest.get('id') == CHALLENGE_RUN and
-                type(latest.get('run_attempt')) is int and
-                type(inventory[0].get('run_attempt')) is int and
-                inventory[0].get('run_attempt') == latest['run_attempt'] == 1 and
-                latest.get('head_sha') == CHALLENGE_HEAD and
-                latest.get('workflow_id') == 440020605 and
-                latest.get('status') == 'completed' and
-                latest.get('conclusion') == 'failure',
-                'Unreviewed later challenge QA attempt')
-
-    guard_qa_custody()
-    run = http.api(f'/actions/runs/{CHALLENGE_RUN}/attempts/1')
-    require(run.get('id') == CHALLENGE_RUN and
-            type(run.get('run_attempt')) is int and
-            run.get('run_attempt') == 1 and
-            run.get('head_sha') == CHALLENGE_HEAD and
-            run.get('head_branch') == 'qa/pladis540-native-capacity' and
-            run.get('workflow_id') == 440020605 and
-            run.get('path') ==
-            '.github/workflows/qa-pladis540-native-capacity.yml' and
-            run.get('status') == 'completed' and
-            run.get('conclusion') == 'failure' and
-            run.get('repository', {}).get('full_name') ==
-            PIPELINE_REPOSITORY and
-            run.get('head_repository', {}).get('full_name') ==
-            PIPELINE_REPOSITORY,
-            'Challenge attempt identity changed')
-    jobs = hosted_pages(http, f'/actions/runs/{CHALLENGE_RUN}/attempts/1/jobs',
-                        'jobs')
-    require(len(jobs) == 1, 'Challenge job inventory changed')
-    job = jobs[0]
-    require(job.get('id') == 144518542827 and
-            job.get('run_id') == CHALLENGE_RUN and
-            type(job.get('run_attempt')) is int and
-            job.get('run_attempt') == 1 and
-            job.get('head_sha') == CHALLENGE_HEAD and
-            job.get('head_branch') == 'qa/pladis540-native-capacity' and
-            job.get('name') == 'collect' and
-            job.get('status') == 'completed' and
-            job.get('conclusion') == 'failure',
-            'Challenge job identity changed')
-    began = hosted_timestamp(job.get('started_at'))
-    finished = hosted_timestamp(job.get('completed_at'))
-    current = history.attempt(*history.current, current=True)
-    require(prior[-1]['finished'] <= began <= held['completed'] <= finished
-            <= current['began'],
-            'Challenge chronology changed')
-    require(digest(hosted_contents(http, 'adapters/' + SOURCE + '/adapter.py',
-                                   CHALLENGE_HEAD)) == CHALLENGE_SOURCE_SHA,
-            'Challenge producer changed')
-    artifacts = hosted_pages(http, f'/actions/runs/{CHALLENGE_RUN}/artifacts',
-                             'artifacts')
-    def exact_artifact(identity, expected_digest):
-        matches = [item for item in artifacts if item['id'] == identity]
-        require(len(matches) == 1 and matches[0].get('expired') is False and
-                matches[0].get('digest') == 'sha256:' + expected_digest and
-                matches[0].get('workflow_run', {}).get('id') ==
-                CHALLENGE_RUN and
-                matches[0].get('workflow_run', {}).get('head_sha') ==
-                CHALLENGE_HEAD,
-                'Challenge evidence artifact changed or expired')
-        return matches[0]
-    exact_artifact(
-        15762708770,
-        '2b9c24f80c12f89dca1f210e2e569837d7faa7045b984722cd394b0230960768')
-    owned = exact_artifact(
-        15762818675,
-        '30e5ecc28059ef0f8c74bee315810b75072aa0f9ee96849f5a459466c7e72d46')
-    original = history.artifact({'run': run}, owned)
-    require(digest(canonical(original)) == CHALLENGE_STATE_SHA,
-            'Challenge owned state differs from reviewed bytes')
-    guard_qa_custody()
-    return merge(merge(state, original), held)
+    if event not in state['events']:
+        return
+    observed = datetime.datetime.fromtimestamp(
+        event['observed_at'], datetime.timezone.utc)
+    raise AccessBlocked(
+        f'Workday robots Security Check verified {observed.date()} - '
+        'access paused without a new publisher request')
 
 
 def prepare_hosted(http):
-    seed = reviewed_hosted_handoff()
     history = HostedHistory(http)
+    # Restore authenticates the active job and unions newer restrictions with
+    # the reviewed floor before any workflow or publication writes.
+    seed = merge(reviewed_hosted_handoff(), reviewed_challenge_state())
     state, prior = history.restore(seed)
-    state = retain_reviewed_challenge(history, state, prior)
+    workflow_output(False)
+    owned = OwnedExport()
     prior_queued = copy.deepcopy(history.queued_snapshot)
     # This is a fresh owned local inode restored only from authenticated
     # remote continuity, never a fallback after a local write failure.
@@ -2547,7 +2138,7 @@ def prepare_hosted(http):
                 checked = True
 
         transport.authority = authority
-        return transport, history
+        return transport, history, owned
     except BaseException:
         journal.close()
         raise
@@ -2640,17 +2231,14 @@ def publish_pair(http, snapshot, files):
 def publish():
     """Bound collection and atomic publication within the App token lifetime."""
     require(sys.argv[1:] == ['--publish'], 'Expected --publish')
-    reviewed_hosted_handoff()
     http = HostedHTTP(time.monotonic() + 3300)
-    workflow_output(False)
-    owned = OwnedExport()
     try:
-        transport, history = prepare_hosted(http)
+        transport, history, owned = prepare_hosted(http)
     except Exception as error:
         report_failure('hosted_preparation', error)
         raise ScopeError(
             'Hosted preparation failed; see safe diagnostic') from None
-    snapshot = None
+    previous_meta = None
     stage = 'publication_snapshot'
     attempt = datetime.datetime.now(datetime.timezone.utc).isoformat()
     try:
@@ -2665,6 +2253,8 @@ def publish():
                 previous_meta.get('status') in ('success', 'fail') and
                 previous_meta.get('last_success_at'),
                 'Invalid last-good source metadata')
+        stage = 'access'
+        admit(transport.journal.load(), ORIGIN + '/robots.txt')
         stage = 'collection'
         fresh = collect_body(transport, previous)
         now = datetime.datetime.now(datetime.timezone.utc)
@@ -2683,14 +2273,9 @@ def publish():
         if stage == 'collection':
             stage = getattr(transport, 'collection_stage', stage)
         report_failure(stage, error, transport)
-        if snapshot is not None and snapshot['files']['data.json'] is not None:
+        if previous_meta is not None and stage != 'publication_snapshot':
             try:
-                previous_meta = json.loads(snapshot['files']['metadata.json'])
-                require(
-                    previous_meta.get('source') == SOURCE and
-                    previous_meta.get('last_success_at'),
-                    'Invalid last-good status')
-                status = metadata([], attempt, previous_meta, error)
+                status = metadata(previous, attempt, previous_meta, error)
                 status['failure_stage'] = stage
                 publish_pair(
                     http, snapshot, {
@@ -2700,10 +2285,8 @@ def publish():
                     })
             except Exception as status_error:
                 report_failure('failure_metadata_publication', status_error)
-        raise ScopeError('Refresh failed; last-good data retained') from None
+        raise ScopeError('Refresh failed; see safe diagnostic') from None
     finally:
-        # Valid unresolved/held states are exported too: the next run must stop
-        # on them, not restore a stale settled generation after a new refusal.
         try:
             owned.write(transport.journal, history)
             transport.journal.close()
