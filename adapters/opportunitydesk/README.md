@@ -97,9 +97,11 @@ numbered entries, including entries flattened into one paragraph. The count
 only bounds the entries checked. Distinct entries require separate application
 instructions, separate linked headings or distinct named providers. A role
 title with its employer can identify a listing without the word "job".
-Explicit multi-employer wording, a complete numbered list and distinct
-substantive role headings together can identify a roundup even without
-application links. Shared terms and a single employer protect one call.
+Explicit multi-employer or digest wording, a complete numbered list and
+distinct substantive role or programme headings together can identify a
+roundup even without application links. Recruitment wording before the list
+can identify a common call. The same wording inside a numbered entry only
+describes that entry. Shared terms and a single employer protect one call.
 One link can belong to one entry.
 Repeated links to the same application do not establish separate applications.
 Single-employer recruitment and numbered application steps are insufficient.
@@ -111,7 +113,8 @@ funding amounts and edition years alone cannot establish a roundup. The
 Action reports aggregate exclusions by evidence type and the number of
 retained calls with collection-like titles by reason. Up to 120 previously
 published candidates receive a short public ID and structural counts or a
-placement decision. Explicit job IDs distinguish
+placement decision. Rolling intake diagnostics count invitation statements
+and those explicitly confined to the advertised term. Explicit job IDs distinguish
 application links on a shared path. Tracking parameters are ignored.
 Publisher categories
 and application content identify
