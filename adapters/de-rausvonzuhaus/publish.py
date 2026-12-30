@@ -1,6 +1,6 @@
 """Format the complete inventory and publish the source pair."""
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 import json
 from pathlib import Path
 import sys
@@ -12,42 +12,69 @@ from .get_data import (
 )
 
 
-def closing_day_withdrawals(previous, current, instant):
-    """Find missing date-only calls on their last application day."""
-    day = instant.astimezone(data_source.LATEST_DAY).date().isoformat()
-    return [
-        row for row in previous
-        if row["id"] not in current and row.get("status") != "expired"
-        and row.get("deadline_precision") == "date"
-        and row.get("deadline") == day
-    ]
+def withdrawals(previous, current, instant):
+    """Keep only missing cards with a valid, unelapsed application date."""
+    today = instant.astimezone(data_source.LATEST_DAY).date()
+    ids = []
+    for row in previous:
+        if (row["id"] in current or row.get("status") == "expired"
+                or row.get("deadline_precision") != "date"):
+            continue
+        deadline = row.get("deadline")
+        if not isinstance(deadline, str):
+            continue
+        try:
+            closing = date.fromisoformat(deadline)
+        except ValueError:
+            continue
+        if deadline == closing.isoformat() and closing >= today:
+            ids.append(row["id"])
+    return ids
 
 
-def read_at(revision, name):
-    """Read a known source file at an immutable publication revision."""
-    snapshot = {"head": revision, "files": {name: True}}
-    return data_source.read(SOURCE_ID, snapshot, name, None)
+def recover_references(previous, old, revision, metadata, published=None):
+    """Reconcile a transition against the latest records and saved evidence."""
+    references = {
+        head: list(ids)
+        for head, ids in metadata.get("pending_expiry", {}).items()
+    }
+    known = {row["id"] for row in previous}
+    if published is not None:
+        known.update(row["id"] for row in published)
+    for ids in references.values():
+        known.update(ids)
+    instant = datetime.fromisoformat(metadata["last_success_at"])
+    missing = withdrawals(old, known, instant)
+    if missing:
+        references.setdefault(revision, []).extend(missing)
+    return references
 
 
-def historical_withdrawals():
-    """Recover provenance once from the immutable pair documented in #1246."""
-    before = "6fe394dd8ed412404dd0c5bfdf9acce77b1d704f"
-    after = "8faacea341b54422665029f595181ff4b40d634a"
-    old = read_at(before, "data.json")
-    remaining = read_at(after, "data.json")
-    publication = read_at(after, "metadata.json")
-    instant = datetime.fromisoformat(publication["last_success_at"])
-    missing = closing_day_withdrawals(
-        old, {row["id"] for row in remaining}, instant
+def pending_references(previous, baseline, metadata):
+    """Recover missing history only on the first successful upgrade."""
+    references = metadata.get("pending_expiry", {})
+    if (metadata.get("tracks_withdrawals")
+            or not metadata.get("last_success_at")):
+        return references
+    commits = data_source._github(
+        f"/commits?sha={baseline['head']}&path=datas/{SOURCE_ID}/data.json"
+        "&per_page=2"
     )
-    return {before: [row["id"] for row in missing]} if missing else {}
+    if len(commits) >= 2:
+        revision = commits[1]["sha"]
+        old = data_source._read_records(SOURCE_ID, revision)
+        references = recover_references(previous, old, revision, metadata)
 
-
-def pending_references(previous):
-    """Bootstrap once, then use only the last successful refresh's evidence."""
-    if "pending_expiry" in previous:
-        return previous["pending_expiry"]
-    return historical_withdrawals() if previous.get("last_success_at") else {}
+    # The verified #1249 transition can predate the latest source refresh.
+    before = "8faacea341b54422665029f595181ff4b40d634a"
+    after = "3e0b9ae2dc4f7212aefd4529c09e58c68a3a8dc2"
+    snapshot = {"head": after, "files": {"metadata.json": True}}
+    proof = data_source.read(SOURCE_ID, snapshot, "metadata.json", None)
+    proof["pending_expiry"] = references
+    return recover_references(
+        previous, data_source._read_records(SOURCE_ID, before), before, proof,
+        data_source._read_records(SOURCE_ID, after),
+    )
 
 
 def format_records(cards, previous, attempt):
@@ -103,19 +130,19 @@ def metadata(previous, attempt, state, count, message, timing):
     )
     if "pending_expiry" in previous:
         result["pending_expiry"] = previous["pending_expiry"]
+    if success or previous.get("tracks_withdrawals"):
+        result["tracks_withdrawals"] = True
     return result
 
 
 def pending_expiry(current, previous, history, references, revision, now):
-    """Keep evidence for missing cards only until their closing day ends."""
+    """Keep references outside the listing until renewal or actual expiry."""
     seen = {row["id"] for row in current}
-    waiting = closing_day_withdrawals(previous, seen, now)
+    waiting = withdrawals(previous, seen, now)
     pending = {}
     if waiting:
-        pending[revision] = [row["id"] for row in waiting]
-    remaining = {
-        row["id"] for row in closing_day_withdrawals(history, seen, now)
-    }
+        pending[revision] = waiting
+    remaining = set(withdrawals(history, seen, now))
     for head, ids in references.items():
         if remaining.intersection(ids):
             pending.setdefault(head, []).extend(
@@ -126,7 +153,7 @@ def pending_expiry(current, previous, history, references, revision, now):
 
 def prepare_records(cards, previous, baseline, metadata, attempt):
     """Recover prior identities only after a complete inventory scan."""
-    references = pending_references(metadata)
+    references = pending_references(previous, baseline, metadata)
     history = data_source.retention_records(SOURCE_ID, references)
     prior = data_source.merge_history(previous, history)
     records = format_records(cards, prior, attempt)
