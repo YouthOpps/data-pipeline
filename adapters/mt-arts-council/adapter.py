@@ -55,20 +55,10 @@ CATEGORIES = {
 FAMILY = "youthopps-artscouncilmalta-publisher-v1"
 MIN_RESPONSE_INTERVAL = 12.2
 FAMILY_SOURCES = {"mt-arts-council"}
-_REVIEWED_LOCAL_NOT_BEFORE = 1792070136.1917381
-_REVIEWED_NATIVE_STATE = {
-    "schema": 2,
-    "family": "youthopps-artscouncilmalta-publisher-v1",
-    "observed_at": 1792070119.53849,
-    "not_before": 1792069839.148789,
-    "starts": [1792070073.9316003, 1792070105.28068, 1792070118.2923744],
-    "blocked": False,
-    "interval": 12.1,
-    "page_interval": 30,
-    "rate_failures": 0,
-    "completed_at": 1792070119.53849,
-    "inventory_completed_at": 1792070106.1917381,
-}
+# Both refusals concern the same origin. Only reviewed publisher clearance
+# for robots and the funding inventory can lift this hold (issue #25).
+ACCESS_HOLD = "Arts Council Malta refused robots and funding access (HTTP 403)"
+
 COLLECTION_TIMEOUT = 2100
 RUN_TIMEOUT = 2490
 EXPORT_TIMEOUT = 30
@@ -491,8 +481,25 @@ def save_budget(state):
     journal_commit(state)
 
 
+def next_start(state, starts, now, inventory):
+    return max(
+        now,
+        state["not_before"],
+        state["completed_at"] + state["interval"],
+        starts[-1] + state["interval"] if starts else 0,
+        starts[-5] + 60 if len(starts) >= 5 else 0,
+        (
+            state["inventory_completed_at"] + state["page_interval"]
+            if inventory
+            else 0
+        ),
+    )
+
+
 def pace(inventory=False):
     """Keep real starts within durable physical and inventory-page limits."""
+    if ACCESS_HOLD:
+        raise PublisherBlocked(ACCESS_HOLD, "access", 403)
     if _PUBLISHER_GATE_FAILED:
         raise AdapterError("Publisher completion persistence failed", "access")
     check_deadline()
@@ -508,18 +515,7 @@ def pace(inventory=False):
                 "Retained embargo requires a later ordinary attempt", "access"
             )
         starts = [v for v in state["starts"] if v > now - 60]
-        target = max(
-            now,
-            state["not_before"],
-            state["completed_at"] + state["interval"],
-            starts[-1] + state["interval"] if starts else 0,
-            starts[-5] + 60 if len(starts) >= 5 else 0,
-            (
-                state["inventory_completed_at"] + state["page_interval"]
-                if inventory
-                else 0
-            ),
-        )
+        target = next_start(state, starts, now, inventory)
         if target + 120 > time.time() + (_PHASE_END - time.monotonic()):
             raise AdapterError(
                 "Retained publisher backoff exceeds phase budget", "access"
@@ -590,7 +586,23 @@ def publisher_transport_error(error, url):
     return TransientPublisherError(message, "fetch")
 
 
-def transport_bytes(
+def redirect_target(current, location, publisher):
+    """Reject malformed locations before any destination request."""
+    try:
+        if not location or re.search(r"[\x00-\x20\x7f\\]", location):
+            raise ValueError()
+        destination = urllib.parse.urljoin(current, location)
+        parsed = urllib.parse.urlsplit(destination)
+        if not parsed.hostname or parsed.port == 0:
+            raise ValueError()
+    except ValueError:
+        raise AdapterError(
+            "Malformed redirect destination", "fetch" if publisher else "publish"
+        ) from None
+    return destination
+
+
+def request_bytes(
     url,
     method="GET",
     headers=None,
@@ -625,110 +637,113 @@ def transport_bytes(
                 file=sys.stderr,
                 flush=True,
             )
-        try:
-            if publisher:
-                journal_preopener()
-            response = _OPENER.open(request, timeout=request_timeout(publisher))
-        except urllib.error.HTTPError as error:
-            response = error
-        except (urllib.error.URLError, OSError) as error:
-            if publisher:
-                raise publisher_transport_error(error, current) from None
-            raise
-        with response:
-            status = response.status
-            response_headers = response.headers
-            retry = response.headers.get("Retry-After")
-            if publisher:
-                record_retry_after(retry, rate_limited=status == 429)
-            if publisher and status == 429:
-                with locked_budget():
-                    state = load_budget()
-                    state["rate_failures"] += 1
-                    state["not_before"] = max(
-                        state["not_before"],
-                        time.time()
-                        + 1800 * 2 ** min(state["rate_failures"] - 1, 20),
-                    )
-                    state["interval"] = max(24, state["interval"] * 2)
-                    state["page_interval"] = max(60, state["page_interval"] * 2)
-                    state["observed_at"] = time.time()
-                    save_budget(state)
-                raise AdapterError(
-                    "Publisher rate limited; adaptive embargo retained",
-                    "access",
-                    status,
-                )
-            challenge = (
-                response_headers.get("cf-mitigated", "").lower() == "challenge"
-            )
-            if publisher and (status in (401, 403, 407, 451, 511) or challenge):
-                with locked_budget():
-                    state = load_budget()
-                    state["blocked"] = True
-                    state["observed_at"] = time.time()
-                    save_budget(state)
-                refused = urllib.parse.urlsplit(current)
-                provenance = urllib.parse.urlunsplit(
-                    (
-                        refused.scheme,
-                        refused.hostname or "",
-                        refused.path,
-                        "",
-                        "",
-                    )
-                )
-                reason = (
-                    "Publisher challenge"
-                    if challenge
-                    else "Publisher refused access"
-                )
-                raise PublisherBlocked(
-                    f"{reason}: HTTP {status}: " + provenance,
-                    "access",
-                    status,
-                )
-            location = response.headers.get("Location")
-            is_redirect = status in (301, 302, 303, 307, 308)
-            if is_redirect and publisher:
-                raise AdapterError(
-                    "Unreviewed publisher redirect", "access", status
-                )
-            if is_redirect:
-                body = b""
-            else:
-                declared = response.headers.get("Content-Length")
-                if declared and (
-                    not declared.isdigit() or int(declared) > byte_limit
-                ):
+        completion = (
+            publisher_completion(current, inventory)
+            if publisher else contextlib.nullcontext()
+        )
+        with completion:
+            try:
+                if publisher:
+                    journal_preopener()
+                response = _OPENER.open(request, timeout=request_timeout(publisher))
+            except urllib.error.HTTPError as error:
+                response = error
+            except (urllib.error.URLError, OSError) as error:
+                if publisher:
+                    raise publisher_transport_error(error, current) from None
+                raise
+            with response:
+                status = response.status
+                response_headers = response.headers
+                retry = response.headers.get("Retry-After")
+                if publisher:
+                    record_retry_after(retry, rate_limited=status == 429)
+                if publisher and status == 429:
+                    with locked_budget():
+                        state = load_budget()
+                        state["rate_failures"] += 1
+                        state["not_before"] = max(
+                            state["not_before"],
+                            time.time()
+                            + 1800 * 2 ** min(state["rate_failures"] - 1, 20),
+                        )
+                        state["interval"] = max(24, state["interval"] * 2)
+                        state["page_interval"] = max(60, state["page_interval"] * 2)
+                        state["observed_at"] = time.time()
+                        save_budget(state)
                     raise AdapterError(
-                        ("Oversized or invalid response length"), ("fetch")
+                        "Publisher rate limited; adaptive embargo retained",
+                        "access",
+                        status,
                     )
-                try:
-                    body = response.read(byte_limit + 1)
-                except (urllib.error.URLError, OSError, IncompleteRead) as error:
-                    if publisher:
-                        raise publisher_transport_error(
-                            error, current
-                        ) from None
-                    raise
-                if (
-                    len(body) > byte_limit
-                    or declared
-                    and len(body) != int(declared)
-                ):
-                    raise AdapterError(
-                        "Incomplete or oversized response", "fetch"
+                challenge = (
+                    response_headers.get("cf-mitigated", "").lower() == "challenge"
+                )
+                if publisher and (status in (401, 403, 407, 451, 511) or challenge):
+                    with locked_budget():
+                        state = load_budget()
+                        state["blocked"] = True
+                        state["observed_at"] = time.time()
+                        save_budget(state)
+                    refused = urllib.parse.urlsplit(current)
+                    provenance = urllib.parse.urlunsplit(
+                        (
+                            refused.scheme,
+                            refused.hostname or "",
+                            refused.path,
+                            "",
+                            "",
+                        )
                     )
-                encoding = response.headers.get("Content-Encoding", "identity")
-                if encoding != "identity":
-                    raise AdapterError(
-                        ("Unsupported response content encoding"), ("fetch")
+                    reason = (
+                        "Publisher challenge"
+                        if challenge
+                        else "Publisher refused access"
                     )
+                    raise PublisherBlocked(
+                        f"{reason}: HTTP {status}: " + provenance,
+                        "access",
+                        status,
+                    )
+                location = response.headers.get("Location")
+                is_redirect = status in (301, 302, 303, 307, 308)
+                if is_redirect:
+                    body = b""
+                else:
+                    declared = response.headers.get("Content-Length")
+                    if declared and (
+                        not declared.isdigit() or int(declared) > byte_limit
+                    ):
+                        raise AdapterError(
+                            ("Oversized or invalid response length"), ("fetch")
+                        )
+                    try:
+                        body = response.read(byte_limit + 1)
+                    except (urllib.error.URLError, OSError, IncompleteRead) as error:
+                        if publisher:
+                            raise publisher_transport_error(
+                                error, current
+                            ) from None
+                        raise
+                    if (
+                        len(body) > byte_limit
+                        or declared
+                        and len(body) != int(declared)
+                    ):
+                        raise AdapterError(
+                            "Incomplete or oversized response", "fetch"
+                        )
+                    encoding = response.headers.get("Content-Encoding", "identity")
+                    if encoding != "identity":
+                        raise AdapterError(
+                            ("Unsupported response content encoding"), ("fetch")
+                        )
         if status in (301, 302, 303, 307, 308):
             if not location or redirect == 5:
-                raise AdapterError("Invalid redirect chain", "access")
-            destination = urllib.parse.urljoin(current, location)
+                raise AdapterError(
+                    "Invalid redirect chain", "fetch" if publisher else "access"
+                )
+            destination = redirect_target(current, location, publisher)
             old, new = (
                 urllib.parse.urlsplit(current),
                 urllib.parse.urlsplit(destination),
@@ -739,7 +754,12 @@ def transport_bytes(
                     raise AdapterError(
                         ("Publisher redirect transport downgrade"), ("access")
                     )
-                check_robots(destination)
+                # A robots redirect must not recursively request robots again.
+                if old.path == "/robots.txt":
+                    if new.path != "/robots.txt":
+                        raise AdapterError("Unexpected robots redirect", "access")
+                else:
+                    check_robots(destination)
             else:
                 if new.scheme != "https" or new.username or new.password:
                     raise AdapterError(
@@ -1020,11 +1040,11 @@ class InventoryRace(AdapterError):
     """A changed advertised total permits a bounded fresh history scan."""
 
 
-def latest_family_run():
+def latest_family_run(since):
     """Restart only count-drift races, without reusing partial candidates."""
     for attempt in range(3):
         try:
-            return scan_family_history()
+            return scan_family_history(since)
         except InventoryRace:
             if attempt == 2:
                 raise AdapterError(
@@ -1032,121 +1052,18 @@ def latest_family_run():
                 ) from None
 
 
-def download_reviewed_log(job_id):
-    """Read a bounded complete job log without forwarding API credentials."""
-    request = urllib.request.Request(
-        _WORKFLOW_GITHUB + f"/actions/jobs/{job_id}/logs",
-        headers={
-            "Authorization": "Bearer " + os.environ.get("GITHUB_TOKEN", ""),
-            "User-Agent": _USER_AGENT,
-            "Accept": "application/vnd.github+json",
-        },
-    )
-    try:
-        try:
-            response = _OPENER.open(request, timeout=request_timeout())
-        except urllib.error.HTTPError as error:
-            response = error
-        with response:
-            if response.status != 302:
-                raise ValueError()
-            destination = response.headers.get("Location", "")
-            response.read(1001)
-        parsed = urllib.parse.urlsplit(destination)
-        if (
-            parsed.scheme != "https"
-            or not parsed.hostname
-            or parsed.username
-            or parsed.password
-            or parsed.port
-            or "." not in parsed.hostname
-            or parsed.hostname.endswith((".local", ".internal", ".localhost"))
-        ):
-            raise ValueError()
-        try:
-            ipaddress.ip_address(parsed.hostname)
-        except ValueError:
-            pass
-        else:
-            raise ValueError()
-        status, _, body = request_bytes(destination, byte_limit=3_000_000)
-        if status != 200:
-            raise ValueError()
-        return body
-    except Exception:
-        raise AdapterError(
-            "Reviewed recovery log unavailable", "access"
-        ) from None
-
-
-def reviewed_zero_publisher_attempt(run):
-    """Exclude only two immutable restore failures proven to precede traffic."""
-    pins = {
-        38745452175: (
-            "push",
-            116457775228,
-            "31a65cc300105e0fbff4dfb3c033b6eb692e2c62676eb671eb33c95d859b592d",
-            "ef649323afdd494683c0a69e568eb77b03f904667c571571ddf3c5369ac3839a",
-            "Robots migration cannot replace a new attempt's state",
-        ),
-        38745452432: (
-            "workflow_dispatch",
-            116458268088,
-            "06e5982a8238811dffefaba06cb3054ca99bc0b04eeab66c77f2a24e9e0b1ab4",
-            "ae84a45299db996b493d68f37975649c6a5197be9e515060b2085b3c27d64c70",
-            "Latest exact attempt pacing artifact missing or expired",
-        ),
-    }
-    identity = run.get("id")
-    if identity not in pins:
-        return False
-    event, job_id, jobs_digest, log_digest, failure = pins[identity]
-    if (
-        run.get("run_attempt") != 1
-        or run.get("head_sha") != "e60eab85cf26eb1bfa6b0c9eaa93d8f13924b5fc"
-        or run.get("event") != event
-        or run.get("workflow_id") != 380704472
-        or run.get("status") != "completed"
-        or run.get("conclusion") != "failure"
-    ):
-        raise AdapterError("Reviewed zero-publisher identity changed", "access")
-    completed_identity(run, (identity, 1, SOURCE_ID))
-    jobs = workflow_api(
-        f"/actions/runs/{identity}/attempts/1/jobs?per_page=100"
-    )
-    canonical = json.dumps(jobs, sort_keys=True, separators=(",", ":")).encode()
-    if (
-        jobs.get("total_count") != 1
-        or len(jobs.get("jobs", [])) != 1
-        or jobs["jobs"][0].get("id") != job_id
-        or hashlib.sha256(canonical).hexdigest() != jobs_digest
-    ):
-        raise AdapterError("Reviewed zero-publisher jobs changed", "access")
-    artifacts = workflow_api(f"/actions/runs/{identity}/artifacts?per_page=100")
-    if artifacts.get("total_count") != 0 or artifacts.get("artifacts") != []:
-        raise AdapterError(
-            "Reviewed zero-publisher artifacts changed", "access"
-        )
-    log = download_reviewed_log(job_id)
-    if (
-        hashlib.sha256(log).hexdigest() != log_digest
-        or failure.encode() not in log
-        or b'"request_start"' in log
-        or b'"request_complete"' in log
-    ):
-        raise AdapterError("Reviewed zero-publisher log changed", "access")
-    return True
-
-
-def scan_family_history():
+def scan_family_history(since):
     """Select newest completed chronology, including older-ID rerun attempts."""
     current_id, current_attempt = current_run_identity()
     candidates = []
-    completed_rows = {}
     total, scanned = None, 0
     seen_ids = set()
-    for page in range(1, 101):
-        result = workflow_api(f"/actions/runs?per_page=100&page={page}")
+    page = 1
+    while True:
+        result = workflow_api(
+            f"/actions/workflows/fetch-{SOURCE_ID}.yml/runs"
+            f"?branch=main&per_page=100&page={page}"
+        )
         count, runs = result.get("total_count"), result.get("workflow_runs")
         if (
             type(count) is not int
@@ -1173,7 +1090,7 @@ def scan_family_history():
             seen_ids.add(run_id)
             source = family_source(run)
             if not source:
-                continue
+                raise AdapterError("Unexpected source workflow", "access")
             if (
                 run.get(("repository"), {}).get(("full_name"))
                 != ("YouthOpps/data-pipeline")
@@ -1194,10 +1111,16 @@ def scan_family_history():
                 or not re.fullmatch(r"[0-9a-f]{40}", run["head_sha"])
             ):
                 raise AdapterError("Invalid family run identity", "access")
-            if identity in {38745452175, 38745452432} and attempt != 1:
-                raise AdapterError(
-                    "Reviewed recovery attempt changed", "access"
+            # A completed attempt predating the published checkpoint cannot
+            # add a newer restriction. Queued reruns still need their prior job.
+            if since and run.get("status") == "completed":
+                updated = datetime.fromisoformat(
+                    run["updated_at"].replace("Z", "+00:00")
                 )
+                if updated.tzinfo is None:
+                    raise AdapterError("Invalid workflow update time", "access")
+                if updated.timestamp() + 1 < since:
+                    continue
             if identity == current_id:
                 if attempt != current_attempt:
                     raise AdapterError(
@@ -1210,7 +1133,6 @@ def scan_family_history():
                             f"{current_attempt - 1}"
                         )
                     )
-                    completed_rows[(identity, current_attempt - 1)] = prior
                     candidates.append(
                         completed_identity(
                             prior,
@@ -1229,7 +1151,6 @@ def scan_family_history():
                     prior = workflow_api(
                         f"/actions/runs/{identity}/attempts/{attempt - 1}"
                     )
-                    completed_rows[(identity, attempt - 1)] = prior
                     candidates.append(
                         completed_identity(
                             prior,
@@ -1240,7 +1161,6 @@ def scan_family_history():
                 continue
             if run.get("status") != "completed":
                 raise AdapterError("Another family run is active", "access")
-            completed_rows[(identity, attempt)] = run
             candidates.append(completed_identity(run))
         if scanned >= total:
             if scanned != total:
@@ -1249,21 +1169,13 @@ def scan_family_history():
                 )
             if not candidates:
                 return None
-            ordered = sorted(candidates)
-            while ordered:
-                if len(ordered) > 1 and ordered[-1][0] == ordered[-2][0]:
-                    raise AdapterError(
-                        "Ambiguous family attempt chronology", "access"
-                    )
-                selected = ordered[-1]
-                row = completed_rows[(selected[2], selected[3])]
-                if not reviewed_zero_publisher_attempt(row):
-                    return selected[2:]
-                ordered.pop()
-            return None
-        if len(runs) != 100:
+            newest = max(candidates)
+            if sum(row[0] == newest[0] for row in candidates) > 1:
+                raise AdapterError("Ambiguous family attempt chronology", "access")
+            return newest
+        if not runs:
             raise AdapterError("Incomplete workflow inventory", "access")
-    raise AdapterError("Workflow inventory exceeds reviewed bound", "access")
+        page += 1
 
 
 def download_inert_artifact(identity, artifact_id, digest=None):
@@ -1360,35 +1272,21 @@ def download_inert_artifact(identity, artifact_id, digest=None):
         ) from None
 
 
-def restore_family_artifact():
-    """Require newest exact trusted state; only reviewed original robots hold migrates."""
-    global _RESTORED, _STATE_TRUSTED
-    if _RESTORED:
-        return
-    latest = latest_family_run()
-    if latest is None:
-        raise AdapterError(
-            "Known existing family history missing; no empty bootstrap",
-            "access",
-        )
-    run_id, attempt, _ = latest
+def attempt_budget(run_id, attempt, source):
+    """Recover a newer unpublished attempt, including pre-publication failures."""
     result = workflow_api(f"/actions/runs/{run_id}/artifacts?per_page=100")
     artifacts = result.get("artifacts")
     if (
         not isinstance(artifacts, list)
-        or len(artifacts) > 100
         or result.get("total_count") != len(artifacts)
     ):
-        raise AdapterError("Incomplete retained artifact inventory", "access")
+        raise AdapterError("Incomplete pacing artifact inventory", "access")
     matches = [
-        a
-        for a in artifacts
-        if a.get("name") == _ARTIFACT_NAME + "-" + str(attempt)
+        item for item in artifacts
+        if item.get("name") == f"{_ARTIFACT_NAME}-{attempt}"
     ]
     if len(matches) != 1 or matches[0].get("expired") is not False:
-        raise AdapterError(
-            "Latest exact attempt pacing artifact missing or expired", "access"
-        )
+        raise AdapterError("Unpublished attempt needs verified timing state", "access")
     artifact = matches[0]
     if (
         type(artifact.get("id")) is not int
@@ -1399,11 +1297,38 @@ def restore_family_artifact():
         or not re.fullmatch(r"sha256:[0-9a-f]{64}", artifact.get("digest", ""))
     ):
         raise AdapterError("Invalid retained artifact owner/digest", "access")
-    incoming = download_inert_artifact(
-        latest, artifact["id"], artifact["digest"]
+    return download_inert_artifact(
+        (run_id, attempt, source), artifact["id"], artifact["digest"]
     )
-    if run_id in {38073040828, 38073085228}:
-        incoming = migrate_robots_hold(latest, incoming, artifact)
+
+
+def restore_family_artifact(previous):
+    """Restore the latest source budget without replaying historical migrations."""
+    global _RESTORED, _STATE_TRUSTED
+    if _RESTORED:
+        return
+    # The published pair is a durable checkpoint for the last completed
+    # attempt. A later unpublished attempt still needs its own trusted state.
+    checkpoint = previous.get("publisher_budget")
+    if checkpoint is not None:
+        incoming = validate_budget(checkpoint)
+        if incoming["blocked"]:
+            raise PublisherBlocked("Saved publisher refusal", "access")
+    if previous.get("state") == "blocked":
+        raise PublisherBlocked("Saved publisher refusal", "access")
+    latest = latest_family_run(incoming["observed_at"] if checkpoint else None)
+    if latest is None:
+        if checkpoint is None:
+            raise AdapterError("No verified publisher budget", "access")
+    else:
+        _, began, run_id, attempt, source = latest
+        if checkpoint is None or incoming["observed_at"] < began:
+            incoming = attempt_budget(run_id, attempt, source)
+            if checkpoint is not None:
+                for key in (
+                    "not_before", "interval", "page_interval", "rate_failures"
+                ):
+                    incoming[key] = max(incoming[key], checkpoint[key])
     with journal_restore_scope(incoming), locked_budget():
         local = load_budget()
         now = time.time()
@@ -1788,14 +1713,16 @@ def export_family_artifact():
             raise close_error
 
 
-def prepare_collection():
+def prepare_collection(previous=None):
+    if ACCESS_HOLD:
+        raise PublisherBlocked(ACCESS_HOLD, "access", 403)
     if _PUBLISHER_GATE_FAILED:
         raise AdapterError("Publisher completion persistence failed", "access")
     global _GUARD_COLLECTION_ID, _GUARD_NEW_DIRECTORY
     global _COLLECTION_STARTED, _STATE_TRUSTED, _COLLECTION_LOCK_FD
     _COLLECTION_STARTED = time.time()
     if os.environ.get("GITHUB_ACTIONS") == "true":
-        restore_family_artifact()
+        restore_family_artifact(previous or {})
     budget_file()
     if _COLLECTION_LOCK_FD is None:
         path = os.path.join(os.path.dirname(_STATE_PATH), "collection.lock")
@@ -1956,12 +1883,10 @@ def make_record(
     }
 
 
-def validate_records(records, published=False):
+def validate_records(records):
     """Validate all real records against the source and consumer contracts."""
-    if not isinstance(records, list) or (not records and not published):
-        raise AdapterError(
-            "Empty or invalid opportunity collection", "validate"
-        )
+    if not isinstance(records, list):
+        raise AdapterError("Invalid opportunity collection", "validate")
     ids = set()
     for record in records:
         if (
@@ -2418,6 +2343,18 @@ def fresh_records(records, old, attempt, checked):
     validate_records(records)
 
 
+def published_budget():
+    """Keep timing and refusal state, without a historical request ledger."""
+    with locked_budget():
+        state = load_budget()
+    now = time.time()
+    return {
+        **state,
+        "observed_at": now,
+        "starts": [start for start in state["starts"] if start > now - 60],
+    }
+
+
 def run_body(publishing):
     attempt = utc_now()
     snapshot = None
@@ -2425,7 +2362,8 @@ def run_body(publishing):
     failure = None
     try:
         with phase("prepublication", 2100):
-            prepare_collection()
+            if ACCESS_HOLD:
+                raise PublisherBlocked(ACCESS_HOLD, "access", 403)
             if publishing:
                 candidate = read_snapshot()
                 if candidate["files"]["data.json"] is not None:
@@ -2435,12 +2373,13 @@ def run_body(publishing):
                     candidate_metadata = json.loads(
                         candidate["files"]["metadata.json"]
                     )
-                    validate_records(candidate_records, published=True)
+                    validate_records(candidate_records)
                     validate_prior_metadata(
                         candidate_metadata, candidate_records
                     )
                     old, previous = candidate_records, candidate_metadata
                 snapshot = candidate
+            prepare_collection(previous)
             records = collect()
             checked = utc_now()
             fresh_records(records, old, attempt, checked)
@@ -2455,8 +2394,9 @@ def run_body(publishing):
             records = [
                 dict(record, last_checked_at=checked) for record in records
             ]
-            validate_records(records, published=True)
+            validate_records(records)
             outcome = metadata(attempt, previous, records, checked_at=checked)
+            outcome["publisher_budget"] = published_budget()
             desired = {
                 "data.json": serialize(records),
                 "metadata.json": serialize(outcome),
@@ -2490,6 +2430,10 @@ def run_body(publishing):
                         snapshot["files"]["data.json"] is not None
                         and latest["files"] == snapshot["files"]
                     ):
+                        if _STATE_TRUSTED and not _PUBLISHER_GATE_FAILED:
+                            outcome["publisher_budget"] = published_budget()
+                        elif "publisher_budget" in previous:
+                            outcome["publisher_budget"] = previous["publisher_budget"]
                         publish_files(
                             latest,
                             {
@@ -2549,27 +2493,34 @@ def main():
 
 def public_url(value):
     """Allow only observed official listing, robots and client-loader routes."""
-    parsed = urllib.parse.urlsplit(value)
+    try:
+        parsed = urllib.parse.urlsplit(value)
+    except ValueError:
+        raise AdapterError("Malformed source retrieval route", "validate") from None
     valid_path = (
         parsed.path == "/robots.txt"
-        or parsed.path == "/en/opportunities/"
         or re.fullmatch(
-            r"/en/apply-now/(?:(?:[2-9]|[1-9][0-9]+)/)?", parsed.path
+            r"/en/(?:apply-now|opportunities)(?:/(?:page/)?[1-9][0-9]*)?/?",
+            parsed.path,
         )
-        or parsed.path == SCRIPT_PATH
+        or re.fullmatch(
+            r"/wp-content/themes/[a-zA-Z0-9_./-]+\.js", parsed.path
+        )
     )
+    query = parsed.query
     if (
         parsed.scheme != "https"
         or parsed.netloc != "artscouncilmalta.gov.mt"
         or not valid_path
+        or ".." in parsed.path.split("/")
         or parsed.fragment
-        or parsed.query
-        and not (
-            parsed.path == SCRIPT_PATH
-            and re.fullmatch(r"ver=[0-9.]+", parsed.query)
+        or query and not (
+            parsed.path.endswith(".js") and re.fullmatch(r"ver=[\w.-]+", query)
+            or parsed.path.rstrip("/") in {"/en/apply-now", "/en/opportunities"}
+            and re.fullmatch(r"(?:paged|page|e-page-[\w-]+)=[1-9][0-9]*", query)
         )
     ):
-        raise AdapterError("Unreviewed source retrieval route", "access")
+        raise AdapterError("Unreviewed source retrieval route", "validate")
     return value
 
 
@@ -2587,42 +2538,36 @@ def collect():
 ROBOTS_URL = "https://artscouncilmalta.gov.mt/robots.txt"
 FUNDING_URL = "https://artscouncilmalta.gov.mt/en/apply-now/"
 OPPORTUNITIES_URL = "https://artscouncilmalta.gov.mt/en/opportunities/"
-SCRIPT_PATH = "/wp-content/themes/hello-elementor-child/assets/js/script.js"
 
 
-def request_bytes(url, **kwargs):
-    """Retain a completion guard even after HTTP, TLS or body-read failure."""
+def record_completion(state, completed, inventory):
+    state["completed_at"] = max(state["completed_at"], completed)
+    if inventory:
+        state["inventory_completed_at"] = max(
+            state["inventory_completed_at"], completed
+        )
+    state["observed_at"] = max(state["observed_at"], completed)
+
+
+@contextlib.contextmanager
+def publisher_completion(url, inventory):
+    """Persist each physical response, including redirects and failed reads."""
     global _PUBLISHER_GATE_FAILED
-    publisher = kwargs.get("publisher", False)
-    if publisher and _PUBLISHER_GATE_FAILED:
-        raise AdapterError("Publisher completion persistence failed", "access")
     try:
-        return transport_bytes(url, **kwargs)
+        yield
     finally:
-        if publisher:
-            _PUBLISHER_GATE_FAILED = True
-            completed = time.time()
-            with locked_budget():
-                state = load_budget()
-                state["completed_at"] = max(state["completed_at"], completed)
-                if kwargs.get("inventory"):
-                    state["inventory_completed_at"] = max(
-                        state["inventory_completed_at"], completed
-                    )
-                state["observed_at"] = max(state["observed_at"], completed)
-                save_budget(state)
-            _PUBLISHER_GATE_FAILED = False
-            print(
-                json.dumps(
-                    {
-                        "event": "request_complete",
-                        "url": url,
-                        "time": completed,
-                    }
-                ),
-                file=sys.stderr,
-                flush=True,
-            )
+        _PUBLISHER_GATE_FAILED = True
+        completed = time.time()
+        with locked_budget():
+            state = load_budget()
+            record_completion(state, completed, inventory)
+            save_budget(state)
+        _PUBLISHER_GATE_FAILED = False
+        print(
+            json.dumps({"event": "request_complete", "url": url, "time": completed}),
+            file=sys.stderr,
+            flush=True,
+        )
 
 
 def canonical_url(value):
@@ -2711,20 +2656,22 @@ def listing_record(
     return record
 
 
-# These titles explicitly identify directories, fiscal advice or public attendance,
-# rather than an applicant call. Unknown future rows are not dropped by a count cap.
-_EXCLUSIONS = {
-    "General Budget Guidelines": "generic funding guidance",
-    "National Opportunities": "generic opportunity directory",
-    "Open Calls": "generic call directory without an individual identity",
-    "Reduced Tax Rate for Creative Practitioners": "fiscal advice",
-    "Tax Deduction on Fees paid for Cultural and Creative Courses": "fiscal deduction",
-    "150% tax deduction on donations to culture – 2026": "fiscal deduction",
-    "The European Film Festival 2026": "ordinary film/ticket attendance notice",
-    "The State of the Arts – Malta National Symposium": "ordinary public-attendance notice",
-    "Re:Create Europe": "programme news and external call catalogue referral",
-    "ESF+.03.243 Strengthening Malta’s Cultural and Creative Sectors through Lifelong Learning": "umbrella initiative; named training and grants are separately listed",
-}
+def exclusion_reason(title):
+    """Exclude directories, guidance, fiscal measures and attendance notices."""
+    if re.fullmatch(
+        r"(?:(?:national|international|local) opportunities|open calls|"
+        r"(?:general )?budget guidelines|(?:privacy|cookie|data protection) "
+        r"(?:policy|notice)|terms (?:of use|and conditions)|faq(?:s)?)",
+        title, re.I,
+    ):
+        return "Directory or guidance"
+    if re.search(r"\btax (?:deduction|rate|relief)\b", title, re.I):
+        return "Fiscal measure"
+    if re.search(r"\b(?:film festival|symposium)\b", title, re.I) and not re.search(
+        r"\b(?:call|applications?|grants?|jobs?|training|submissions?)\b", title, re.I
+    ):
+        return "Attendance notice"
+    return None
 
 
 def card_link(card, description):
@@ -2743,29 +2690,27 @@ def funding_cards(root, listing):
     records, excluded = [], []
     for card in cards:
         classes = card.attrs.get("class", "").split()
-        if (
-            "type-funding" not in classes
-            or len(
-                [c for c in classes if re.fullmatch(r"post-[1-9][0-9]*", c)]
-            )
-            != 1
-        ):
-            raise AdapterError("Funding card native identity changed", "parse")
+        if "type-funding" not in classes:
+            raise AdapterError("Unrecognized funding card", "parse")
         title = one(nodes(card, "h1"), "funding card title").text()
         url = card_link(card, "funding canonical")
         canonical_url(url)
-        if title in _EXCLUSIONS:
+        if reason := exclusion_reason(title):
             excluded.append(
-                {"title": title, "url": url, "reason": _EXCLUSIONS[title]}
+                {"title": title, "url": url, "reason": reason}
             )
             continue
         deadline = None
         headings = [n.text() for n in nodes(card, "h2")]
-        if any(h.lower().strip() == "deadline:" for h in headings):
-            values = [
-                h for h in headings if re.fullmatch(r"\d{2}-\d{2}-\d{4}", h)
-            ]
-            raw = one(values, "explicit funding deadline")
+        labels = [
+            index for index, heading in enumerate(headings)
+            if re.fullmatch(r"(?:application\s+)?deadline\s*:?", heading, re.I)
+        ]
+        if labels:
+            index = one(labels, "funding deadline label")
+            if index + 1 >= len(headings):
+                raise AdapterError("Missing explicit funding deadline", "parse")
+            raw = headings[index + 1]
             try:
                 deadline = (
                     datetime.strptime(raw, "%d-%m-%Y").date().isoformat()
@@ -2794,7 +2739,32 @@ def funding_cards(root, listing):
     return records, excluded, len(cards)
 
 
-def opportunity_cards(root):
+def opportunity_evidence(card, title):
+    """Require a concrete offer, not just a news post or catalogue referral."""
+    text = card.text()
+    if re.search(
+        r"\b(?:external|international)\s+(?:calls?|opportunities)\s+"
+        r"(?:catalogue|directory|database)\b", text, re.I
+    ):
+        return False
+    if re.search(
+        r"\b(?:call for|open call|applications?|apply now|vacanc(?:y|ies)|"
+        r"position|traineeship|internship|fellowship|scholarship|residenc(?:y|ies)|"
+        r"grants?|funding programme|workshops?|masterclass|training course|"
+        r"job|recruitment|tender|competition|award|bursary)\b", title, re.I
+    ):
+        return True
+    if re.search(
+        r"\b(?:apply now|submit (?:your |an )?application|"
+        r"applications? (?:are |now )?open|application deadline|"
+        r"register for (?:the |this )?(?:course|training|workshop))\b",
+        text, re.I,
+    ):
+        return True
+    raise AdapterError("Unresolved individual opportunity card", "parse")
+
+
+def opportunity_cards(root, listing):
     grids = [
         n
         for n in root.walk()
@@ -2811,14 +2781,8 @@ def opportunity_cards(root):
     positions, records, excluded = [], [], []
     for card in cards:
         relevance = card.attrs.get("data-relevance", "")
-        if (
-            not re.fullmatch(r"[1-9][0-9]*", relevance)
-            or card.attrs.get("data-category") != "post"
-        ):
-            raise AdapterError(
-                "Native preloaded inventory ordinal changed", "parse"
-            )
-        positions.append(int(relevance))
+        if relevance.isdecimal():
+            positions.append(int(relevance))
         title = one(
             [
                 n
@@ -2829,83 +2793,245 @@ def opportunity_cards(root):
         ).text()
         url = card_link(card, "opportunity canonical")
         canonical_url(url)
-        if title in _EXCLUSIONS:
+        if reason := exclusion_reason(title):
             excluded.append(
-                {"title": title, "url": url, "reason": _EXCLUSIONS[title]}
+                {"title": title, "url": url, "reason": reason}
+            )
+            continue
+        if not opportunity_evidence(card, title):
+            excluded.append(
+                {"title": title, "url": url, "reason": "Catalogue referral"}
             )
             continue
         # data-date is the article/publication date, never an application cutoff.
         closed = bool(re.search(r"[–-]\s*closed\s*$", title, re.I))
         records.append(
-            listing_record(title, url, OPPORTUNITIES_URL, closed=closed)
+            listing_record(title, url, listing, closed=closed)
         )
-    if positions != list(range(1, len(cards) + 1)):
+    if positions and (
+        len(positions) != len(cards)
+        or len(set(positions)) != len(cards)
+        or max(positions) - min(positions) + 1 != len(cards)
+    ):
         raise AdapterError(
             "Preloaded opportunity inventory has gaps or duplicates", "parse"
         )
     return records, excluded, len(cards)
 
 
-def loader_script(root):
-    """Follow the exact observed own loader asset, never a guessed API."""
+def loader_scripts(root):
+    """Use only publisher theme scripts linked by the opportunity hub."""
     scripts = set()
+    unresolved = False
     for node in nodes(root, "script"):
         src = node.attrs.get("src")
         if not src:
             continue
         try:
-            path = urllib.parse.urlsplit(src).path
-        except ValueError:
-            continue
-        if path == SCRIPT_PATH:
-            scripts.add(src)
-    return public_url(one(list(scripts), "own opportunity loader script"))
+            url = urllib.parse.urljoin(OPPORTUNITIES_URL, src)
+            path = urllib.parse.urlsplit(url).path
+            if path.startswith("/wp-content/themes/") and path.endswith(".js"):
+                scripts.add(public_url(url))
+        except (ValueError, AdapterError):
+            unresolved = True
+    return sorted(scripts), unresolved
 
 
 def verify_client_loader(script):
-    """Prove both observed load-more handlers only reveal preloaded elements."""
-    active = re.sub(r"//[^\n]*", "", script)
+    """Check each load-more binding and its local reveal function."""
+    active = re.sub(r"/\*[\s\S]*?\*/|//[^\n]*", "", script)
+    if not re.search(r"#load-more\b", active):
+        return False
     handlers = re.findall(
-        r'\$\("#load-more"\)\.click\(function\s*\(\)\s*\{([\s\S]*?)\}\);',
-        active,
+        r"""\$\(\s*['"]#load-more['"]\s*\)\s*\.\s*click\s*\("""
+        r"""\s*function\s*\(\s*\)\s*\{([^{}]*)\}""", active
+    )
+    if not handlers or any(
+        not re.fullmatch(
+            r"(\w+)\s*\+=\s*\w+\s*;\s*loadMore\s*\(\s*\1\s*\)\s*;?",
+            handler.strip(),
+        )
+        for handler in handlers
+    ):
+        raise AdapterError("Unverified opportunity click handler", "parse")
+    blocks = re.findall(
+        r"function\s+loadMore\s*\(\s*(\w+)\s*\)\s*\{"
+        r"([\s\S]*?)\}\s*function\s+resetLoadMore\b", active
     )
     if (
-        active.count('$("#load-more")') != 6
-        or len(handlers) != 2
-        or any(
-            re.sub(r"\s+", "", body) != "counter+=initShow;loadMore(counter);"
-            for body in handlers
+        len(blocks) != len(handlers)
+        or len(re.findall(r"\bfunction\s+loadMore\s*\(", active)) != len(blocks)
+        or re.search(
+            r"\b(?:fetch|ajax|XMLHttpRequest|post|getJSON|axios|sendBeacon)\b",
+            active,
         )
     ):
-        raise AdapterError("Opportunity load-more handlers changed", "parse")
-    blocks = re.findall(
-        r"function loadMore\(toShow\)\s*\{([\s\S]*?)\n\s*function resetLoadMore",
-        active,
-    )
-    if len(blocks) != 2:
-        raise AdapterError(
-            "Preloaded opportunity loader functions changed", "parse"
+        raise AdapterError("Unverified opportunity reveal function", "parse")
+    for limit, block in blocks:
+        body = re.sub(r"\s+", "", block)
+        if (
+            "filteredItems=iso.filteredItems" not in body
+            or f".slice({limit},filteredItems.length)" not in body
+            or "item.element" not in body
+            or not re.search(r"""\.addClass\(['"]hidden['"]\)""", body)
+            or not re.search(r"""\.isotope\(['"]layout['"]\)""", body)
+        ):
+            raise AdapterError("Client-only opportunity loader unproven", "parse")
+    for scope in re.split(r"\bfunction\s+resetLoadMore\b", active):
+        binding = re.search(
+            r"""(?<![\w$.])(?P<grid>\$?[\w]+)\s*=\s*\$\(\s*['"]"""
+            r"""(?:\.grid)?\.publications(?:\.grid)?['"]\s*\)"""
+            r"""\s*\.isotope\s*\(""",
+            scope,
         )
-    for block in blocks:
-        if any(
-            marker not in block
-            for marker in [
-                "iso.filteredItems",
-                ".slice(toShow, filteredItems.length)",
-                "item.element",
-                '.addClass("hidden")',
-                '.isotope("layout")',
-            ]
-        ):
-            raise AdapterError(
-                "Client-only complete opportunity inventory unproven", "parse"
+        if not binding:
+            continue
+        grid = re.escape(binding["grid"])
+        instance = re.search(
+            rf"""\biso\s*=\s*{grid}\s*\.data\(\s*['"]isotope['"]\s*\)""",
+            scope[binding.end():],
+        )
+        if (
+            instance
+            and len(re.findall(r"\biso\s*=(?!=)", scope)) == 1
+            and len(re.findall(rf"(?<![\w$.]){grid}\s*=(?!=)", scope)) == 1
+            and re.search(r"\bfunction\s+loadMore\s*\(", scope)
+            and re.search(r"#load-more\b", scope)
+            and re.search(
+                rf"""{grid}\s*\.isotope\(\s*['"]layout['"]\s*\)""", scope
             )
-        if re.search(
-            r"\b(?:fetch|ajax|XMLHttpRequest|post|getJSON)\s*\(", block
         ):
-            raise AdapterError(
-                "Unexpected network opportunity continuation", "parse"
-            )
+            return True
+    return False
+
+
+def check_loader(root):
+    found = False
+    failure = None
+    scripts, unresolved = loader_scripts(root)
+    for url in scripts:
+        try:
+            status, _, body = fetch_public(url)
+            if status != 200:
+                raise AdapterError(f"Theme script HTTP {status}", "fetch", status)
+            check_non_listing_challenge(body)
+            if verify_client_loader(body.decode("utf-8", "strict")):
+                found = True
+        except (AdapterError, UnicodeDecodeError) as error:
+            if isinstance(error, AdapterError) and error.stage == "access":
+                raise
+            failure = error
+    if failure:
+        raise failure
+    if unresolved:
+        raise AdapterError("Unverified linked theme script", "parse")
+    if not found:
+        raise AdapterError("Opportunity inventory continuation unknown", "parse")
+
+
+def page_limit(anchor, page, expected):
+    """Require consistent native page numbers and a declared final page."""
+    current = anchor.attrs.get("data-page", "")
+    maximum = anchor.attrs.get("data-max-page", "")
+    if (
+        not re.fullmatch(r"[1-9][0-9]*", current)
+        or not re.fullmatch(r"[1-9][0-9]*", maximum)
+        or int(current) != page
+        or int(maximum) < page
+        or expected is not None and int(maximum) != expected
+    ):
+        raise AdapterError("Inconsistent inventory pagination", "parse")
+    return int(maximum)
+
+
+def opportunity_archive():
+    """Follow explicit next links or verify the preloaded hub's reveal script."""
+    url = OPPORTUNITIES_URL
+    visited = set()
+    expected_max = None
+    records, exclusions, count = [], [], 0
+    card_error = None
+    while True:
+        visited.add(url)
+        status, _, body = fetch_public(url, inventory=True)
+        if status != 200:
+            raise AdapterError(f"Opportunity hub HTTP {status}", "fetch", status)
+        root = document_root(body.decode("utf-8", "strict"))
+        following, expected_max = opportunity_next(
+            root, url, visited, expected_max
+        )
+        try:
+            rows, dropped, size = opportunity_cards(root, url)
+        except AdapterError as error:
+            if error.stage not in ("parse", "validate"):
+                raise
+            card_error = error
+        else:
+            records.extend(rows)
+            exclusions.extend(dropped)
+            count += size
+        if not following:
+            if card_error:
+                raise card_error
+            return records, exclusions, count
+        url = following
+
+
+def opportunity_next(root, url, visited, expected_max):
+    """Distinguish linked pages, native totals and a preloaded grid."""
+    links = set()
+    terminal = False
+    for node in root.walk():
+        if "next" not in node.attrs.get("rel", "").split():
+            continue
+        if "disabled" in node.attrs or node.attrs.get("aria-disabled") == "true":
+            terminal = True
+        else:
+            links.add(node.attrs.get("href"))
+    if terminal and links:
+        raise AdapterError("Conflicting opportunity next links", "parse")
+    anchors = [
+        node for node in root.walk()
+        if "data-max-page" in node.attrs or "data-next-page" in node.attrs
+    ]
+    if anchors:
+        anchor = one(anchors, "opportunity pagination")
+        expected_max = page_limit(anchor, len(visited), expected_max)
+        if len(visited) < expected_max:
+            if terminal:
+                raise AdapterError("Premature opportunity end marker", "parse")
+            target = anchor.attrs.get("data-next-page")
+            if target or not links:
+                links.add(target)
+        elif links:
+            raise AdapterError("Conflicting opportunity continuation", "parse")
+    elif expected_max is not None:
+        raise AdapterError("Missing opportunity pagination metadata", "parse")
+    elif not links and not terminal:
+        if len(visited) > 1:
+            raise AdapterError("Unproven final opportunity page", "parse")
+        check_loader(root)
+    if not links:
+        return None, expected_max
+    targets = {continuation(url, target, OPPORTUNITIES_URL) for target in links}
+    following = one(list(targets), "opportunity continuation")
+    if following in visited:
+        raise AdapterError("Opportunity pagination cycle", "parse")
+    return following, expected_max
+
+
+def continuation(url, target, listing):
+    if not target:
+        raise AdapterError("Missing native continuation", "parse")
+    try:
+        following = public_url(urllib.parse.urljoin(url, target))
+    except ValueError:
+        raise AdapterError("Invalid native continuation", "parse") from None
+    if not urllib.parse.urlsplit(following).path.startswith(
+        urllib.parse.urlsplit(listing).path.rstrip("/")
+    ):
+        raise AdapterError("Unexpected inventory continuation", "parse")
+    return following
 
 
 def funding_archive():
@@ -2923,28 +3049,8 @@ def funding_archive():
                 "Funding listing returned HTTP " + str(status), "fetch", status
             )
         root = document_root(body.decode("utf-8", "strict"))
-        anchors = [
-            n
-            for n in root.walk()
-            if "e-load-more-anchor" in n.attrs.get("class", "").split()
-        ]
-        anchor = one(anchors, "native funding pagination anchor")
-        current, maximum = anchor.attrs.get("data-page", ""), anchor.attrs.get(
-            "data-max-page", ""
-        )
-        if (
-            not re.fullmatch(r"[1-9][0-9]*", current)
-            or not re.fullmatch(r"[1-9][0-9]*", maximum)
-            or int(current) != page_number
-            or int(maximum) < page_number
-        ):
-            raise AdapterError("Funding pagination metadata changed", "parse")
-        if expected_max is None:
-            expected_max = int(maximum)
-        if expected_max != int(maximum):
-            raise AdapterError(
-                "Funding inventory changed during complete scan", "parse"
-            )
+        anchor = one(nodes(root, class_name="e-load-more-anchor"), "funding pagination")
+        expected_max = page_limit(anchor, page_number, expected_max)
         try:
             rows, dropped, count = funding_cards(root, url)
         except AdapterError as error:
@@ -2957,10 +3063,8 @@ def funding_archive():
             funding_count += count
         if page_number == expected_max:
             break
-        following = anchor.attrs.get("data-next-page", "")
-        if following != FUNDING_URL + str(page_number + 1) + "/":
-            raise AdapterError("Unproven native funding continuation", "parse")
-        url, page_number = public_url(following), page_number + 1
+        url = continuation(url, anchor.attrs.get("data-next-page"), FUNDING_URL)
+        page_number += 1
     if card_error:
         raise card_error
     return records, exclusions, len(seen_pages), funding_count
@@ -2978,21 +3082,7 @@ def collect_listings():
     except UnicodeDecodeError as error:
         funding_error = error
 
-    status, _, body = fetch_public(OPPORTUNITIES_URL, inventory=True)
-    if status != 200:
-        raise AdapterError(
-            "Opportunity hub returned HTTP " + str(status), "fetch", status
-        )
-    root = document_root(body.decode("utf-8", "strict"))
-    script_url = loader_script(root)
-    status, _, body = fetch_public(script_url)
-    if status != 200:
-        raise AdapterError(
-            "Opportunity loader could not be verified", "fetch", status
-        )
-    check_non_listing_challenge(body)
-    verify_client_loader(body.decode("utf-8", "strict"))
-    rows, dropped, opportunity_count = opportunity_cards(root)
+    rows, dropped, opportunity_count = opportunity_archive()
     if funding_error:
         raise funding_error
     records.extend(rows)
@@ -3000,36 +3090,16 @@ def collect_listings():
     by_id = {}
     for record in records:
         previous = by_id.setdefault(record["id"], record)
+        # A repeated card may be linked from different archive pages.
+        if previous is not record:
+            record["classification"]["evidence"][0] = (
+                previous["classification"]["evidence"][0]
+            )
         if record_facts(previous) != record_facts(record):
             raise AdapterError("Conflicting duplicate listing", "validate")
     records = list(by_id.values())
-    # These exact publisher crossposts identify the same listed Artivisti call.
-    alias = "https://artscouncilmalta.gov.mt/en/opportunitie/artivisti/"
-    canonical = (
-        "https://artscouncilmalta.gov.mt/en/funding-and-grants/artivisti/"
-    )
-    canonical_rows = [r for r in records if r["url"] == canonical]
-    alias_rows = [r for r in records if r["url"] == alias]
-    if alias_rows:
-        if (
-            len(alias_rows) != 1
-            or len(canonical_rows) != 1
-            or not re.fullmatch(
-                r"Artivisti(?: 2026)?", alias_rows[0]["title"], re.I
-            )
-            or canonical_rows[0]["title"].lower() != "artivisti"
-        ):
-            raise AdapterError(
-                "Known Artivisti crosspost relationship changed", "parse"
-            )
-        canonical_rows[0]["classification"]["evidence"].append(alias)
-        records = [r for r in records if r["url"] != alias]
-        exclusions.append(
-            {
-                "url": alias,
-                "reason": "same Artivisti call represented by funding canonical",
-            }
-        )
+    # Different canonical URLs can describe a programme and a particular call.
+    # Only the exact URL identity above establishes a duplicate.
     validate_records(records)
     records.sort(key=lambda row: row["id"])
     print(
@@ -3047,116 +3117,6 @@ def collect_listings():
         flush=True,
     )
     return records
-
-
-def migrate_robots_hold(latest, incoming, artifact):
-    """Apply only the independently reviewed exact original robots403 provenance."""
-    old_head = "a97e28475634b9ff61489a11cd6378c9dafc67ae"
-    pins = {
-        38073040828: (
-            11677184845,
-            "sha256:38476379c439f6e907b2ee8787595ce1b3731f0c7add08477d0d1f1cceffaffa",
-        ),
-        38073085228: (
-            11678320011,
-            "sha256:7509f5ad862fe2460a925db4275942e4e766fcc809737e5751173f6b9d3bffb6",
-        ),
-    }
-    if (
-        latest != (38073085228, 1, SOURCE_ID)
-        or (artifact["id"], artifact["digest"]) != pins[38073085228]
-    ):
-        raise AdapterError(
-            "Original robots migration identity changed", "access"
-        )
-    current_id, _ = current_run_identity()
-    result = workflow_api("/actions/workflows/380704472/runs?per_page=100")
-    runs = result.get("workflow_runs")
-    if not isinstance(runs, list) or result.get("total_count") != len(runs):
-        raise AdapterError("Incomplete migration history", "access")
-    historical = [
-        run
-        for run in runs
-        if run.get("id") != current_id
-        and not reviewed_zero_publisher_attempt(run)
-    ]
-    if len(historical) != 2 or {run.get("id") for run in historical} != set(
-        pins
-    ):
-        raise AdapterError(
-            "Robots migration cannot replace a new attempt's state", "access"
-        )
-    for run in historical:
-        if (
-            run.get("run_attempt") != 1
-            or run.get("head_sha") != old_head
-            or run.get("conclusion") != "failure"
-        ):
-            raise AdapterError("Original migration history changed", "access")
-        completed_identity(run)
-    first = workflow_api("/actions/runs/38073040828/artifacts?per_page=100")
-    entries = first.get("artifacts")
-    if (
-        not isinstance(entries, list)
-        or len(entries) != 1
-        or first.get("total_count") != 1
-        or entries[0].get("id") != pins[38073040828][0]
-        or entries[0].get("digest") != pins[38073040828][1]
-        or entries[0].get("expired") is not False
-        or entries[0].get("workflow_run", {}).get("id") != 38073040828
-    ):
-        raise AdapterError(
-            "Original refusal artifact unavailable/changed", "access"
-        )
-    first_state = download_inert_artifact(
-        (38073040828, 1, SOURCE_ID), *pins[38073040828]
-    )
-    legacy = {
-        "schema": 1,
-        "family": FAMILY,
-        "starts": [1791654420.0719957],
-        "blocked": True,
-    }
-    expected_first = validate_budget(
-        {
-            **legacy,
-            "observed_at": 1791654420.2602344,
-            "not_before": 1791654420.0718863,
-        }
-    )
-    expected_last = validate_budget(
-        {
-            **legacy,
-            "observed_at": 1791654460.8156085,
-            "not_before": 1791654520.8156075,
-        }
-    )
-    if first_state != expected_first or incoming != expected_last:
-        raise AdapterError(
-            "Mixed/unknown refusal history cannot be reclassified", "access"
-        )
-    native = validate_budget(dict(_REVIEWED_NATIVE_STATE))
-    combined = dict(incoming)
-    for key in (
-        "observed_at",
-        "not_before",
-        "interval",
-        "page_interval",
-        "rate_failures",
-        "completed_at",
-        "inventory_completed_at",
-    ):
-        combined[key] = max(first_state[key], incoming[key], native[key])
-    combined["starts"] = sorted(
-        set(first_state["starts"] + incoming["starts"] + native["starts"])
-    )[-10:]
-    # Only the exact two verified robots bits are reclassified; native/local
-    # refusals remain binding. restore_family_artifact merges live local state.
-    combined["blocked"] = native["blocked"]
-    combined["not_before"] = max(
-        combined["not_before"], _REVIEWED_LOCAL_NOT_BEFORE
-    )
-    return validate_budget(combined)
 
 
 _GUARD_PARENT = _GUARD_PARENT_ID = None
