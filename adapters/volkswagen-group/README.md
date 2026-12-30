@@ -66,6 +66,9 @@ stop the affected collection.
 4. [publish](publish.py) retains the original
    `volkswagen-group-<24 hex>` SHA-256 identity over
    `volkswagen-group|<native JobID>` and the existing first-seen dates.
+   For Studierende, Abschlussarbeit or Masterarbeit in the title takes
+   precedence and maps to training. Other titles beginning with the word
+   Praktikum map to internships. The evidence retains the native career level.
    It maps the native career-level field, publishes concise German factual
    summaries and compatible objective qualification/document requirements,
    including semantically named eligibility sections; missing expected
