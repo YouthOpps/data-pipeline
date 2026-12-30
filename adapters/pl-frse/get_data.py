@@ -2167,6 +2167,7 @@ def directory_application(main, url, children):
         link = discovered_link(url, anchor.attrs.get("href", ""))
         if not link or urllib.parse.urldefrag(link).url not in children:
             continue
+        cards.add(anchor)
         node = parents[anchor]
         while node is not main:
             classes = node.attrs.get("class", "").split()
@@ -2183,7 +2184,11 @@ def directory_application(main, url, children):
         for child in node.children:
             if isinstance(child, str):
                 result.children.append(child)
-            elif child not in cards and child.tag not in ("a", "button"):
+            elif child not in cards and child.tag != "button":
+                if (child.tag == "a" and invitation(child.text())
+                        and not any(isinstance(part, str) and part.strip()
+                                    for part in node.children)):
+                    continue
                 result.children.append(copy(child))
         return result
 
