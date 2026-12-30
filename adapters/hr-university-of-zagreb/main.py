@@ -50,9 +50,10 @@ def run():
             payload.update(
                 baseline=baseline, previous=previous, attempt=source.utc_now()
             )
-            records, documents, gaps, delayed = collect(client)
+            records, documents, gaps, delayed, pending = collect(client)
             payload.update(
-                records=records, documents=documents, gaps=gaps, delayed=delayed
+                records=records, documents=documents, gaps=gaps,
+                delayed=delayed, pending=pending,
             )
         else:
             payload = json.loads(inventory.read_text("utf8"))
@@ -66,11 +67,19 @@ def run():
             documents = payload.pop("documents")
             gaps = payload.pop("gaps")
             delayed = payload.pop("delayed")
+            pending = payload.pop("pending")
+            client.stage = "notice collection"
+            print(f"Notice part 2: {len(pending)} URLs")
+            delayed.update(source.collect_notices(
+                client, pending, records, documents, gaps
+            ))
+            print(f"Part 2 complete: {len(delayed)} delayed across both parts")
             if delayed:
                 client.stage = "notice recovery"
                 print(f"Rechecking {len(delayed)} interrupted notices")
                 client.delayed.update(delayed)
                 source.collect_notices(client, delayed, records, documents, gaps)
+            print(f"Queued {len(documents)} document references")
             client.stage = "documents"
             records = source.document_terms(client, records, documents)
             if gaps:
@@ -101,6 +110,7 @@ def run():
             payload.pop("documents", None)
             payload.pop("gaps", None)
             payload.pop("delayed", None)
+            payload.pop("pending", None)
         raise
     finally:
         payload["timing"] = timing.snapshot(client.limiter)

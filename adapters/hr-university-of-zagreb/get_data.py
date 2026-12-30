@@ -1495,6 +1495,11 @@ def parse_call(root, url, category):
     records = []
     for code, track_category in tracks:
         track = dict(record)
+        # Document review adds evidence independently for each track.
+        classification = record["classification"]
+        track["classification"] = dict(
+            classification, evidence=classification["evidence"].copy()
+        )
         track["id"] = hashlib.sha256(
             (SOURCE_ID + "|" + url + "|" + code).encode()
         ).hexdigest()[:24]
@@ -1827,13 +1832,19 @@ def get_data(client):
         cards = discover_calls(client, seed, category, errors)
         for url, item in cards.items():
             calls.setdefault(url, item)
-    delayed = collect_notices(client, calls, records, documents, errors)
-    print(f"Queued {len(documents)} document references")
+    notices = sorted(calls.items())
+    split = (len(notices) + 1) // 2
+    first = dict(notices[:split])
+    pending = dict(notices[split:])
     print(
         f"Discovered {len(faculties)} faculty pages and {len(calls)} notices",
         file=sys.stderr,
     )
-    return parse_inventory(records), documents, errors, delayed
+    print(f"Notice part 1: {len(first)} URLs, {len(pending)} pending")
+    delayed = collect_notices(client, first, records, documents, errors)
+    print(f"Part 1 complete: {len(delayed)} delayed, "
+          f"{len(documents)} document references")
+    return parse_inventory(records), documents, errors, delayed, pending
 
 
 def collect_notices(client, calls, records, documents, errors):

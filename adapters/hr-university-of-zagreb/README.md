@@ -65,10 +65,12 @@ of publication through the source's operational timing backup and metadata.
 
 ## Document review and handoff
 
-The inventory job collects public listings and notices. A second serialized
-job reads the necessary linked university PDFs, checks the terms and formats
-the result. The inventory handoff contains only derived records and document
-references for the same run and attempt. Rerun all jobs together. The final
+The inventory job collects all listings and sorts the distinct notice URLs.
+It reads the first half, including the middle notice for an odd total. The
+second serialized job restores timing, checks robots and reads the remaining
+notices before checking documents and formatting the result. The handoff
+contains derived records, pending and delayed notices, document references,
+gaps and timing for the same run and attempt. Rerun all jobs together. The final
 writer uses a separate publication payload. Operational timing backups use
 distinct names per stage and are restored alongside metadata before access.
 
@@ -87,6 +89,10 @@ job. It checks permitted documents before rejecting an incomplete refresh
 and preserving the prior pair. Publisher refusals, challenges and failed
 access checks stop collection.
 After the ordinary paced retry, interrupted archive pages get one more
-read behind known sibling pages. Interrupted notices get one more read in
-the document job after robots and timing checks. Only the original URL
+read behind known sibling pages. Interrupted notices from both parts get one
+more read in the document job after the regular notices. Only the original URL
 can resolve its gap. Recovered notices contribute their own document links.
+The two part counts should sum to the discovered total. Delayed reads are
+reported separately. The document log counts references and distinct PDFs.
+The split gives each job more time for slow responses. If a job still exceeds
+its available time, the refresh fails and preserves the previous records.
