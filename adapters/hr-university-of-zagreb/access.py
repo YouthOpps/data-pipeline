@@ -23,6 +23,10 @@ class Interrupted(Unavailable):
     """A transient transport failure exhausted the immediate retry."""
 
 
+class Missing(Unavailable):
+    """The publisher reported that a resource is absent."""
+
+
 class Budget(RateLimit):
     physical_gap = 12.2
     inventory_gap = 30
@@ -124,6 +128,13 @@ class University(Client):
             self.rechecking = False
 
     def pdf(self, url):
+        self.rechecking = url in self.delayed
+        try:
+            return self._pdf(url)
+        finally:
+            self.rechecking = False
+
+    def _pdf(self, url):
         for _ in range(6):
             parts = urlsplit(url)
             if parts.scheme != "https" or parts.netloc != self.host:
@@ -187,7 +198,7 @@ class University(Client):
                     print(f"HTTP {status} at {path}, paced retry")
                     continue
                 if status in (404, 410) and self.rules is not None:
-                    raise Unavailable(f"HTTP {status} at {path}")
+                    raise Missing(f"HTTP {status} at {path}")
                 if status >= 400 and status not in (404, 410, 429):
                     raise Unavailable(f"HTTP {status} at {path}")
                 return status, headers, body
