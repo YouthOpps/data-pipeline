@@ -63,7 +63,9 @@ historical award hash separately for identity continuity. Treat a catalogue
 target with a discovered child notice or annual contest as a programme
 directory. Read the child separately. Exclude child cards and standalone
 action links from the directory's own application evidence and dates. Use
-the full programme content when attaching supporting information.
+the full programme content when attaching supporting information. If every
+application window on a directory has elapsed, use the latest closing for
+expiry and retention. An explicit renewal starts a new application window.
 Other unresolved
 details fail the refresh and preserve the previous pair.
 

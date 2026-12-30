@@ -1951,7 +1951,8 @@ def programme_fields(content):
     return fields
 
 
-def record_from_content(url, title, content, category, reference=None):
+def record_from_content(url, title, content, category, reference=None, *,
+                        directory=False):
     fields = programme_fields(content)
     blocks = content_blocks(content)
     links = material_links(content, url)
@@ -2016,11 +2017,14 @@ def record_from_content(url, title, content, category, reference=None):
     record["application_dates"] = closings
     unique = {entry["date"] for entry in closings}
     days = {date[:10] for date in unique}
-    if len(days) == 1 and kind != "programme-overview":
+    today = datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
+    # An archive with only elapsed rounds cannot be an undated open call.
+    # A renewal has already narrowed the evidence in application_dates().
+    elapsed_directory = directory and bool(days) and max(days) < today
+    if kind != "programme-overview" and (len(days) == 1 or elapsed_directory):
         record["deadline"] = max(unique)
     term = " ".join(
         n.text() for n in nodes(content, class_name="term_box_content"))
-    today = datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
     record["application_closed"] = (
         kind != "programme-overview" and application_closed(term, text))
     if record["application_closed"]:
@@ -2160,6 +2164,13 @@ def contest_directory(url, children):
 
 def directory_application(main, url, children):
     """Keep independent prose, excluding linked cards and standalone actions."""
+    def is_card(node):
+        classes = node.attrs.get("class", "").split()
+        return (node.tag in ("article", "li", "tr")
+                or "desc_holder" in classes
+                or any(name == "card" or name.endswith("-card")
+                       for name in classes))
+
     cards = set()
     parents = {child: node for node in main.walk() for child in node.children
                if isinstance(child, Node)}
@@ -2170,11 +2181,7 @@ def directory_application(main, url, children):
         cards.add(anchor)
         node = parents[anchor]
         while node is not main:
-            classes = node.attrs.get("class", "").split()
-            if (node.tag in ("article", "li", "tr")
-                    or "desc_holder" in classes
-                    or any(name == "card" or name.endswith("-card")
-                           for name in classes)):
+            if is_card(node):
                 cards.add(node)
                 break
             node = parents[node]
@@ -2192,7 +2199,33 @@ def directory_application(main, url, children):
                 result.children.append(copy(child))
         return result
 
-    return copy(main)
+    content = copy(main)
+    # Newest-first directories can put the archive after the renewal.
+    # Preserve adjacent prose only up to the next independent notice.
+    parents = {child: node for node in content.walk() for child in node.children
+               if isinstance(child, Node)}
+    blocks = [node for node in content.walk()
+              if node.tag in ("p", "li", "h1", "h2", "h3", "h4", "td")]
+    for index in range(len(blocks) - 1, -1, -1):
+        block = blocks[index]
+        if not _RENEWAL.search(block.text()):
+            continue
+        node = block
+        while node is not content:
+            if is_card(node):
+                return node
+            node = parents[node]
+        notice = Node("article")
+        notice.children.append(block)
+        for following in blocks[index + 1:]:
+            if (parents[following] is not parents[block]
+                    or following.tag != "p"
+                    or re.search(r"\br\.?\s+\d{1,2}\.\d{1,2}\.\d{4}\s*$",
+                                 following.text())):
+                break
+            notice.children.append(following)
+        return notice
+    return content
 
 
 def competition_evidence(content, title):
@@ -2381,7 +2414,8 @@ def parse_inventory(pages, previous):
                 and not competition_evidence(content, title)):
             excluded.append((url, "no current application evidence"))
             continue
-        record = record_from_content(canonical, title, content, category)
+        record = record_from_content(canonical, title, content, category,
+                                     directory=url in directories)
         if is_news and record["application_dates"]:
             dates = sorted({item["date"] for item in record["application_dates"]})
             print("News application dates:", urllib.parse.urlsplit(url).path[:120],
