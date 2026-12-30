@@ -130,16 +130,20 @@ def retain_expired(records, previous, now, date_zone=LATEST_DAY):
     return active + expired
 
 
-def _restore_provenance(source, records, revision):
-    """Recover earlier timestamps only for exact, surviving identities."""
-    history = _read_records(source, revision)
-    if not isinstance(history, list):
+def _index_history(source, rows):
+    if not isinstance(rows, list):
         raise ValueError("Invalid historical source data")
     prior = {}
-    for row in history:
+    for row in rows:
         if row["source"] != source or row["id"] in prior:
             raise ValueError("Invalid historical source identity")
         prior[row["id"]] = row
+    return prior
+
+
+def _restore_provenance(source, records, revision):
+    """Recover earlier timestamps only for exact, surviving identities."""
+    prior = _index_history(source, _read_records(source, revision))
     restored = 0
     for row in records:
         old = prior.get(row["id"])
@@ -159,14 +163,51 @@ def _restore_provenance(source, records, revision):
     return restored
 
 
-def commit(source, baseline, files, *, date_zone=None, history_revision=None):
+def select_history(source, rows, ids):
+    """Select exact identities from one source publication."""
+    indexed = _index_history(source, rows)
+    if (not isinstance(ids, list)
+            or not all(isinstance(key, str) for key in ids)
+            or len(set(ids)) != len(ids)):
+        raise ValueError("Invalid historical identity selection")
+    if not set(ids).issubset(indexed):
+        raise ValueError("Missing historical source identity")
+    return [indexed[key] for key in ids]
+
+
+def retention_records(source, references):
+    """Resolve revision-to-ID references from the source's own data.json."""
+    records = {}
+    for revision, ids in references.items():
+        if not re.fullmatch(r"[0-9a-f]{40}", revision):
+            raise ValueError("Invalid historical source revision")
+        rows = _read_records(source, revision)
+        for row in select_history(source, rows, ids):
+            if row["id"] in records:
+                raise ValueError("Duplicate historical opportunity ID")
+            records[row["id"]] = row
+    return list(records.values())
+
+
+def merge_history(previous, history):
+    """Keep the immediate baseline ahead of older evidence for each ID."""
+    known = {row["id"] for row in previous}
+    return previous + [row for row in history if row["id"] not in known]
+
+
+def commit(source, baseline, files, *, date_zone=None, history_revision=None,
+           retention_history=None):
     """Update main without force and reflect the confirmed result in files.
 
     A source opts into retention by passing a date_zone as in retain_expired.
     Omitted date_zone preserves the original publication path during migration.
+    Optional retention_history references supply missing prior identities only.
     """
     if not os.environ.get("DATA_SOURCE_TOKEN"):
         raise RuntimeError("Missing data-source publication token")
+    if retention_history is not None and (
+            date_zone is None or "data.json" not in files):
+        raise ValueError("Retention history requires a retained refresh")
     if history_revision is not None and (
             date_zone is None or "data.json" not in files
             or not re.fullmatch(r"[0-9a-f]{40}", history_revision)):
@@ -179,8 +220,12 @@ def commit(source, baseline, files, *, date_zone=None, history_revision=None):
                 or submitted.get("state", "success") != "success"):
             raise ValueError("Only a successful refresh may replace source data")
         previous = read(source, baseline, "data.json", []) or []
+        prior = previous
+        if retention_history:
+            history = retention_records(source, retention_history)
+            prior = merge_history(previous, history)
         records = retain_expired(
-            files["data.json"], previous, datetime.now(timezone.utc), date_zone
+            files["data.json"], prior, datetime.now(timezone.utc), date_zone
         )
         if history_revision is not None:
             records = deepcopy(records)

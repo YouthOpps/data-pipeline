@@ -8,7 +8,7 @@ import sys
 from common import data_source, timing
 from common.robots import Blocked
 from .get_data import Publisher, SOURCE_ID, get_data, utc_now
-from .publish import format_records, metadata
+from .publish import metadata, prepare_records
 
 
 def collect(client):
@@ -28,10 +28,13 @@ def main(directory):
     saved = timing.restore(378390311, "de-rausvonzuhaus-timing")
     client = Publisher(previous.get("timing", {}), saved)
     files = {}
+    references = None
     try:
         page = collect(client)
         client.stage = "format /lastminute"
-        records = format_records(page, records, attempt)
+        records, references, pending = prepare_records(
+            page, records, baseline, previous, attempt
+        )
         files["data.json"] = records
         state = "success"
         message = "Validated complete vacancy inventory"
@@ -53,7 +56,9 @@ def main(directory):
     files["metadata.json"] = metadata(
         previous, attempt, state, len(records), message, waits
     )
-    payload = dict(baseline=baseline, files=files)
+    if state == "success":
+        files["metadata.json"]["pending_expiry"] = pending
+    payload = dict(baseline=baseline, files=files, retention_history=references)
     prepared = directory / "prepared.json"
     prepared.write_text(
         json.dumps(payload), encoding="utf-8"
