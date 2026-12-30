@@ -9,6 +9,26 @@ from .get_data import Publisher, SOURCE_ID, get_data, utc_now
 from .publish import format_records, metadata, publish
 
 ARTIFACT = "pl-frse-timing"
+PROVENANCE_REVISION = "e049074693747581a49b2ad7c19400ab596e17a2"
+
+
+def restore_provenance(records, old, baseline):
+    """Recover timestamps only for freshly verified returning identities."""
+    known = {item["id"] for item in old}
+    new = [item for item in records if item["id"] not in known]
+    if not new:
+        return
+    history = data_source.read(
+        SOURCE_ID, dict(baseline, head=PROVENANCE_REVISION), "data.json", [])
+    stamps = {
+        (item["id"], item["url"]): (item["created_at"], item["first_seen_at"])
+        for item in history if item["source"] == SOURCE_ID
+    }
+    for item in new:
+        key = (item["id"], item["url"])
+        if item["source"] == SOURCE_ID and key in stamps:
+            item["created_at"], item["first_seen_at"] = stamps[key]
+            print("Restored provenance:", item["id"], item["first_seen_at"])
 
 
 def collect():
@@ -21,6 +41,7 @@ def collect():
     try:
         records = format_records(get_data(publisher, old), old, attempt,
                                  utc_now())
+        restore_provenance(records, old, baseline)
     except Exception as error:
         records = old
         failure = error

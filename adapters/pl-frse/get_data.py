@@ -796,30 +796,29 @@ _CLOSING = re.compile(
 )
 
 
-def closing_dates(blocks):
+def closing_dates(blocks, *, adjacent=False):
     """Use only explicit application closings with a complete source year."""
     dates = []
-    for block in blocks:
-        if re.search(
-                r"czas trwania.*projekt|okres realizacji|okres trwałości",
-                block,
-                re.I,
-        ):
-            continue
-        if re.search(r"planowan|przewidywan|orientacyjn|wstępny termin", block,
-                     re.I):
-            continue
+    for index, block in enumerate(blocks):
         for closing in _CLOSING.finditer(block):
+            tail = block[closing.end():]
+            # Only a date at the start of the next block can complete a
+            # dangling closing phrase. Never borrow a later year.
+            if (adjacent and not tail.strip() and index + 1 < len(blocks)
+                    and _DATE.match(blocks[index + 1])):
+                tail = " " + blocks[index + 1]
+            match = re.match(r"\s*(?:dnia\s+)?", tail)
+            date = _DATE.match(tail, match.end())
+            if date is None:
+                continue
             # Cancellation instructions may precede the matched keyword.
             prefix = re.split(r"(?<!r)[.!?;]\s*", block[:closing.start()])[-1]
-            if re.search(r"rezygnac|odwołan|wycofani", prefix, re.I):
-                continue
-            tail = block[closing.end():]
-            # A partial date cannot borrow a year from a later event or result.
-            match = re.match(r"\s*(?:dnia\s+)?", tail)
-            offset = match.end()
-            date = _DATE.match(tail, offset)
-            if date is None:
+            suffix = re.split(r"(?<!\br)[.!?;]", tail[date.end():], 1)[0]
+            context = prefix + closing.group() + suffix
+            if re.search(
+                    r"rezygnac|odwołan|wycofani|czas trwania.*projekt|"
+                    r"okres realizacji|okres trwałości|planowan|przewidywan|"
+                    r"orientacyjn|wstępny termin", context, re.I):
                 continue
             try:
                 if date["day"]:
@@ -833,7 +832,7 @@ def closing_dates(blocks):
                                      int(date["d"]))
             except ValueError:
                 continue
-            evidence = block[closing.start():closing.end() + date.end()]
+            evidence = closing.group() + tail[:date.end()]
             dates.append({
                 "date": value.date().isoformat(),
                 "evidence": evidence
@@ -1185,7 +1184,7 @@ def results_only_news(title, content):
                  r"nab[oó]r rozpocznie się|na zgłoszenia czekamy|"
                  r"zgłoszenia[^.!?]*do|"
                  r"zgłoś|weź udział", text, re.I):
-        dates = closing_dates([current_round(text)])
+        dates = application_dates(content)
         today = datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
         if not dates or any(item["date"] >= today for item in dates):
             return False
@@ -1339,13 +1338,31 @@ def current_round(text):
     return text[renewals[-1].start():] if renewals else text
 
 
+def application_dates(content, fields=None):
+    """Keep paragraph boundaries after the last explicit renewal."""
+    blocks = content_blocks(content)
+    for index in range(len(blocks) - 1, -1, -1):
+        if _RENEWAL.search(blocks[index]):
+            return closing_dates(
+                [current_round(blocks[index]), *blocks[index + 1:]],
+                adjacent=True)
+    if fields is None:
+        fields = programme_fields(content)
+    dates = closing_dates(blocks, adjacent=True)
+    for field in fields:
+        for item in closing_dates([field["label"] + " " + field["text"]]):
+            if item not in dates:
+                dates.append(item)
+    return dates
+
+
 def live_announcement(content, title):
     """Require a current application window or a dated invitation."""
     text = current_round(content.text())
     today = datetime.now(ZoneInfo("Europe/Warsaw")).date().isoformat()
     if application_closed("", text):
         return False
-    dates = closing_dates([text])
+    dates = application_dates(content)
     if dates:
         return any(item["date"] >= today for item in dates)
     if not re.search(
@@ -1876,17 +1893,22 @@ def application_closed(term, text):
     return True
 
 
-def record_from_content(url, title, content, category, reference=None):
+def programme_fields(content):
     fields = []
     for group in nodes(content, class_name="details_list"):
         labels = nodes(group, class_name="list_left")
         values = nodes(group, class_name="list_right")
         if len(labels) != len(values):
-            raise AdapterError("Unpaired programme fields: " + url)
+            raise AdapterError("Unpaired programme fields")
         fields.extend({
             "label": label.text(),
             "text": value.text()
         } for label, value in zip(labels, values))
+    return fields
+
+
+def record_from_content(url, title, content, category, reference=None):
+    fields = programme_fields(content)
     blocks = content_blocks(content)
     links = material_links(content, url)
     text = " ".join(blocks)
@@ -1946,11 +1968,7 @@ def record_from_content(url, title, content, category, reference=None):
         "Residence and institutional affiliation are not nationality "
         "eligibility.",
     ]
-    closing_blocks = blocks + [
-        item["label"] + " " + item["text"] for item in fields]
-    if current_round(text) != text:
-        closing_blocks = [current_round(text)]
-    closings = closing_dates(closing_blocks)
+    closings = application_dates(content, fields)
     record["application_dates"] = closings
     unique = sorted({entry["date"] for entry in closings})
     if len(unique) == 1 and kind != "programme-overview":
@@ -2151,6 +2169,14 @@ def parse_inventory(pages, previous):
             continue
         results_only = is_news and results_only_news(title, content)
         if is_news and (results_only or not live_announcement(content, title)):
+            if url in prior_urls or _CALL_WORDS.search(title):
+                dates = sorted({item["date"]
+                                for item in application_dates(content)})
+                if url in prior_urls or dates:
+                    print("Excluded news:", urllib.parse.urlsplit(url).path[:120],
+                          "results only", results_only, "closed",
+                          application_closed("", current_round(content.text())),
+                          "application dates", dates[:5], file=sys.stderr)
             if url in prior_urls:
                 record = record_from_content(
                     url, title, content, news_category(title, text))
@@ -2199,6 +2225,10 @@ def parse_inventory(pages, previous):
                 "publishing call catalogue title",
             )
         record = record_from_content(canonical, title, content, category)
+        if is_news and record["application_dates"]:
+            dates = sorted({item["date"] for item in record["application_dates"]})
+            print("News application dates:", urllib.parse.urlsplit(url).path[:120],
+                  dates[:5], file=sys.stderr)
         if record["id"] in records:
             prior = records[record["id"]]
             prior["details"].setdefault("aliases", []).append({
