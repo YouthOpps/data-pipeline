@@ -680,7 +680,7 @@ _LATER_INTAKE = re.compile(
     r"|applications? (?:open|reopen|are accepted|are invited) annually)\b", re.I)
 
 
-def _past_placement(title, blocks, now, recurring):
+def _past_placement(title, blocks, now, recurring, diagnostics):
     """Require the article to tie the advertised placement to one past term."""
     terms = list(_TERM.finditer(title))
     kinds = set(re.findall(rf"\b{_PLACEMENT_TYPE}\b", title.lower()))
@@ -696,6 +696,7 @@ def _past_placement(title, blocks, now, recurring):
     text = " ".join(blocks)
     if _LATER_INTAKE.search(text) or any(
             int(value) > year for value in re.findall(r"\b20\d\d\b", text)):
+        diagnostics["other intake or year"] = 1
         return False
     period = rf"(?:{season} {year}|{year} {season})"
     if any((match[1] or match[4]).lower() != season
@@ -709,16 +710,19 @@ def _past_placement(title, blocks, now, recurring):
             text, re.I):
         if (match[1] or match[2]).lower() != season:
             return False
-    if recurring:
-        # A rolling process is limited to the old term only when explicitly
-        # attached to that placement. General rolling intake stays eligible.
-        scoped = re.compile(
-            rf"applications? for (?:the )?(?:{period} {placement}"
-            rf"|{season} {placement} {year}) (?:are |were )?"
-            r"(?:accepted|reviewed|considered) on a rolling basis[.]?", re.I)
-        return (any(scoped.fullmatch(line) for line in blocks)
-                and all(scoped.fullmatch(line) for line in blocks
-                        if ONGOING.search(line) or INVITATION.search(line)))
+    # A scoped statement need not match the general rolling-intake wording.
+    scoped = re.compile(
+        rf"applications? for (?:the )?(?:{period} {placement}"
+        rf"|{season} {placement} {year}) (?:are |were )?"
+        r"(?:accepted|reviewed|considered) on a rolling basis[.]?", re.I)
+    statements = re.split(r"(?<=[.!?])\s+", text)
+    limited = sum(bool(scoped.fullmatch(sentence)) for sentence in statements)
+    if recurring or limited:
+        other = sum(bool(ONGOING.search(sentence) or INVITATION.search(sentence)
+                         or re.search(r"\b(?:applications?|intake) for\b", sentence, re.I))
+                    for sentence in statements if not scoped.fullmatch(sentence))
+        diagnostics.update(intake=limited + other, scoped=limited)
+        return limited > 0 and not other
     # A season mentioned in a biography or an earlier edition is insufficient.
     schedule = re.compile(
         rf"(?:the )?(?:applications? (?:are (?:open|invited|being accepted) )?"
@@ -824,6 +828,13 @@ _HOST = re.compile(
 _MULTI_EMPLOYER = re.compile(
     r"\b(?:at|across) (?:[\w-]+ ){0,3}(?:organi[sz]ations|companies"
     r"|institutions|universities|employers)\b", re.I)
+_DIGEST = re.compile(
+    r"\b(?:international|global) job opportunities\b"
+    r"|\b(?:jobs|job opportunities|internships|fellowships|scholarships"
+    r"|scholarship opportunities)\b.*\b(?:currently open|worldwide"
+    r"|around the world|across the world|roundup|digest)\b"
+    r"|\b(?:jobs|job opportunities|internships|fellowships|scholarships)\b"
+    rf".*[-–—]\s+{MONTH}\s+{DAY},?\s+\d{{4}}\b", re.I)
 
 
 def _role_host(heading):
@@ -841,12 +852,15 @@ def _numbered_collection(title, article, count, targets, labels, diagnostics):
         return False, "single employer"
     shared_target = len(targets) == 1 and sum(targets.values()) >= 2
     entries = {}
+    lead = []
     current = None
     for line in article.blocks:
         # WordPress sometimes flattens several numbered paragraphs together.
         parts = re.split(r"(?:^|\s)(\d{1,3})[.)]\s+", line)
         if current is not None:
             entries[current].append(parts[0])
+        elif not entries:
+            lead.append(parts[0])
         for index in range(1, len(parts), 2):
             number = int(parts[index])
             current = number if 1 <= number <= count else None
@@ -859,6 +873,7 @@ def _numbered_collection(title, article, count, targets, labels, diagnostics):
     linked = set()
     named = set()
     listings = set()
+    programmes = set()
     hosted = 0
     for lines in entries.values():
         label = lines[0].strip()
@@ -880,6 +895,12 @@ def _numbered_collection(title, article, count, targets, labels, diagnostics):
                                   r"|conditions|funding|places?|slots?|streams?"
                                   r"|categories|options|components)\b", heading, re.I)):
             listings.add(heading.casefold())
+        programme = re.search(
+            r"\b(?:[A-Z][\w-]* ){2,}(?:Fellowship|Scholarship|Grant|Award)\b",
+            heading)
+        if programme and not re.search(
+                r"\b(?:tracks?|themes?|categories|streams?|levels?)\b", heading, re.I):
+            programmes.add(programme[0].casefold())
         if re.search(instruction, " ".join(lines), re.I):
             applications.add(heading.casefold())
         provider = re.search(
@@ -898,40 +919,61 @@ def _numbered_collection(title, article, count, targets, labels, diagnostics):
             linked.add(labels[heading.casefold()])
     diagnostics.update(entries=len(entries), named=len(named), hosts=len(providers),
                        linked=len(linked), instructions=len(applications),
-                       listings=len(listings))
+                       listings=len(listings), programmes=len(programmes))
     if len(linked) >= 2 and not shared_target and len(named) >= 2:
         return True, None
     if len(providers) >= 2 or (len(applications) >= 2 and not shared_target):
         return True, None
     if shared_target:
         return False, "repeated application target"
-    if (_MULTI_EMPLOYER.search(title) and len(entries) == count
-            and not (len(providers) == 1 and hosted >= 2)
-            and len(listings) >= 2 and not targets and not re.search(
-                r"\b(?:single|one|same|shared|common) (?:application|deadline"
-                r"|employer|programme|program)\b|\b(?:apply once|hiring for both"
-                r"|(?:both|all) (?:roles|positions|tracks) (?:are|share|use)"
-                r"|(?:is|are) (?:hiring|recruiting)|(?:submit|send) (?:your|their) cv)\b",
-                " ".join(article.blocks), re.I)):
-        return True, None
+    if len(entries) == count and not targets:
+        # Recruitment verbs within one numbered entry say nothing about the
+        # other entries. Only the lead can supply that group-level context.
+        if re.search(r"\b(?:is|are) (?:hiring|recruiting)\b"
+                     r"|\b(?:submit|send) (?:your|their) cv\b"
+                     r"|\bapply once\b(?! for (?:both|either)\b)"
+                     r"|\b(?:single|one|same|shared|common) (?:application|deadline"
+                     r"|employer|programme|program)\b", " ".join(lead), re.I):
+            return False, "recruitment in lead"
+        if len(providers) == 1 and hosted >= 2:
+            return False, "single employer"
+        if _MULTI_EMPLOYER.search(title) and len(listings) >= 2:
+            return True, None
+        if _DIGEST.search(title) and (len(listings) >= 2 or len(programmes) >= 2):
+            return True, None
+        if _DIGEST.search(title) and len(programmes) == 1:
+            return False, "one named programme"
+        if not (_DIGEST.search(title) or _MULTI_EMPLOYER.search(title)):
+            return False, "no compilation framing"
     if len(entries) < 2:
         return False, "fewer than two numbered entries"
+    if len(entries) != count:
+        return False, "incomplete numbering"
     return False, "numbered entries without independent evidence"
 
 
 def _roundup(title, article, link, diagnostics):
     """Require distinct listings or application paths within a collection."""
+    collection = _COLLECTION.search(title)
+    pair = collection and collection["count"] == "2"
+    common_terms = (
+        r"(?:roles|positions|tracks) (?:share|use) "
+        r"(?:(?:the )?same |a single |one |a common |a shared |an? )?"
+        r"(?:application(?: form| process| portal)?|deadline|recruitment process"
+        r"|selection process|closing date)\b")
     shared = any(re.search(
         r"\b(?:(?:single|one|common|shared) application (?:form )?|deadline )"
         r"for all (?:listed |these |of the )?"
         r"(?:tracks|positions|places|awards|programs|scholarships|opportunities"
-        r"|jobs|internships|events|grants|fellowships)\b",
+        r"|jobs|internships|events|grants|fellowships)\b"
+        r"|\bapply once for all (?:listed )?(?:roles|positions|tracks|jobs|places"
+        r"|awards|scholarships|programs|opportunities)\b"
+        rf"|\ball {common_terms}",
         line, re.I) for line in article.blocks)
     if shared:
         return None, "shared terms"
     if _event_roundup(title, article.blocks):
         return "independently dated events", None
-    collection = _COLLECTION.search(title)
     if not collection:
         return None, None
     source = urlsplit(link)
@@ -971,6 +1013,13 @@ def _roundup(title, article, link, diagnostics):
     diagnostics.update(targets=len(targets))
     if len(targets) >= 2 and len(sections) >= 2:
         return "separate applications", None
+    if pair and any(re.search(
+            r"\b(?:(?:one application (?:form )?|apply once) for (?:both|either)"
+            r"|hiring for both) (?:listed )?(?:roles|positions|tracks|jobs|places"
+            r"|awards|scholarships|programs|opportunities)\b"
+            rf"|\bboth {common_terms}",
+            line, re.I) for line in article.blocks):
+        return None, "shared terms for both entries"
     # Links to roles at one employer do not establish independent calls.
     # Other listings, item deadlines and providers still need examination.
     if len(role_hosts) >= 2 and len(set(role_hosts.values())) == 1:
@@ -1260,7 +1309,7 @@ def get_data(client, robots_text, records):
         recurring = bool(ONGOING.search(text))
         ongoing = recurring or bool(NO_FIXED_DEADLINE.search(text))
         if (not explicitly_closed and not choices
-                and _past_placement(title, blocks, now, recurring)):
+                and _past_placement(title, blocks, now, recurring, structure)):
             placements += 1
             continue
         if (not explicitly_closed and not choices
@@ -1288,7 +1337,7 @@ def get_data(client, robots_text, records):
             diagnostics[identity] = (evidence, structure)
         elif not choices and _TERM.search(title):
             diagnostics[identity] = (
-                "rolling intake" if recurring else "placement not confirmed", {})
+                "rolling intake" if recurring else "placement not confirmed", structure)
         rows[identity] = {
             "title": title, "url": item.get("url", link), "tags": tags,
             "published_at": published, "deadlines": choices,
