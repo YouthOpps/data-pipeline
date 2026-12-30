@@ -565,12 +565,17 @@ def discover_links(
     if len(next_targets) > 1:
         raise AdapterError("Ambiguous NSP inventory cursor")
     if next_targets:
-        next_links[url] = next_targets.pop()
-        cursor = next_links[url]
-        while cursor in next_links:
-            if cursor == url:
+        target = next_targets.pop()
+        cursor = target
+        visited = {url}
+        while True:
+            if cursor in visited:
                 raise AdapterError("Repeated NSP inventory cursor")
+            if cursor not in next_links:
+                break
+            visited.add(cursor)
             cursor = next_links[cursor]
+        next_links[url] = target
     return canonical
 
 
