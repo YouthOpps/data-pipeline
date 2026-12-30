@@ -10,8 +10,10 @@ Its embedded JSON describes personalization. The collector reads every card,
 including older projects, then checks each public project page for an application
 link, closure notice or deadline. It does not visit the application portal.
 Each grid must close within its completed page. The collector follows explicit
-next links and rejects cycles or unresolved pagination. Any advertised total
-must match the cards across pages, including repeats. Identical URLs and titles
+next links and rejects cycles or unresolved pagination. A final pagination
+control without a next link requires a matching total and only visited links.
+Any advertised total must match the cards across pages, including repeats.
+Identical URLs and titles
 share one initial detail request. Conflicting titles, malformed cards and incomplete
 responses leave coverage unresolved. The collector checks the remaining known
 projects, then retries unresolved details once through the same paced client.

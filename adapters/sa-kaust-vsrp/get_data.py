@@ -241,6 +241,9 @@ class Inventory(Page):
         self.base = base
         self.next_page = None
         self.pagination = False
+        self.pager_tag = None
+        self.pager_depth = 0
+        self.page_links = set()
         self.incomplete = False
         self.cards = self.grids = 0
         self.depth = 0
@@ -283,6 +286,16 @@ class Inventory(Page):
             self.incomplete = True
         if "pagination" in classes:
             self.pagination = True
+            if not self.pager_depth:
+                self.pager_tag = tag
+        if tag == self.pager_tag:
+            self.pager_depth += 1
+        if self.pager_depth and tag == "a" and attrs.get("href"):
+            try:
+                link = urldefrag(urljoin(self.base, attrs["href"])).url
+                self.page_links.add(link)
+            except ValueError:
+                self.incomplete = True
         if tag == "a" and self.depth:
             if self.url:
                 self.incomplete = True
@@ -308,6 +321,10 @@ class Inventory(Page):
             self.title.append(data)
 
     def handle_endtag(self, tag):
+        if tag == self.pager_tag:
+            self.pager_depth -= 1
+            if not self.pager_depth:
+                self.pager_tag = None
         if tag == "div" and self.depth:
             self.depth -= 1
             if not self.depth:
@@ -333,8 +350,8 @@ def inventory(document, headers, base=ENTRY):
     parser = Inventory(base)
     parser.feed(document)
     parser.close()
-    if (parser.grids != 1 or parser.url or not parser.projects
-            or not parser.body_complete):
+    if (parser.grids != 1 or parser.url or parser.pager_depth
+            or not parser.projects or not parser.body_complete):
         parser.incomplete = True
     print(f"Page: {parser.cards} cards, {len(parser.projects)} projects")
     return parser
@@ -400,14 +417,15 @@ def get_data(client):
             break
         grid.incomplete |= page.incomplete
         grid.cards += page.cards
+        grid.page_links.update(page.page_links)
         if page.total is not None:
             totals.add(page.total)
         for project, title in page.projects.items():
             if grid.projects.setdefault(project, title) != title:
                 grid.incomplete = True
         url = page.next_page
-        if page.pagination and not url:
-            print("Pagination without a next link")
+        if not url and (grid.page_links - seen or (page.pagination and not totals)):
+            print("Unresolved pagination without a next link")
             grid.incomplete = True
     if totals and totals != {grid.cards}:
         print(f"Inventory totals {sorted(totals)} disagree with {grid.cards} cards")
