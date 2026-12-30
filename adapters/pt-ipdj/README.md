@@ -27,7 +27,9 @@ Project execution dates and event schedules are separate from closing dates.
 Date-only deadlines include the closing day in Europe/Lisbon. Keep unknown
 deadlines when the publisher supplies no unambiguous closing date.
 Read submission windows, funding deadlines and extensions in the relevant
-offer. Match separate award
+offer. An extension headline can introduce a dated application period in
+the body. Descriptions of a broader programme do not amend that period.
+Match separate award
 extensions by name, edition and explicit former day. Unresolved changes
 leave the deadline unknown. A dated short working-day window can establish
 historical closure only when no later window or renewal is evident.

@@ -281,8 +281,10 @@ REOPENING = (
 )
 
 
+# A superlative such as "mais alargado programa" describes the programme.
 AMENDMENT = (
-    r"\b(?:prorrogad[oa]s?|prorroga(?:cao)?|alargad[oa]s?|"
+    r"\b(?:prorrogad[oa]s?|prorroga(?:cao)?|"
+    r"(?!(?<=mais )alargados? programas?\b)alargad[oa]s?|"
     r"novo prazo|prazo revisto)\b"
 )
 
@@ -332,7 +334,17 @@ def application_dates(text, context_year=None, published=None, *, title=""):
     matches.extend(re.finditer(reverse, value))
     date_end = r"(\d{1,2})\s+de\s+([a-z]+)(?:\s+de\s+(\d{4}))?"
     date_start = r"\d{1,2}(?:\s+de\s+[a-z]+(?:\s+de\s+\d{4})?)?"
-    until = r"ate (?:ao dia |dia |ao proximo dia )?" + date_end
+    until_prefix = r"ate (?:ao dia |dia |ao proximo dia )?"
+    until = until_prefix + date_end
+    # Extension headlines sometimes omit the connector before the month.
+    extension_date = (
+        until_prefix + r"(\d{1,2})\s+(?:de\s+)?([a-z]+)(?:\s+de\s+(\d{4}))?"
+    )
+    # Keep project schedules outside application qualifiers.
+    qualifier = (
+        r"(?:(?!\b(?:que|execucao|decorrem|decorre|decorrera)\b)"
+        r"[^.!?;]){0,180}?"
+    )
     for expression in (
         r"\bprorrogado (?:o )?prazo para apresentacao de candidaturas"
         r"[^.!?;]{0,100}?\s+" + until,
@@ -370,10 +382,18 @@ def application_dates(text, context_year=None, published=None, *, title=""):
         r"\bpodem concorrer,?\s+" + until,
         until + r" (?:foi possivel submeter candidaturas|podem candidatar-se|"
         r"decorre o periodo de candidaturas|podem ser remetidos ao ipdj)\b",
-        r"\b(?:prorroga (?:as )?candidaturas|prorroga processo de candidaturas"
+        r"\b(?:prorroga processo de candidaturas"
         r" [^.!?;]{1,100}|prorrogado prazo para concorrer [^.!?;]{1,100}|"
         r"candidaturas ao programa [^.!?;]{1,100},? encontram-se abertas) "
         + until,
+        r"\bprorroga (?:o prazo (?:de|das) |(?:a )?fase de |as )?"
+        r"candidaturas(?: (?:para|por) " + qualifier + r",?)? " + extension_date,
+        r"\bprorrogado (?:o )?prazo de candidaturas (?:para|a) "
+        + qualifier + r",? " + extension_date,
+        r"\bprorrogacao (?:do prazo (?:de|para)|das) candidaturas"
+        r"(?: " + qualifier + r",)? " + extension_date,
+        r"\bprazo para (?:entidades )?promotor[ae]s "
+        + qualifier + r" alargado " + until,
         r"\bcandidaturas para entidades organizadoras decorrem "
         r"\d{1,2} de [a-z]+ a " + date_end,
         r"\bcandidate [^.!?;]{1,100} a estes premios,\s+" + until,
@@ -391,13 +411,6 @@ def application_dates(text, context_year=None, published=None, *, title=""):
         until + r", [^.!?;]{0,150}\bpodem apresentar a candidatura\b",
     ):
         matches.extend(re.finditer(expression, value))
-    # Bound qualifiers to the application noun; subordinate event/project
-    # clauses
-    # must not turn their execution dates into application deadlines.
-    qualifier = (
-        r"(?:(?!\b(?:que|execucao|decorrem|decorre|decorrera)\b)"
-        r"[^.!?;]){0,180}?"
-    )
     matches.extend(
         re.finditer(
             r"(?:candidaturas|inscricoes)"
@@ -445,6 +458,7 @@ def application_dates(text, context_year=None, published=None, *, title=""):
             r"\bnova data\s*\|\s*" + date_end, value
         ))
     amendments = set()
+    dated_extension_heading = False
     resolved_changes = []
     explicit_years = {}
     for match in matches:
@@ -498,8 +512,17 @@ def application_dates(text, context_year=None, published=None, *, title=""):
             if not replacement or replacement < closing:
                 return set()
             closing = replacement
-        if extension or re.search(AMENDMENT, match[0]) or match[0].startswith(
-            "nova data"
+        # A dated application period can complete an extension headline.
+        announced = (
+            match.start() > len(heading)
+            and re.search(r"\bprorroga (?:as )?candidaturas\b", heading)
+            and match[0].startswith("periodo de candidaturas vai decorrer ")
+        )
+        active_extension = match[0].startswith("prorroga ")
+        if active_extension and match.end() <= len(heading):
+            dated_extension_heading = True
+        if extension or announced or active_extension or (
+            re.search(AMENDMENT, match[0]) or match[0].startswith("nova data")
         ):
             amendments.add(closing.isoformat())
             end = match.end() + (extension.end() if extension else 0)
@@ -523,6 +546,19 @@ def application_dates(text, context_year=None, published=None, *, title=""):
         )
         for change in re.finditer(AMENDMENT, value):
             if not any(a <= change.start() < b for a, b in resolved_changes):
+                # An undated restatement of the headline's application
+                # extension does not supersede its explicit closing date.
+                if (
+                    dated_extension_heading
+                    and len(closings) == len(amendments) == 1
+                    and re.match(
+                        r"(?:alargado|prorrogado) o prazo de candidaturas\b"
+                        r"(?: a (?:\d+ª )?edicao(?: d[oa] [^.!?;\d]+)?)?"
+                        r"(?:[.!?;]|$)",
+                        value[change.start():],
+                    )
+                ):
+                    continue
                 if change[0].startswith("alargad") and re.match(
                     r"alargad[oa]s? (?:a |ao |para )?(?:todo o )?"
                     r"(?:territorio|pais|ambito geografico)\b",
