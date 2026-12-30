@@ -9,7 +9,7 @@ import re
 import ssl
 import time
 from urllib.error import HTTPError
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urldefrag, urljoin, urlsplit
 from urllib.request import Request
 import zlib
 
@@ -23,6 +23,10 @@ PROJECT_PREFIX = ENTRY + "/project/"
 
 class Cooldown(RuntimeError):
     """The request budget cannot support another attempt in this run."""
+
+
+class InvalidProject(ValueError):
+    """A project validation error with a safe diagnostic."""
 
 
 class Admissions(Client):
@@ -76,6 +80,12 @@ class Admissions(Client):
                         )
                     if headers.get("cf-mitigated", "").lower() == "challenge":
                         raise Blocked(f"Publisher challenge at {path}")
+                    if status in (301, 302, 303, 307, 308) and headers.get("Location"):
+                        target = urlsplit(urljoin(url, headers["Location"]))
+                        if re.search(
+                            r"/(?:log-?in|sign-?in|sso)(?:[./]|$)", target.path, re.I
+                        ):
+                            raise Blocked(f"Login required after HTTP {status} at {path}")
                     body = b""
                     failure = None
                     try:
@@ -186,9 +196,11 @@ def availability(title, document, headers):
     page = Project()
     page.feed(document)
     page.close()
-    if (not page.details or page.main
-            or " ".join("".join(page.title).split()) != title):
-        raise ValueError("Incomplete or mismatched KAUST project")
+    if not page.details or page.main:
+        raise InvalidProject("Incomplete KAUST project")
+    heading = " ".join("".join(page.title).split())
+    if heading.casefold() != title.casefold():
+        raise InvalidProject("KAUST project heading mismatch")
     text = " ".join(" ".join(page.text).split())
     closed = re.search(
         r"\b(?:applications? (?:are |is )?closed|"
@@ -208,21 +220,30 @@ def availability(title, document, headers):
     )
     if match:
         deadline = match.group(1)
-        datetime.fromisoformat(deadline)
+        try:
+            datetime.fromisoformat(deadline)
+        except ValueError as error:
+            raise InvalidProject("Invalid KAUST deadline") from error
         return ("closed" if closed else "open"), deadline
     if closed:
         return "closed", None
     if re.search(r"\bapplication deadline\b", text, re.I):
-        raise ValueError("Unrecognized KAUST application deadline")
+        raise InvalidProject("Unrecognized KAUST application deadline")
     return "unknown", None
 
 
 class Inventory(Page):
     """Pair every grid card with its project permalink and heading."""
 
-    def __init__(self):
+    def __init__(self, base=ENTRY):
         super().__init__()
         self.projects = {}
+        self.base = base
+        self.next_page = None
+        self.pagination = False
+        self.pager_tag = None
+        self.pager_depth = 0
+        self.page_links = set()
         self.incomplete = False
         self.cards = self.grids = 0
         self.depth = 0
@@ -252,18 +273,36 @@ class Inventory(Page):
             if not self.url or not self.depth or self.card:
                 self.incomplete = True
             self.card = bool(self.url and self.depth)
-        rel = (attrs.get("rel") or "").split()
+        rel = (attrs.get("rel") or "").lower().split()
         if tag in ("a", "link") and "next" in rel:
+            try:
+                target = urldefrag(urljoin(self.base, attrs.get("href") or "")).url
+                if not attrs.get("href") or self.next_page not in (None, target):
+                    self.incomplete = True
+                self.next_page = target
+            except ValueError:
+                self.incomplete = True
+        if "load-more" in classes:
             self.incomplete = True
-        if "pagination" in classes or "load-more" in classes:
-            self.incomplete = True
+        if "pagination" in classes:
+            self.pagination = True
+            if not self.pager_depth:
+                self.pager_tag = tag
+        if tag == self.pager_tag:
+            self.pager_depth += 1
+        if self.pager_depth and tag == "a" and attrs.get("href"):
+            try:
+                link = urldefrag(urljoin(self.base, attrs["href"])).url
+                self.page_links.add(link)
+            except ValueError:
+                self.incomplete = True
         if tag == "a" and self.depth:
             if self.url:
                 self.incomplete = True
                 self.url = None
                 self.card = self.heading = False
             try:
-                url = urljoin(ENTRY, attrs.get("href") or "")
+                url = urldefrag(urljoin(self.base, attrs.get("href") or "")).url
             except ValueError:
                 self.incomplete = True
                 return
@@ -282,6 +321,10 @@ class Inventory(Page):
             self.title.append(data)
 
     def handle_endtag(self, tag):
+        if tag == self.pager_tag:
+            self.pager_depth -= 1
+            if not self.pager_depth:
+                self.pager_tag = None
         if tag == "div" and self.depth:
             self.depth -= 1
             if not self.depth:
@@ -296,46 +339,97 @@ class Inventory(Page):
             title = " ".join("".join(self.title).split())
             if not title or not self.card:
                 self.incomplete = True
-            if self.card and self.projects.setdefault(self.url, title) != title:
+            elif self.projects.setdefault(self.url, title) != title:
                 self.incomplete = True
             self.url = None
             self.card = self.heading = False
 
 
-def inventory(document, headers):
+def inventory(document, headers, base=ENTRY):
     check_indexing(headers.get("X-Robots-Tag", ""))
-    parser = Inventory()
+    parser = Inventory(base)
     parser.feed(document)
     parser.close()
-    if (parser.grids != 1 or parser.url or not parser.projects
-            or not parser.body_complete
-            or parser.total not in (None, parser.cards)):
+    if (parser.grids != 1 or parser.url or parser.pager_depth
+            or not parser.projects or not parser.body_complete):
         parser.incomplete = True
-    print(f"Inventory: {len(parser.projects)} projects")
+    print(f"Page: {parser.cards} cards, {len(parser.projects)} projects")
     return parser
 
 
 def details(client, grid):
-    """Read each project once, continuing past isolated page failures."""
+    """Revisit gaps only after the remaining independent projects."""
     failures = ["incomplete KAUST project grid"] if grid.incomplete else []
     results = {}
-    for url, title in grid.projects.items():
-        try:
-            results[url] = availability(title, *client.get(url))
-        except (Blocked, Cooldown):
-            raise
-        except (ValueError, RuntimeError, OSError, HTTPException,
-                LookupError) as error:
-            print(f"{urlsplit(url).path}: {type(error).__name__}")
-            failures.append(urlsplit(url).path)
+    pending = list(grid.projects)
+    for attempt in (1, 2):
+        gaps = []
+        for url in pending:
+            path = urlsplit(url).path
+            stage = "request"
+            try:
+                response = client.get(url)
+                stage = "parse"
+                results[url] = availability(grid.projects[url], *response)
+            except (Blocked, Cooldown):
+                raise
+            except (ValueError, RuntimeError, OSError, HTTPException,
+                    LookupError) as error:
+                # Only expose messages produced by our own validation.
+                reason = type(error).__name__
+                if isinstance(error, InvalidProject) or str(error) in (
+                    "Unexpected publisher redirect origin",
+                    "Publisher redirect limit exceeded",
+                ):
+                    reason = str(error)
+                print(f"{path}: {stage} attempt {attempt}: {reason}")
+                gaps.append(url)
+        pending = gaps
+    failures.extend(urlsplit(url).path for url in pending)
     if failures:
         raise RuntimeError(f"Unresolved coverage: {', '.join(failures)}")
+    print(f"Verified {len(results)} project details")
     return results
 
 
 def get_data(client):
-    """Check policy before reading the complete project grid."""
+    """Check policy before reading the complete project inventory."""
     response = client.check_access()
     client.check_robots(response)
-    grid = inventory(*client.get(ENTRY, inventory=True))
+    grid = Inventory()
+    seen = set()
+    totals = set()
+    url = ENTRY
+    while url:
+        if url in seen:
+            print("Repeated inventory page")
+            grid.incomplete = True
+            break
+        seen.add(url)
+        try:
+            page = inventory(*client.get(url, inventory=True), base=url)
+        except (Blocked, Cooldown):
+            raise
+        except (ValueError, RuntimeError, OSError, HTTPException,
+                LookupError) as error:
+            print(f"Inventory {urlsplit(url).path}: {type(error).__name__}")
+            grid.incomplete = True
+            break
+        grid.incomplete |= page.incomplete
+        grid.cards += page.cards
+        grid.page_links.update(page.page_links)
+        if page.total is not None:
+            totals.add(page.total)
+        for project, title in page.projects.items():
+            if grid.projects.setdefault(project, title) != title:
+                grid.incomplete = True
+        url = page.next_page
+        if not url and (grid.page_links - seen or (page.pagination and not totals)):
+            print("Unresolved pagination without a next link")
+            grid.incomplete = True
+    if totals and totals != {grid.cards}:
+        print(f"Inventory totals {sorted(totals)} disagree with {grid.cards} cards")
+        grid.incomplete = True
+    print(f"Inventory: {len(seen)} pages, {grid.cards} cards, "
+          f"{len(grid.projects)} unique projects")
     return grid.projects, details(client, grid)
