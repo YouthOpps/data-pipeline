@@ -33,6 +33,7 @@ root on PYTHONPATH.
    rounds. A later round or direct renewal invitation can supersede an
    elapsed period. Rolling applications or a missing deadline cannot extend
    a named application year, completed event or dated internship.
+   A later event end alone cannot extend a named application year.
    These periods never supply a deadline. Publication dates and bare title
    years alone cannot establish expiry. Date-only deadlines remain valid
    through the last possible publisher day when the timezone is unknown. A missing
