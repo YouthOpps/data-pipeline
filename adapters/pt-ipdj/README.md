@@ -20,9 +20,10 @@ deduplicated candidate details for eligibility, grouped offers and deadlines.
 Exclude reports, explicit closures and completed events. Use the news date
 or article publication metadata when available. Resolve yearless application
 dates against explicit application dates first. Leave conflicting edition
-and notice years unknown unless the window crosses December to January.
-Publication age
-alone never establishes expiry. Multiple unresolved closing dates stay unknown.
+and notice years unknown unless the intake establishes a year transition.
+Publication age alone never establishes expiry. Multiple unresolved closing
+dates stay unknown. Shared application extensions apply to each track.
+Project execution dates and event schedules are separate from closing dates.
 Date-only deadlines include the closing day in Europe/Lisbon. Keep unknown
 deadlines when the publisher supplies no unambiguous closing date.
 Read submission windows, funding deadlines and extensions in the relevant
@@ -35,6 +36,11 @@ only a duration. An activity end is evidence of completion, separate from
 the application deadline. The scan reports elapsed deadlines, other closures
 and undated current records before shared retention.
 Reconcile IDs and first-seen timestamps against the previous source pair.
+For returning identities, the ordinary writer checks the reviewed historical
+revision for earlier creation and first-seen timestamps. It requires the
+same source, ID, URL and title and only updates records surviving retention.
+New arrivals and the known reset cohort trigger this lookup. The history
+supplies no offer facts or additional records.
 Send previously published calls with a deadline as expired when they close
 early or the deadline passes. Shared retention ends six calendar months
 after the deadline. New historical calls are excluded.
