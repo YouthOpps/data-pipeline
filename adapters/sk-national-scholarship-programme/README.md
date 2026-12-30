@@ -1,21 +1,28 @@
 # Slovak National Scholarship Programme
 
-> **Current execution:** run [fetch-sk-national-scholarship-programme](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-sk-national-scholarship-programme.yml) in GitHub Actions. Source test scripts and separate QA workflows are retired. Any earlier test commands, acceptance conditions or run evidence below describe historical revisions only. See the [current collection rules](https://github.com/YouthOpps/ai-workspace/tree/main/skills/adapter).
+**Paused under [#17](https://github.com/YouthOpps/data-pipeline/issues/17).**
+The [incoming](https://github.com/YouthOpps/data-pipeline/issues/17#issuecomment-8140071086)
+and [outgoing](https://github.com/YouthOpps/data-pipeline/issues/17#issuecomment-8142775355)
+robots refusals are separate. The collector stops before publisher access while
+either hold applies. Each origin needs independent evidence of restored access
+and authorization before a normal Action can check its robots policy.
 
-
-Source `sk-national-scholarship-programme` integrates the National Scholarship
-Programme (NSP), administered by SAIA, n. o., and financed by Slovakia's
-Ministry of Education, Research, Development and Youth. The assigned
-[about page](https://www.scholarships.sk/en/main/o-programe) explicitly supports
-two-way mobility. Collection covers all three incoming and all three outgoing
-applicant tracks in the genuinely published October 2026 call.
+SAIA administers the National Scholarship Programme (NSP) for Slovakia's
+Ministry of Education, Research, Development and Youth. The programme covers
+incoming and outgoing mobility. The independent Study in Slovakia catalogue
+has descriptions of all six tracks but no dated application round in the
+[reviewed publication](https://github.com/YouthOpps/data-source/commit/a36c6f84ad242f023abc1e5daba347f620db1b0b).
+The Ministry descriptions and historical EU leaflet also lack a complete current
+inventory. No complete public API or feed has been established. The programme
+sites are the documented HTML route. [#724](https://github.com/YouthOpps/data-pipeline/issues/724)
+tracks the separate question of destination rates.
 
 ## Official access and permitted reuse
 
 Official `scholarships.sk`, `stipendia.sk` and `saia.sk` public programme pages
 returned ordinary HTTPS HTML during the 9 October 2026 review. Their robots
 responses were HTTP 200 with empty bodies, a valid policy with no restrictions.
-The issue's historical robots/HTTP 403 limitation was not reproduced. Normal
+These historical observations predate the two current refusals. Normal
 TLS/proxy behavior and the identifying project User-Agent
 `YouthOppsBot/1.0 (+https://youthopps.org/bot/)` are preserved.
 
@@ -28,8 +35,8 @@ Income/profit-making use instead requires SAIA's written consent. This is a
 conditional permission, not an unrestricted open licence. Output supplies
 `SAIA, n. o. – www.saia.sk` attribution in metadata and record evidence, with
 UTC `last_checked_at` retrieval clocks in both records and metadata. Summaries
-are independently written factual descriptions; numerical benefit tables are
-facts, not reproduced protected descriptive prose. No application, personal
+use short excerpts of the relevant applicant section. Numerical
+benefit tables are factual evidence. No application, personal
 scholarship-holder record, contact submission or login route is requested.
 
 Runtime also verifies the binding PDF against its reviewed fingerprint. A
@@ -51,7 +58,7 @@ machines and production runs must be coordinated, including between sources
 allowances. Any stricter robots delay or Retry-After is honored. GitHub API
 requests have their own host key.
 
-## Current complete inventory
+## Historical inventory reviewed in October 2026
 
 Six records represent actual applicant categories with different eligibility
 and funding, not one record per amount, country or capacity:
@@ -145,7 +152,7 @@ study abroad, overlapping publicly financed stays and repeat applications have
 the documented limitations.
 
 Outgoing living-cost funding is country- and track-specific, not tuition.
-The current [monthly table](https://www.stipendia.sk/sk/main/podmienky-pre-predkladanie-ziadosti/uchadzaci-zo-slovenska/vyska-stipendia/)
+The reviewed [monthly table](https://www.stipendia.sk/sk/main/podmienky-pre-predkladanie-ziadosti/uchadzaci-zo-slovenska/vyska-stipendia/)
 contains 69 country rows with three real recipient columns. Each outgoing
 record retains its actual column's numerical amounts as evidence; destinations
 outside the table may be considered with an approved rate. Country rows are
@@ -160,54 +167,35 @@ and medical reimbursement tiers, prior recipient lists/testimonials, generic
 research-in-Slovakia directories, application system pages, archived terms and
 language duplicates. These do not establish independent NSP funding awards.
 
-## Integrity, commands and publication
+## Discovery and publication
 
-Both home pages must link to the reviewed dated calls. The SAIA legal article
-must link to the reviewed Slovak PDF, whose hash still verifies the binding
-terms. Link labels and incidental prose may change. An explicit prohibition
-on automated collection or redistribution in the legal article retains the
-family refusal before any PDF request. The PDF supplies permission evidence
-only. A changed PDF requires review.
+The collector checks the binding terms before reading programme material.
+It follows same-origin navigation, programme sections, news and linked
+pagination on each site, including numbered links. It queues independent
+links before checking the page contents. A verified notice at the same
+official canonical URL can resolve an unreadable copy. Unresolved gaps,
+missing current counterparts and omitted active records fail collection.
 
-The programme articles and both dated notices retain their factual checks.
-The six category anchors and all 69 country rows with three funding columns
-remain required. Only HTTP 404 or 410 on the supplementary English outgoing
-summary may be skipped. The Slovak conditions and rates remain mandatory.
-The October 2026 evidence cannot establish a successor round.
+The two directions must agree on the application cutoff and study period.
+Each notice must explicitly identify its direction and eligible applicants.
+Only the named tracks are included. A yearless recurring date, stay window
+or document delivery date cannot establish a round.
 
-Truncated responses receive the same bounded retry as connection failures.
-After a recoverable gap the collector checks the remaining independent
-permitted pages. Unresolved required evidence fails the refresh. A refusal,
-challenge, applicable prohibition, active hold or unsafe state stops requests
-immediately. The workflow remains paused under #17.
+The official application day, direction and applicant track determine the
+record ID. A stated CET or CEST offset takes precedence. Unzoned times and
+date-only cutoffs use Europe/Bratislava. The collector associates each track
+with its official section and notice. An extension on the same notice,
+study period and track preserves identity. An explicit closure uses the
+verified cutoff, including a previous cutoff for that same notice and period.
+An outgoing rate schedule must identify destinations, applicant columns,
+monthly amounts, euros and an applicable effective date. Unverified optional
+rates are omitted. No country count or historical amount is required.
 
-```sh
-PYTHONPATH=. python -B adapters/sk-national-scholarship-programme/adapter.py
-```
-
-The sole live test retrieves genuine records and emits one complete JSON
-stdout document; diagnostics use stderr. It has no publication token and no
-output files. Default adapter execution is non-publishing. IDs hash source,
-direction, recipient track and the source-proven October 2026 round; amount or
-title changes do not change the same call's identity. UTC observation clocks
-record retrieval; source publication dates remain unknown. Plain summaries are
-strictly capped at 600 UTF-16 code units for both fresh and prior records, and
-acceptance includes the actual unmodified website `loadData` consumer.
-
-The matching workflow runs on main pushes touching its own folder/workflow,
-manual dispatch and once daily at 23:05 UTC. It preserves the repository/
-main guard, minimal permissions, App token scoped to `YouthOpps/data-source` and
-source-family publication concurrency. Its only application command runs this
-standalone adapter with `--publish`.
-
-Publication writes only
-`datas/sk-national-scholarship-programme/{data,metadata}.json` atomically.
-First failure creates no source folder. Later failure preserves last-good data
-and success timestamp, recording failure metadata when safe. Sibling-source
-changes may rebase; newer own-source changes cannot be overwritten. Only a
-complete validated refresh advances durable success. Test/static
-publication mocks are not production publication; maintainers verify after
-merge and coordinate the shared SAIA request allowance.
+The [ordinary Action](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-sk-national-scholarship-programme.yml)
+uses the legacy adapter and the shared atomic writer. The source pair lives in
+`datas/sk-national-scholarship-programme/`. An incomplete scan preserves
+previous records and the last success time. First failure creates no folder.
+The paused collector has no verified current publication.
 
 ## Production access diagnostic
 
@@ -225,46 +213,24 @@ following separate December 28 refusals on both programme origins.
 The [rate table restriction](https://github.com/YouthOpps/data-pipeline/issues/724)
 also applies to redirects.
 
-### Durable family state and narrowly reviewed recovery
+### Shared pacing
 
-The [last NSP hosted run](https://github.com/YouthOpps/data-pipeline/actions/runs/37866043357)
-at revision `08df07fee129bbe1c416e0f417df2c727ea423b3` failed on
-`https://www.scholarships.sk/robots.txt` HTTP 403 before programme collection.
-Its complete three-run history is pinned with runs `37865230903` and
-`37865212036`. These old NSP jobs exported no state artifact: unlogged historic
-Retry-After headers cannot be reconstructed and are not claimed restored.
+The collector combines the latest verified NSP pacing state, subsequent
+catalogue uploads, published timing and both local journals. A verified NSP
+upload carries a checkpoint for the family state already merged. Without a
+checkpoint the collector uses the latest available verified state per workflow.
+Run activity orders candidates, including reruns of older builds. The reader
+checks repository, workflow, branch, attempt, revision, archive digest and
+bounded contents. It skips missing or expired uploads and empty attempts.
+A missing history starts with the current run. Known delays, unexpired quotas,
+cooldowns and retained refusals take precedence. Hosted startup adds at least
+60 seconds of quiet time. The shared concurrency group serializes the two jobs.
 
-The sibling [first Study in Slovakia run](https://github.com/YouthOpps/data-pipeline/actions/runs/38070837752)
-at `9c27a9e15b9c2fdb6c734952ea8359658fc5cbb4` made its sole publisher
-request to robots.txt and retained the resulting HTTP 403. The
-[following run](https://github.com/YouthOpps/data-pipeline/actions/runs/38070842559)
-restored that refusal and made no content request. Its real
-`saia-pacing-state-1` artifact (ID `11676726932`, ZIP SHA-256
-`ba99101b643c8c6f298bab6d19b8e091ed5ec5c6f9747d5ddf0176505fbcfdf4`)
-contains the known starts, interval, embargo and that robots-only blocked flag.
-
-The pinned artifact still requires all five attempts and revisions to match
-and the sibling workflow to be manually disabled. Restoration preserves its
-refusal and all local holds. Every known timing constraint from the real
-artifact, both local inodes and the complete successful native journal
-(`_REVIEWED_MIGRATION_NATIVE`, schema 1, native SHA-256
-`2711ed565eddd1d9d4e7900797c76a55d99422e79558a092e42e108beaa10088`)
-is MAX-merged, with at least 60 seconds of new
-startup quiet time. This explicit policy migration acknowledges the old NSP
-header-evidence gap; it is not a generic cache reset or permission bypass.
-Actual content refusal after recovery stops retrieval and remains durable.
-
-Each hosted run restores the latest completed attempt across both source
-workflows before reading the data-source snapshot or contacting a publisher.
-Older-ID reruns and queued reruns' previous completed attempts participate in
-completion chronology from authenticated exact-attempt job completion times,
-not mutable run `updated_at` metadata. Active competing collectors, missing/incomplete history,
-ambiguous chronology, missing/expired/invalid artifacts and wrong source,
-repository, attempt or head bindings fail closed. ZIP input is bounded and inert;
-authentication is stripped from signed download destinations. New state is
-exported even after collection, snapshot or publication failure and uploaded as
-`saia-pacing-state-<attempt>` with a repository/source/run/attempt/head-bound
-schema-1 envelope. No normalized opportunity records or credentials belong in it.
+The [historical NSP failure](https://github.com/YouthOpps/data-pipeline/actions/runs/37866043357)
+and [catalogue failure](https://github.com/YouthOpps/data-pipeline/actions/runs/38070837752)
+document earlier access problems. Unlogged historical response headers cannot
+be recovered. Neither run is a prerequisite for collection. The current two
+holds are explicit in the adapter and independent of artifact availability.
 
 A 429 at least doubles the already retained physical and page intervals,
 including stronger publisher limits, with an exponential count-based floor.
@@ -278,26 +244,23 @@ the following interval, so actual starts cannot race timestamp reservations.
 
 The shared `collection.lock` rejects overlapping local SAIA collections;
 `youthopps-saia-publisher-v1` serializes hosted jobs. Separate machines still
-require operator coordination. The old sibling runtime rejects source17
-reactivation and cannot consume the new timed-rate state keys; it must remain
-disabled until its separately reviewed family migration is merged. This PR does
-not activate either workflow or dispatch Actions. Hosted reachability and durable
-artifact upload require separate maintainer verification after merge.
+require operator coordination. Hosted reachability and durable artifact upload require separate maintainer
+verification after access is restored.
 
 ## Expired-record cleanup
 
-The current NSP call closes on 31 October 2026 at 16:00 CET, normalized to
+The historical October 2026 call closed on 31 October 2026 at 16:00 CET, normalized to
 2026-10-31T15:00:00Z. The fixed stated CET offset is preserved; original document
 delivery and scholarship start/end dates never replace the application cutoff.
 
 After complete validation and ID reconciliation, publication calls
-`common.data_source.commit` with `LATEST_DAY`. The shared writer applies
+`common.data_source.commit` with `Europe/Bratislava`. The shared writer applies
 retention once against the pinned snapshot. Current deadlines take precedence,
 including extensions.
 Previously published expired records remain for six calendar months after
 actual expiry, even when absent from the fresh inventory. The October cutoff
 reaches that boundary on 30 April 2027 at 15:00 UTC. Date-only deadlines use
-the shared UTC-12 default. Unseen historical calls are excluded.
+Europe/Bratislava. Unseen historical calls are excluded.
 
 The final list determines the metadata count and is published atomically.
 A complete inventory may yield zero retained records. An empty upstream
@@ -331,9 +294,9 @@ GitHub can delay scheduled events; the existing publication concurrency
 serializes source jobs when they queue. Existing disabled workflows remain
 disabled until their access hold is separately resolved.
 
-The current collector has no paginated inventory, so no inventory-page guard
-is exercised. Physical requests retain the publisher pacing, backoff and
-restrictions described above; the daily schedule is unchanged.
+Inventory requests respect at least 30 seconds from the previous inventory
+completion, with any stronger retained publisher limits. Details, redirects
+and retries share the physical request budget.
 
 ## Workflow concurrency
 
@@ -365,7 +328,9 @@ institution label. Existing source identifiers, legacy names and attribution
 notices remain unchanged. Both success and failure metadata emit this label;
 older snapshots without it remain valid.
 
-## Minimum 429 cooldown preservation (#317)
+## Historical maintenance evidence
+
+### Minimum 429 cooldown preservation (#317)
 
 The publisher-only 429 branch retains the maximum of its valid Retry-After
 and existing exponential 1,800-second minimum. Short, equal and longer
@@ -382,7 +347,7 @@ current-facts evidence chain. No publisher request, genuine native test,
 workflow operation, actual namespace access or owned ZIP download is used.
 
 
-## Journal generation integrity (#295)
+### Journal generation integrity (#295)
 
 The two sorted SAIA journal members retain their verified private directory,
 actual read/write descriptors and acknowledged byte generations across reopen.
