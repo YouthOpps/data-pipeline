@@ -27,9 +27,10 @@ def utc_now():
 MONTHS = ("January February March April May June July August September October "
           "November December").split()
 MONTH = "|".join(MONTHS)
+ORDINAL = r"(?:st|nd|rd|th)?"
 DATE = re.compile(
-    rf"\b(?:(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+(?P<month>{MONTH})"
-    rf"|(?P<month_first>{MONTH})\s+(?P<day_second>\d{{1,2}})(?:st|nd|rd|th)?)"
+    rf"\b(?:(?P<day>\d{{1,2}}){ORDINAL}\s+(?P<month>{MONTH})"
+    rf"|(?P<month_first>{MONTH})\s+(?P<day_second>\d{{1,2}}){ORDINAL})"
     r",?\s+(?P<year>\d{4})\b", re.I
 )
 CLOSING = re.compile(
@@ -136,7 +137,8 @@ CYCLE = re.compile(
 )
 APPLICATION_YEAR = "elapsed titled application cycle"
 APPLICATION_DATE = (
-    rf"(?:(?:{MONTH})\s+|\d{{1,2}}\s+(?:{MONTH})\s+|"
+    rf"(?:(?:{MONTH})(?:\s+\d{{1,2}}{ORDINAL})?,?\s+|"
+    rf"\d{{1,2}}{ORDINAL}\s+(?:{MONTH}),?\s+|"
     r"(?:spring|summer|autumn|fall|winter)\s+)?"
 )
 APPLICATION_PERIOD = re.compile(
@@ -147,7 +149,7 @@ APPLICATION_PERIOD = re.compile(
     r"(?: (?:open|opens?|starts?|extended|reopened|accepted|due|close[sd]?))?"
     r"(?: (?:for|in|on|until|by|to|through|from))?(?: the )?[:\s]*"
     rf"{APPLICATION_DATE}(?P<year>\d{{4}})\b"
-    r"(?:\s*(?:[-–—/]|or|and|to)\s*(?P<end>\d{4}|\d{2})\b)?",
+    r"(?:\s*(?:[-–—/&]|or|and|to)\s*(?P<end>\d{4}|\d{2})\b)?",
     re.I,
 )
 APPLICATION_OPEN = re.compile(
