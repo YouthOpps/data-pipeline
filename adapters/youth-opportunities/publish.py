@@ -27,9 +27,10 @@ def utc_now():
 MONTHS = ("January February March April May June July August September October "
           "November December").split()
 MONTH = "|".join(MONTHS)
+ORDINAL = r"(?:st|nd|rd|th)?"
 DATE = re.compile(
-    rf"\b(?:(?P<day>\d{{1,2}})(?:st|nd|rd|th)?\s+(?P<month>{MONTH})"
-    rf"|(?P<month_first>{MONTH})\s+(?P<day_second>\d{{1,2}})(?:st|nd|rd|th)?)"
+    rf"\b(?:(?P<day>\d{{1,2}}){ORDINAL}\s+(?P<month>{MONTH})"
+    rf"|(?P<month_first>{MONTH})\s+(?P<day_second>\d{{1,2}}){ORDINAL})"
     r",?\s+(?P<year>\d{4})\b", re.I
 )
 CLOSING = re.compile(
@@ -135,6 +136,32 @@ CYCLE = re.compile(
     r"\s*(?P<year>\d{4})\b", re.I
 )
 APPLICATION_YEAR = "elapsed titled application cycle"
+APPLICATION_DATE = (
+    rf"(?:(?:{MONTH})(?:\s+\d{{1,2}}{ORDINAL})?,?\s+|"
+    rf"\d{{1,2}}{ORDINAL}\s+(?:{MONTH}),?\s+|"
+    r"(?:spring|summer|autumn|fall|winter)\s+)?"
+)
+APPLICATION_PERIOD = re.compile(
+    r"\b(?:applications?|admissions?|registration|enrolment|enrollment|"
+    r"intake|apply|application deadline|application window|"
+    r"application period|deadline for applications?)"
+    r"(?: (?:are|is|have been|has been))?(?: now)?"
+    r"(?: (?:open|opens?|starts?|extended|reopened|accepted|due|close[sd]?))?"
+    r"(?: (?:for|in|on|until|by|to|through|from))?(?: the )?[:\s]*"
+    rf"{APPLICATION_DATE}(?P<year>\d{{4}})\b"
+    r"(?:\s*(?:[-–—/&]|or|and|to)\s*(?P<end>\d{4}|\d{2})\b)?",
+    re.I,
+)
+APPLICATION_OPEN = re.compile(
+    r"\b(?P<year>\d{4}) applications? (?:are|is) (?:now )?open\b",
+    re.I,
+)
+APPLICATION_EXTENSION = re.compile(
+    r"\bapplications? for \d{4} (?:(?:have|has) been |(?:are|is) )?"
+    r"extended (?:until|to) "
+    rf"{APPLICATION_DATE}(?P<year>\d{{4}})\b",
+    re.I,
+)
 TITLE_PERIOD = re.compile(
     r"\b(?:(?P<application>applications? for)|(?:for )?academic year|"
     r"(?:spring|summer|autumn|fall|winter)"
@@ -156,18 +183,19 @@ REOPENED = re.compile(
     re.I,
 )
 RELATIVE_ROUND = re.compile(
-    r"\b(?:new|next|upcoming) (?:cohort|round|cycle|edition|intake)\b"
+    r"\b(?:new|next|upcoming) (?P<round>cohort|round|cycle|edition|intake)\b"
     r"(?:"
     rf"(?:\s+of\s+[^.!?;]{{1,60}}?)?"
-    rf"(?:\s+(?:will be held|takes place|will take place|starts?|opens?))?"
+    r"(?:\s+(?:will be held|takes place|will take place|starts?|"
+    r"(?P<opens>opens?|will open|(?:are|is) (?:now )?open)))?"
     rf"\s+(?:(?:in|for|on)\s+)?(?:(?:{MONTH})\s+)?(?P<year>\d{{4}})\b)?",
     re.I,
 )
 
 
-def _past_windows(body, title, today, event_end, internship, evidence):
+def _past_windows(body, title, today, event_end, internship, evidence, named):
     """Keep ambiguous cycles when another window may still be current."""
-    if event_end and event_end >= today:
+    if not named and event_end and event_end >= today:
         evidence.append("current event end")
         return None
     windows = []
@@ -176,16 +204,44 @@ def _past_windows(body, title, today, event_end, internship, evidence):
             evidence.append("reopened applications")
             return None
         for match in RELATIVE_ROUND.finditer(source):
-            if not match["year"]:
+            opening = match["round"].lower() == "intake" and match["opens"]
+            if not match["year"] or (named and not opening):
                 # A direct invitation can follow a closed cycle.
                 prefix = source[max(0, match.start() - 60):match.start()]
-                if re.search(r"\b(?:(?:apply|register|sign up|join)(?: now)?|"
-                             r"applications? (?:are|is) (?:now )?open) "
-                             r"(?:for|to|in) (?:the )?$", prefix, re.I):
+                invited = re.search(
+                    r"\b(?:(?:apply|register|sign up|join)(?: now)?|"
+                    r"applications? (?:are|is) (?:now )?open) "
+                    r"(?:for|to|in) (?:the )?$", prefix, re.I
+                )
+                if not invited and re.search(r"\bapplications? for (?:the )?$",
+                                             prefix, re.I):
+                    invited = match["opens"] or re.match(
+                        r" (?:are|is) (?:now )?open\b", source[match.end():], re.I
+                    )
+                if not invited:
+                    continue
+                if not match["year"]:
                     evidence.append("renewed intake")
                     return None
-                continue
             windows.append((int(match["year"]), "elapsed application cycle"))
+        if named:
+            for pattern in (APPLICATION_OPEN, APPLICATION_EXTENSION):
+                for match in pattern.finditer(source):
+                    windows.append((int(match["year"]), "elapsed application cycle"))
+            for match in APPLICATION_PERIOD.finditer(source):
+                year = int(match["year"])
+                end = match["end"]
+                if end:
+                    year = (int(end) if len(end) == 4
+                            else year + (int(end) - year) % 100)
+                windows.append((year, "elapsed application cycle"))
+    if named:
+        latest = max((year for year, _ in windows), default=0)
+        if latest >= today.year:
+            evidence.append("later application cycle" if latest > today.year
+                            else "current application cycle")
+            return None
+        return APPLICATION_YEAR
     periods = list(TITLE_PERIOD.finditer(title))
     if internship or re.search(
             r"\b(?:internships?|intern|placement|call|programme|program)\b",
@@ -208,9 +264,7 @@ def _past_windows(body, title, today, event_end, internship, evidence):
                 year += 1
                 if year >= today.year:
                     continue
-            reason = (APPLICATION_YEAR if match.groupdict().get("application")
-                      else "elapsed title period")
-            windows.append((year, reason))
+            windows.append((year, "elapsed title period"))
     for pattern in (EVENT_PERIOD, EVENT_WINDOW):
         for match in pattern.finditer(body):
             windows.append((int(match["year"]), "elapsed event"))
@@ -228,12 +282,11 @@ def _past_windows(body, title, today, event_end, internship, evidence):
         return None
     if not windows and not event_end:
         return None
-    # Generic availability cannot extend a named application year.
+    # Generic availability cannot extend a completed event or placement.
     reasons = {reason for _, reason in windows}
     bounded = (event_end is not None or "elapsed event" in reasons
                or (internship and "elapsed title period" in reasons)
-               or "elapsed internship" in reasons
-               or APPLICATION_YEAR in reasons)
+               or "elapsed internship" in reasons)
     if not bounded and (CONTINUATION.search(body) or CONTINUATION.search(title)):
         return None
     if re.search(r"\b(?:membership|join the .{1,60} association)\b",
@@ -257,12 +310,10 @@ def _past_windows(body, title, today, event_end, internship, evidence):
             return None
     if event_end:
         return "elapsed event"
-    if APPLICATION_YEAR in reasons:
-        return APPLICATION_YEAR
     return windows[0][1]
 
 
-def exclusion(row, title, now, today, deadline, evidence):
+def exclusion(row, title, now, today, deadline, evidence, named):
     """Check invitation periods separately from application deadlines."""
     body = _article_text(row)
     if deadline and (date.fromisoformat(deadline) < today if len(deadline) == 10
@@ -280,7 +331,7 @@ def exclusion(row, title, now, today, deadline, evidence):
         internship = ("Internships" in row["category_names"] or bool(
             re.search(r"\b(?:internships?|intern)\b", title, re.I)
         ))
-        return _past_windows(body, title, today, end, internship, evidence)
+        return _past_windows(body, title, today, end, internship, evidence, named)
     evidence.append("current application deadline")
     return None
 
@@ -338,7 +389,9 @@ def _records(rows, previous, checked, elapsed):
         title = text(row["title"]["rendered"])
         deadline = _deadline(row)
         evidence = []
-        reason = exclusion(row, title, now, today, deadline, evidence)
+        named = any(match["application"] and int(match["year"]) < today.year
+                    for match in TITLE_PERIOD.finditer(title))
+        reason = exclusion(row, title, now, today, deadline, evidence, named)
         if reason:
             excluded[reason] += 1
         closed = reason == "explicitly closed"
@@ -346,18 +399,16 @@ def _records(rows, previous, checked, elapsed):
         if closed and not deadline:
             deadline = old.get("deadline")
         omit = bool(reason and not (expired and old and deadline))
-        if diagnostics < 20 and any(
-                match["application"] and int(match["year"]) < today.year
-                for match in TITLE_PERIOD.finditer(title)):
+        if diagnostics < 20 and named:
             value = row.get("end_date")
             end = _event_date(value) if isinstance(value, str) else None
             decision = "omit" if omit else "keep"
             why = reason or (evidence[0] if evidence else "undated invitation")
             renewed = why in ("renewed intake", "reopened applications")
-            later = ("later" in why or bool(end and end.year > today.year)
+            later = (why == "later application cycle"
                      or bool(deadline and int(deadline[:4]) > today.year))
             print(f"Application period ID {row['id']} {decision}, reason={why}, "
-                  f"event_end={end}, later_year={later}, renewed={renewed}")
+                  f"event_end={end}, later_application={later}, renewed={renewed}")
             diagnostics += 1
         if omit:
             continue
