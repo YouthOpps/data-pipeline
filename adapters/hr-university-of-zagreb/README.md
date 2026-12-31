@@ -91,7 +91,10 @@ the document role, offer ID, parent path and timing evidence for each miss.
 Matched mobility amendments supersede the parent period before expiry and
 missing-document checks. Conflicting periods need a unique latest decision.
 An extension through today keeps the period current without creating an
-application deadline.
+application deadline. Bilateral decisions must name the affected offer or
+explicitly cover all partner institutions in the operative clause. A link
+that names an offer must agree. Conflicts, ambiguous timing changes and
+missing attachments are reported together after document retrieval.
 An unavailable page leaves known sibling pages and notices in the queue.
 Faculty links and archive cards are checked individually. Identical links
 are collected once. Invalid faculty routes, conflicting card links and
@@ -102,7 +105,10 @@ job. It checks permitted documents before rejecting an incomplete refresh
 and preserving the prior pair. Publisher refusals, challenges and failed
 access checks stop collection.
 After the ordinary paced retry, interrupted archive pages get one more
-read behind known sibling pages. Interrupted notices from both parts get one
+read behind known sibling pages. Repeated HTTP 503 responses use the same
+delayed recovery as transport interruptions. Consecutive 503s increase
+the wait from 30 seconds up to 15 minutes, subject to longer publisher
+waits and the job budget. Interrupted notices from both parts get one
 more read in the document job after the regular notices. Only the original URL
 can resolve its gap. Recovered notices contribute their own document links.
 The two part counts should sum to the discovered total. Delayed reads are
