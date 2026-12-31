@@ -327,13 +327,21 @@ def application_dates(
     changes = []
     execution_changes = set()
     for change in re.finditer(AMENDMENT, value):
-        if re.search(
-            rf"\b{execution} (?:foi|foram|e|sao) $", value[:change.start()]
-        ) or re.match(
+        before = value[:change.start()]
+        # A single predicate can extend both applications and execution.
+        joint = re.search(
+            rf"\b(?:candidaturas|inscricoes) e (?:o|os) {execution} "
+            r"(?:foram|sao) $", before
+        )
+        execution_subject = re.search(
+            rf"\b{execution} (?:foi|foram|e|sao) $", before
+        )
+        execution_object = re.match(
             rf"(?:prorrogad[oa]s? (?:o|os) {execution}|"
             rf"prorrogacao (?:do|dos) {execution})\b",
             value[change.start():],
-        ):
+        )
+        if (execution_subject and not joint) or execution_object:
             execution_changes.add(change.start())
         elif not re.match(
             r"alargad[oa]s? (?:a |ao |para )?(?:todo o )?"
@@ -343,6 +351,9 @@ def application_dates(
             changes.append(change)
     if diagnostics is not None:
         diagnostics["application_changes"] = len(changes)
+        diagnostics["body_changes"] = sum(
+            change.start() >= len(heading) for change in changes
+        )
     closings = set()
     pattern = (
         r"(?:(?:candidaturas|inscricoes)\s+"
@@ -1310,7 +1321,12 @@ def split_offers(root, record):
                 if inherit:
                     closings = shared_dates
                     diagnostics = shared_details
-                elif shared_details["application_changes"] and not shared_dates:
+                # Only a bare headline can be completed by the track's
+                # own amendment. An unresolved shared clause still applies.
+                elif shared_details["application_changes"] and not shared_dates and (
+                    not track_change or shared_details["body_changes"]
+                    or shared_details["matches"]
+                ):
                     closings = set()
                     diagnostics = shared_details
                 elif shared_details.get("amendments") and shared_dates != closings:
