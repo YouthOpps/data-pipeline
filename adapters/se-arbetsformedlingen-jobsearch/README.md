@@ -48,7 +48,9 @@ The learned gaps are 48.8 seconds per request and 120 seconds between inventory
 pages. The workflow restores timing from metadata and its main-branch timing
 backup. It saves new timing before requesting publication credentials.
 If timing recovery fails, the workflow skips requests and artifact upload
-and retains the metadata timing while cleaning expired ads.
+and retains the metadata timing while cleaning expired ads. If the initial
+metadata read fails, publication retries the same pinned snapshot. A second
+read failure stops publication to protect the saved cooldown.
 
 One five-hour collection window covers access, robots, both searches,
 reconciliation, waits and retries. The limiter reserves the request timeout

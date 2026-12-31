@@ -315,11 +315,19 @@ def publish(result):
     records = result["records"]
     state = result["state"]
     checked = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+    previous = result["previous"]
+    timing = result["timing"]
+    if previous is None:
+        # Retry the pinned read before replacing any stored cooldown.
+        previous = data_source.read(
+            SOURCE_ID, result["baseline"], "metadata.json", {}
+        )
+        timing = previous.get("timing", {})
+
     files = {
         "data.json": records,
         "metadata.json": metadata(
-            result["previous"], checked, len(records), state,
-            result["message"], result["timing"]
+            previous, checked, len(records), state, result["message"], timing
         ),
     }
     revision = data_source.commit(

@@ -20,7 +20,7 @@ def collect(directory):
     records = []
     previous_records = []
     baseline = None
-    previous = {}
+    previous = None
     timing_recovered = False
     interruption = None
     stage = "source snapshot"
@@ -57,7 +57,9 @@ def collect(directory):
                 (directory / "timing.json").write_text(json.dumps(saved))
             else:
                 # A fallback artifact could mask a longer unpublished wait.
-                saved = previous.get("timing", {})
+                saved = None
+                if previous is not None:
+                    saved = previous.get("timing", {})
 
     if baseline is None:
         raise SystemExit(f"{stage} failed ({type(interruption).__name__})")
