@@ -7,6 +7,8 @@ identified the sitemap and the embedded JobPosting data as the complete
 public route. The available evidence identifies no API or feed covering
 all US requisitions and their eligibility details. The sitemap supplies
 IDs and links. The job pages supply status, workplace and eligibility.
+The sitemap provides no application deadline order or placement of undated
+jobs. The collector checks every eligible detail and filters locally.
 
 Each run reads all advertised jobs and checks the sitemap again. It drops
 removed IDs and fetches additions, changed URLs and unresolved details
@@ -18,6 +20,12 @@ Identical links count once. Malformed entries and conflicting links leave
 the other jobs eligible for collection. The final sitemap must resolve
 those gaps. A damaged gzip response leaves the detail pending for the
 next pass if the sitemap still lists it.
+
+Each detail is formatted before the next request. An isolated read or
+parse error leaves that job pending. A changed URL invalidates the earlier
+detail. An incomplete scan keeps independently verified records and the
+previous unexpired rows for unseen IDs. A later sitemap omission leaves
+verified offers and extensions intact until coverage is complete.
 
 The formatter checks the embedded job's requisition number, employer
 and open status. It uses JobPosting and the canonical link when
@@ -31,12 +39,13 @@ The source retains role-specific sponsorship and applicant information.
 It reads explicit application dates such as the FIRST rolling admissions
 cutoff. Missing deadlines stay unknown. Date-only validity runs through
 the publisher's day in Cincinnati. Explicit offsets determine the instant.
-When a previously published job reveals an elapsed deadline, the formatter
-passes its ID, deadline and expired status to shared publication for the
-six-calendar-month retention window. Confirmed closures and withdrawals
-retain the known deadline even when the job closes early and disappears
-from the next sitemap. A current listing takes precedence. Publication
-age never sets expiry.
+The shared writer removes elapsed deadlines and confirmed closures on
+every attempt. New entries due today or within three more local days are
+excluded. Existing entries stay through their deadline. On incomplete
+coverage, a shorter or missing deadline cannot displace an active
+extension. An open posting can reopen an expired job without a new date.
+A closure must match the prior URL and any supplied posting period.
+A later open posting can restore eligibility.
 
 The [ordinary workflow](../../.github/workflows/fetch-procter-gamble.yml)
 runs daily at 16:47 UTC, on scoped main pushes and by manual dispatch.
@@ -45,10 +54,13 @@ the YouthOppsBot identity. It waits at least 12.2 seconds after requests
 and at least 30 seconds between inventory reads. Publisher restrictions,
 rate headers and active waits can extend those gaps.
 
-The workflow restores timing from the latest trusted main workflow
-artifact and source metadata. It saves timing before requesting a
-publication token. An incomplete scan, access refusal or parsing error
-preserves the previous records and success time. A complete refresh
-updates the source pair atomically. Requisition IDs, creation dates and
-first-seen timestamps survive refreshes. Only changed content advances
-the update time.
+The single collection worker uses the shared five-hour window for access,
+robots and collection. Requests reserve their 90-second timeout and any
+required wait. The workflow combines the trusted main artifact with source
+metadata and saves the strongest wait before publication. A failed timing
+restore stops access and leaves the previous artifact in place.
+
+Publication runs outside the collection window. Partial, blocked and failed
+attempts preserve the last full success, report failure and clean expiries
+even with zero progress. The shared writer updates the source pair
+atomically and preserves creation and first-seen timestamps.

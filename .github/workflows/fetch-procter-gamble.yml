@@ -28,7 +28,6 @@ jobs:
     env:
       PYTHONPATH: ${{ github.workspace }}
     steps:
-      - run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
@@ -39,7 +38,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Preserve publisher timing
-        if: always() && steps.collect.outputs.ready == 'true'
+        if: always() && steps.collect.outputs.timing == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: procter-gamble-timing

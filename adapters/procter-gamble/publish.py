@@ -1,17 +1,17 @@
 """Map P&G JobPosting fields to the website and publish one source pair."""
 
-from collections import Counter
-from datetime import datetime, timezone
+import datetime
 import html
-from html.parser import HTMLParser
+import html.parser
 import json
 import re
-from zoneinfo import ZoneInfo
+import zoneinfo
 
 from common import data_source
-from get_data import job_url, SOURCE_URL, WEBSITE
+import get_data
 
 SOURCE = "procter-gamble"
+DATE_ZONE = zoneinfo.ZoneInfo("America/New_York")
 ATTRIBUTION = "Procter & Gamble official early-career listings"
 DISPLAY_NAME = "Procter & Gamble US internships and early-career opportunities"
 YOUTH_TITLE = re.compile(
@@ -24,12 +24,12 @@ YOUTH_TITLE = re.compile(
 
 
 def utc_now():
-    return datetime.now(timezone.utc).isoformat(
+    return datetime.datetime.now(datetime.timezone.utc).isoformat(
         timespec="milliseconds"
     ).replace("+00:00", "Z")
 
 
-class PostingMarkup(HTMLParser):
+class PostingMarkup(html.parser.HTMLParser):
     """Read canonical links, indexing directives and embedded JobPosting."""
 
     def __init__(self, read_postings=True):
@@ -107,7 +107,10 @@ def posting_for(key, url, document):
     job = embedded_job(key, document)
     closed = job["postingStatus"] == "CLOSED"
     if closed and not any(item.get("validThrough") for item in parsed.postings):
-        return {"closed": True, "description": job.get("description") or ""}
+        return {
+            "closed": True, "description": job.get("description") or "",
+            "datePosted": job.get("postedDate"),
+        }
     if not parsed.postings:
         return {
             "title": job["title"], "datePosted": job["postedDate"],
@@ -124,11 +127,12 @@ def posting_for(key, url, document):
         raise ValueError(f"{key}: ambiguous canonical JobPosting")
     posting = parsed.postings[0]
     employer = posting["hiringOrganization"]
-    if (job_url(parsed.canonicals[0].strip()) != (key, url)
+    if (get_data.job_url(parsed.canonicals[0].strip()) != (key, url)
             or posting["identifier"]["value"] != key
             or employer["name"] != "Procter & Gamble"):
         raise ValueError(f"{key}: inconsistent requisition or employer")
-    if employer.get("url") and job_url(employer["url"].strip()) != (key, url):
+    if employer.get("url") and (
+            get_data.job_url(employer["url"].strip()) != (key, url)):
         raise ValueError(f"{key}: inconsistent employer URL")
     posting["description"] = (
         (job.get("description") or "") if closed else job["description"]
@@ -162,10 +166,10 @@ def locations_for(posting):
 def validity(value, now):
     if not value:
         return None, False
-    end = datetime.fromisoformat(value)
+    end = datetime.datetime.fromisoformat(value)
     if end.tzinfo:
         return end.isoformat(), end <= now
-    local = now.astimezone(ZoneInfo("America/New_York"))
+    local = now.astimezone(DATE_ZONE)
     if "T" in value or " " in value:
         end = end.replace(tzinfo=local.tzinfo)
         return end.isoformat(), end <= now
@@ -249,24 +253,10 @@ def application_deadline(posting, plain, now):
             r"\s+(\d{1,2}/\d{1,2}/\d{4})\b", plain, re.I
         )
         if application:
-            value = datetime.strptime(
+            value = datetime.datetime.strptime(
                 application[1], "%m/%d/%Y"
             ).date().isoformat()
     return validity(value, now)
-
-
-def expired_record(old, url, deadline, now):
-    """Keep the published facts when a closed job supplies only its deadline."""
-    stamp = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
-    record = dict(
-        old, status="expired", deadline=deadline, url=url,
-        source_documents=[SOURCE_URL, url], last_checked_at=stamp,
-        last_seen_at=stamp,
-    )
-    if any(record[field] != old.get(field)
-           for field in ("status", "deadline", "url")):
-        record["updated_at"] = stamp
-    return record
 
 
 def format_posting(key, url, posting, previous, now):
@@ -278,12 +268,12 @@ def format_posting(key, url, posting, previous, now):
     text = html.unescape(re.sub(r"<[^>]*>", " ", description))
     plain = " ".join(text.split())
     if closed:
-        deadline = old.get("deadline")
-        if not deadline:
-            deadline, _ = application_deadline(posting, plain, now)
-        if deadline:
-            return expired_record(old, url, deadline, now), "expired"
-        return None, "closed"
+        deadline, _ = application_deadline(posting, plain, now)
+        posted = posting.get("datePosted")
+        if posted:
+            posted = datetime.datetime.fromisoformat(posted).date().isoformat()
+        return dict(old, status="closed", deadline=deadline, url=url,
+                    published_at=posted), "closed"
     title = posting["title"].strip()
     if not title:
         raise ValueError(f"{key}: missing role title")
@@ -310,19 +300,22 @@ def format_posting(key, url, posting, previous, now):
     if not location:
         return None, "outside US"
     deadline, ended = application_deadline(posting, plain, now)
-    if ended and not old:
-        return None, "expired"
+    if not old and data_source.near_deadline(
+            {"deadline": deadline}, now, date_zone=DATE_ZONE):
+        return None, "near deadline"
     category, summary = describe(title, plain, segment)
-    posted = datetime.fromisoformat(posting["datePosted"]).date()
+    posted = datetime.datetime.fromisoformat(posting["datePosted"]).date()
     record = {
-        "id": f"{SOURCE}-{key}", "source": SOURCE, "source_url": SOURCE_URL,
+        "id": f"{SOURCE}-{key}", "source": SOURCE,
+        "source_url": get_data.SOURCE_URL,
         "title": title, "url": url, "category": category, "summary": summary,
         "status": "expired" if ended else "open" if deadline else "unknown",
         "deadline": deadline,
         "published_at": posted.isoformat(),
         "host_countries": ["US"], "eligible_countries": [],
         "location": location, "employer": "P&G", "publisher_country": "US",
-        "attribution": ATTRIBUTION, "source_documents": [SOURCE_URL, url],
+        "attribution": ATTRIBUTION,
+        "source_documents": [get_data.SOURCE_URL, url],
     }
     stamp = now.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     old = old or {}
@@ -336,67 +329,78 @@ def format_posting(key, url, posting, previous, now):
     return record, "expired" if ended else "included"
 
 
-def format_records(catalog, previous):
-    jobs, pages, removed = catalog
-    old = {item["id"]: item for item in previous}
-    now = datetime.now(timezone.utc)
-    records = []
-    counts = Counter()
-    details = {key: (url, pages[key]) for key, url in jobs.items()}
-    for key, (url, page) in (removed | details).items():
-        prior = old.get(f"{SOURCE}-{key}")
-        if key not in jobs and page is not None:
-            if not prior:
-                continue
-            try:
-                if parse_markup(page, read_postings=False).noindex:
-                    counts["noindex"] += 1
-                    continue
-                job = embedded_job(key, page)
-            except (ValueError, KeyError, TypeError, RecursionError,
-                    AssertionError) as error:
-                print(key, "Unverified removal", type(error).__name__)
-                continue
-            if job["postingStatus"] != "CLOSED":
-                continue
-        if page is None or key not in jobs:
-            counts["withdrawn" if page is None else "closed"] += 1
-            if prior and prior.get("deadline"):
-                records.append(expired_record(
-                    prior, url, prior["deadline"], now
-                ))
-            continue
-        posting = posting_for(key, url, page)
-        if posting is None:
-            counts["noindex"] += 1
-            continue
-        record, reason = format_posting(key, url, posting, old, now)
-        counts[reason] += 1
-        if record:
-            records.append(record)
-    print("Requisitions", len(jobs), dict(counts))
-    return sorted(records, key=lambda row: row["id"])
+def format_detail(key, url, page, previous):
+    """Format one requisition, including positive evidence of withdrawal."""
+    old = previous.get(f"{SOURCE}-{key}")
+    if page is None:
+        if old and old["url"] == url:
+            return dict(old, status="closed", deadline=None)
+        return None
+    posting = posting_for(key, url, page)
+    if posting is None:
+        return None
+    now = datetime.datetime.now(datetime.timezone.utc)
+    record, reason = format_posting(key, url, posting, previous, now)
+    print(key, reason, flush=True)
+    return record
+
+
+def closing_time(value):
+    """Compare date-only deadlines at the start of the next local day."""
+    end = datetime.datetime.fromisoformat(value)
+    if end.tzinfo is None:
+        end = (end + datetime.timedelta(days=1)).replace(tzinfo=DATE_ZONE)
+    return end.astimezone(datetime.timezone.utc)
+
+
+def safe_partial(record, previous):
+    """Keep a known extension when the detail only shows an earlier period."""
+    old = previous.get(record["id"])
+    if not old:
+        return True
+    if record["status"] in {"closed", "expired"}:
+        if old["url"] != record["url"]:
+            return False
+        if record.get("published_at") not in (None, old.get("published_at")):
+            return False
+    if not old.get("deadline"):
+        return True
+    try:
+        now = datetime.datetime.now(datetime.timezone.utc)
+        if old.get("status") in {"closed", "expired"} or validity(
+                old["deadline"], now)[1]:
+            return True
+        if not record.get("deadline"):
+            return False
+        return closing_time(record["deadline"]) >= closing_time(
+            old["deadline"]
+        )
+    except (ValueError, TypeError, OverflowError):
+        return False
 
 
 def publish(baseline, previous, records, state, message, attempt, timing):
     success = state == "success"
-    if not success and not previous.get("last_success_at"):
-        return
+    if baseline is None:
+        baseline = data_source.snapshot(SOURCE)
+    if timing is None:
+        previous = data_source.read(SOURCE, baseline, "metadata.json", {})
+        timing = previous.get("timing", {})
     metadata = {
         "source": SOURCE, "display_name": DISPLAY_NAME,
-        "source_url": SOURCE_URL, "website_url": WEBSITE,
+        "source_url": get_data.SOURCE_URL, "website_url": get_data.WEBSITE,
         "publisher_country": "US", "attribution": ATTRIBUTION,
         "status": "success" if success else "fail", "state": state,
         "last_attempt_at": attempt, "last_checked_at": utc_now(),
-        "last_success_at": attempt if success else previous["last_success_at"],
-        "record_count": len(records) if success else previous["record_count"],
+        "last_success_at": (
+            attempt if success else previous.get("last_success_at")
+        ),
+        "record_count": len(records),
         "message": message, "error": None if success else message,
         "timing": timing,
     }
-    files = {"metadata.json": metadata}
-    if success:
-        files["data.json"] = records
+    files = {"metadata.json": metadata, "data.json": records}
     revision = data_source.commit(
-        SOURCE, baseline, files, date_zone=ZoneInfo("America/New_York")
+        SOURCE, baseline, files, date_zone=DATE_ZONE, partial=not success
     )
     print("Data revision", revision)
