@@ -1,4 +1,4 @@
-"""Collect the public inventory before formatting and publication."""
+"""Collect verified Zagreb offers under one cooperative publisher budget."""
 
 from importlib import import_module
 import json
@@ -7,22 +7,16 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from common import data_source, timing
+from common.rate_limit import CollectionStopped, collection_window
 from common.robots import Blocked
 
 source = import_module("adapters.hr-university-of-zagreb.get_data")
 access = import_module("adapters.hr-university-of-zagreb.access")
+publisher = import_module("adapters.hr-university-of-zagreb.publish")
 
 
-def collect(client):
-    client.stage = "HTTP access"
-    print("1 HTTP access")
-    response = client.check_access()
-    client.stage = "robots"
-    print("2 Robots")
-    client.check_robots(response)
-    client.stage = "collection"
-    print("3 Collection")
-    return source.get_data(client)
+class IncompleteCoverage(source.AdapterError):
+    """Some independently collected resources remain unresolved."""
 
 
 def restore_timing(limiter):
@@ -30,96 +24,104 @@ def restore_timing(limiter):
         timing.apply(limiter, timing.restore(380241508, name))
 
 
-def run():
-    client = access.University(source.WEBSITE_URL)
-    folder = Path(os.environ["RUNNER_TEMP"])
-    inventory = folder / "zagreb.json"
-    final = folder / "publication.json"
-    payload = {}
-    gap_path = None
-    stage = os.environ["ZAGREB_STAGE"]
-    client.stage = "restore timing"
+def collect(client, progress, window):
+    """Return only verified offers and the reason for incomplete coverage."""
+    records, documents, errors, verified = [], [], [], []
+    stopped = None
     try:
-        if stage == "inventory":
-            restore_timing(client.limiter)
+        window.check()
+        client.stage = "HTTP access"
+        response = client.check_access()
+        client.stage = "robots"
+        client.check_robots(response)
+        client.stage = "collection"
+        source.get_data(client, records, documents, errors, progress, window)
+    except Exception as error:
+        stopped = error
+    if not stopped:
+        client.stage = "documents"
+    stopped = source.document_terms(
+        client, records, documents, errors, verified, stopped
+    )
+    if stopped:
+        return verified, stopped
+    if errors:
+        path = urlsplit(errors[0]).path
+        return verified, IncompleteCoverage(
+            f"{len(errors)} incomplete resources: {path}"
+        )
+    return verified, None
+
+
+def prepare(client, payload, old, window):
+    """Format a complete or partial scan without publishing it."""
+    verified, stopped = collect(client, payload, window)
+    payload["records"] = publisher.format_records(
+        verified, old, payload["attempt"], source.utc_now()
+    )
+    if stopped:
+        raise stopped
+
+
+def failure_state(error, records):
+    if isinstance(error, Blocked):
+        return "blocked"
+    if records and isinstance(error, (IncompleteCoverage, CollectionStopped)):
+        return "partial"
+    return "failed"
+
+
+def run():
+    folder = Path(os.environ["RUNNER_TEMP"])
+    payload = {}
+    restored = False
+    with collection_window() as window:
+        client = access.University(source.WEBSITE_URL)
+        try:
             baseline = data_source.snapshot(source.SOURCE_ID)
             previous = data_source.read(
                 source.SOURCE_ID, baseline, "metadata.json", {}
             )
-            timing.apply(client.limiter, previous.get("timing", {}))
             payload.update(
-                baseline=baseline, previous=previous, attempt=source.utc_now()
+                baseline=baseline, previous=previous, attempt=source.utc_now(),
+                records=[], resume=previous.get("resume"),
+                timing=previous.get("timing", {}),
             )
-            records, documents, gaps, delayed, pending = collect(client)
-            payload.update(
-                records=records, documents=documents, gaps=gaps,
-                delayed=delayed, pending=pending,
-            )
-        else:
-            payload = json.loads(inventory.read_text("utf8"))
+            client.stage = "restore timing"
             timing.apply(client.limiter, payload["timing"])
             restore_timing(client.limiter)
-            if "failure" in payload:
-                return
-            client.stage = "document access"
-            client.check_robots(client.check_access())
-            records = payload["records"]
-            documents = payload.pop("documents")
-            gaps = payload.pop("gaps")
-            delayed = payload.pop("delayed")
-            pending = payload.pop("pending")
-            client.stage = "notice collection"
-            print(f"Notice part 2: {len(pending)} URLs")
-            delayed.update(source.collect_notices(
-                client, pending, records, documents, gaps
-            ))
-            print(f"Part 2 complete: {len(delayed)} delayed across both parts")
-            if delayed:
-                client.stage = "notice recovery"
-                print(f"Rechecking {len(delayed)} interrupted notices")
-                client.delayed.update(delayed)
-                source.collect_notices(client, delayed, records, documents, gaps)
-            print(f"Queued {len(documents)} document references")
-            client.stage = "documents"
-            records = source.document_terms(client, records, documents)
-            if gaps:
-                client.stage = "inventory"
-                gap_path = urlsplit(gaps[0]).path
-                raise source.AdapterError(f"{len(gaps)} incomplete resources")
-            client.stage = "formatting"
-            print("4 Format and publish")
-            publisher = import_module(
-                "adapters.hr-university-of-zagreb.publish"
-            )
+            restored = True
             old = data_source.read(
-                source.SOURCE_ID, payload["baseline"], "data.json", []
+                source.SOURCE_ID, baseline, "data.json", []
             )
-            payload["records"] = publisher.format_records(
-                records, old, payload["attempt"], source.utc_now()
-            )
-    except Exception as error:
-        state = "blocked" if isinstance(error, Blocked) else "failed"
-        print(state, type(error).__name__)
-        if payload:
-            cause = type(error).__name__
-            if isinstance(error, (Blocked, source.AdapterError, RuntimeError)):
-                cause = str(error).split("?", 1)[0][:180]
-            path_hint = gap_path or getattr(client, "last_path", "")
-            message = f"{client.stage} {path_hint}: {cause}"
-            payload.update(records=[], failure=state, message=message)
-            payload.pop("documents", None)
-            payload.pop("gaps", None)
-            payload.pop("delayed", None)
-            payload.pop("pending", None)
-        raise
-    finally:
-        payload["timing"] = timing.snapshot(client.limiter)
-        (folder / "timing.json").write_text(
-            json.dumps(payload["timing"]), "utf8"
-        )
-        if "baseline" in payload:
-            output = inventory if stage == "inventory" else final
-            output.write_text(json.dumps(payload), "utf8")
+            prepare(client, payload, old, window)
+        except Exception as error:
+            state = failure_state(error, payload.get("records"))
+            if payload:
+                cause = type(error).__name__
+                if isinstance(error, (Blocked, source.AdapterError, RuntimeError)):
+                    cause = str(error).split("?", 1)[0][:180]
+                stage = getattr(client, "stage", "setup")
+                payload.update(failure=state, message=f"{stage}: {cause}")
+            print(state, type(error).__name__)
+            raise
+        finally:
+            if restored:
+                client.limiter.retry_at = client.limiter.next_request_at(
+                    inventory=True
+                )
+                payload["timing"] = timing.snapshot(client.limiter)
+            if "baseline" in payload:
+                (folder / "publication.json").write_text(
+                    json.dumps(payload), "utf8"
+                )
+            if restored:
+                (folder / "timing.json").write_text(
+                    json.dumps(payload["timing"]), "utf8"
+                )
+                output_path = Path(os.environ["GITHUB_OUTPUT"])
+                with output_path.open("a", encoding="utf8") as output:
+                    output.write("timing_ready=true\n")
 
 
 if __name__ == "__main__":

@@ -1,5 +1,6 @@
 """Public IPDJ programmes, news and training sessions."""
 
+from bisect import bisect_right
 from datetime import datetime, timezone
 import gzip
 import hashlib
@@ -16,7 +17,7 @@ import zlib
 from zoneinfo import ZoneInfo
 
 from common import http_access, timing
-from common.rate_limit import _retry_delay
+from common.rate_limit import CollectionStopped, _retry_delay
 from common.robots import Blocked
 
 SOURCE_ID = "pt-ipdj"
@@ -828,7 +829,9 @@ def concluded_report(record, title, body, year, published):
     """Distinguish a result or recap from a new invitation in the same news."""
     heading = folded(title)
     report = re.search(
-        r"\b(?:resultados(?: definitivos)? (?:das candidaturas|"
+        r"^(?:balanco|resultados|vencedores|entrega)\b|"
+        r"\b(?:foram distingu(?:idos|idas)|foram premiad[oa]s|"
+        r"resultados(?: definitivos)? (?:das candidaturas|"
         r"da (?:[\w.]+ )?edicao)"
         r"|resultados (?:de )?20\d{2}|vencedor(?:es)? (?:na|da|dos|do|das)"
         r"|projetos vencedores|eleicao da mesa|eleita a mesa|mesa eleita"
@@ -1431,8 +1434,6 @@ class Publisher(http_access.Client):
         limit.physical_gap = max(12.2, getattr(limit, "physical_gap", 0))
         limit.inventory_gap = max(30, getattr(limit, "inventory_gap", 0))
         limit.inventory_at = getattr(limit, "inventory_at", 0)
-        limit.collect_until = float("inf")
-        self.job_end = time.time() + 6 * 3600 - 300
 
     def _request(self, url, inventory):
         # The shared client calls this once per redirect hop.
@@ -1450,9 +1451,7 @@ class Publisher(http_access.Client):
                     time.time() + limit.last + limit.quota_interval
                     - time.monotonic(),
                 )
-            if limit.retry_at + 90 > self.job_end:
-                raise RuntimeError(f"Publisher wait exceeds job window: {path}")
-            limit.wait(inventory)
+            limit.wait(inventory, timeout=90)
             try:
                 try:
                     response = self.opener.open(request, timeout=90)
@@ -1535,7 +1534,10 @@ class Publisher(http_access.Client):
 
 def read_html(client, url, inventory=False):
     client.request_hops = 0
-    text, headers = client.get(url, inventory)
+    try:
+        text, headers = client.get(url, inventory)
+    except LookupError as error:
+        raise ValueError("Unsupported publisher character encoding") from error
     if "html" not in headers.get("Content-Type", "").lower():
         raise ValueError(f"Expected HTML at {url}")
     return document_root(text)
@@ -1587,14 +1589,12 @@ def news_inventory(read, items, *, retry=False):
                 raise ValueError(f"Invalid news total on page {page}")
             if not data["items"] and data["total"]:
                 raise ValueError(f"Empty news page {page}")
-        except Blocked:
+        except (Blocked, CollectionStopped):
             raise
         except (
             RuntimeError, ValueError, AdapterError, HTTPException, OSError
         ) as error:
-            if not total or str(error).startswith((
-                "HTTP 429 ", "Publisher wait exceeds job window"
-            )):
+            if not total or str(error).startswith("HTTP 429 "):
                 raise
             print(f"Missing news page {page}: {error}")
             missing.append(page)
@@ -1955,11 +1955,9 @@ def news_candidate(item):
         r"programa|projeto|intercambio|mobilidade|jovens|recrutamento",
         text,
     ):
-        return not re.search(
-            r"^(?:resultados|vencedores|entrega|balanco)|"
-            r"foram distinguid|foram premiad",
-            folded(item["title"]),
-        )
+        # A results headline can also advertise a new intake. Admission
+        # belongs to the detail parser, which can read the entire notice.
+        return True
     return False
 
 
@@ -1973,12 +1971,10 @@ def get_data(client, old):
     def directory(url):
         try:
             return read(url, True)
-        except Blocked:
+        except (Blocked, CollectionStopped):
             raise
         except (RuntimeError, ValueError, AdapterError, HTTPException, OSError) as error:
-            if str(error).startswith("HTTP 429 ") or (
-                client.limiter.retry_at + 90 > client.job_end
-            ):
+            if str(error).startswith("HTTP 429 "):
                 raise
             failures.append(f"{url}: {error}")
             print(failures[-1])
@@ -1993,12 +1989,10 @@ def get_data(client, old):
         except InventoryChanged as error:
             print(f"{error}, restarting news inventory")
             archive = news_inventory(read, retry, retry=True)
-    except Blocked:
+    except (Blocked, CollectionStopped):
         raise
     except (RuntimeError, ValueError, AdapterError, HTTPException, OSError) as error:
-        if str(error).startswith("HTTP 429 ") or (
-            client.limiter.retry_at + 90 > client.job_end
-        ):
+        if str(error).startswith("HTTP 429 "):
             raise
         failures.append(f"News inventory: {error}")
         print(failures[-1])
@@ -2034,16 +2028,26 @@ def detail_urls(programmes, archive, old, failures):
     return sorted(details.items())
 
 
-def collect_details(read, details, client):
-    records, failures = [], []
+def detail_order(details, cursor):
+    """Rotate a freshly discovered plan, without trusting saved URLs as targets."""
+    if not isinstance(cursor, str):
+        return details
+    start = bisect_right([url for url, _ in details], cursor)
+    return details[start:] + details[:start]
+
+
+def collect_details(read, details, client, window, outcome):
+    """Keep complete articles in the caller's accumulator on interruption."""
+    records, failures = outcome["records"], outcome["failures"]
     queue = list(details)
     for index, (url, published) in enumerate(queue):
+        window.check()
         try:
             root = read(url)
             record = parse_detail(root, url, published)
             if record:
                 records.extend(split_offers(root, record))
-        except Blocked:
+        except (Blocked, CollectionStopped):
             raise
         except (TransportError, HTTPException, OSError) as error:
             if index < len(details):
@@ -2052,6 +2056,7 @@ def collect_details(read, details, client):
             else:
                 failures.append(f"{url}: {type(error).__name__}")
                 print(failures[-1])
+            continue
         except (RuntimeError, ValueError, AdapterError) as error:
             path = urllib.parse.urlsplit(url).path
             if str(error).startswith("HTTP 429 "):
@@ -2065,12 +2070,14 @@ def collect_details(read, details, client):
                 and str(error) == f"HTTP 410 at {path}"
             ):
                 print(f"Publisher withdrew detail {path}")
+                outcome["withdrawn"].append(url)
+            else:
+                cause = str(error) if isinstance(error, RuntimeError) else (
+                    type(error).__name__
+                )
+                failures.append(f"{path}: {cause}")
+                print(failures[-1])
                 continue
-            cause = str(error) if isinstance(error, RuntimeError) else (
-                type(error).__name__
-            )
-            failures.append(f"{path}: {cause}")
-            print(failures[-1])
-            if client.limiter.retry_at + 90 > client.job_end:
-                raise
-    return records, failures
+        outcome["completed"] += 1
+        if index < len(details):
+            outcome["cursor"] = url

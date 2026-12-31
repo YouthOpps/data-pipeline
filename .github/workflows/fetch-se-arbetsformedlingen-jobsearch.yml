@@ -26,8 +26,6 @@ jobs:
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
-      - name: Record Actions job window
-        run: echo "JOB_END=$(($(date +%s) + 21600))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:

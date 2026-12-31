@@ -25,7 +25,6 @@ jobs:
       github.repository == 'YouthOpps/data-pipeline' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 360
     env:
       PYTHONPATH: ${{ github.workspace }}
     steps:

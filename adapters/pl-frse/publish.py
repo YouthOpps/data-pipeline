@@ -36,17 +36,33 @@ def event_dates(record):
     return dates
 
 
+def event_key(item):
+    url = item.get("url", "")
+    if (item.get("kind") == "opportunity" and url.startswith(
+            (SOURCE_URL + "aktualnosci/", SOURCE_URL + "wydarzenia-i-szkolenia/"))
+            and re.search(
+                r"webinari|warsztat|konferencj|spotkanie|szkolenie|"
+                r"sieciowanie|forum|targi", item["title"], re.I)):
+        return item["title"].casefold(), url.rsplit("/", 1)[-1]
+    return None
+
+
+def event_alias(item, other):
+    """Compare versions within one title and slug group."""
+    links = set(item["details"]["links"]) - {SOURCE_URL + "wydarzenia-i-szkolenia"}
+    return (item["url"].split("/")[3] != other["url"].split("/")[3]
+            and bool(links.intersection(other.get("details", {}).get("links", ()))))
+
+
 def event_records(records, prior, today):
     """Reconcile news and calendar versions by their shared registration."""
     events = {}
+    # A directly observed notice owns its ID even if its registration link
+    # changed and another notice still matches the previous link.
+    reserved = {item["id"] for item in records}
     for item in records:
-        url = item.get("url", "")
-        if (item.get("kind") != "opportunity" or not url.startswith(
-                (SOURCE_URL + "aktualnosci/",
-                 SOURCE_URL + "wydarzenia-i-szkolenia/"))
-                or not re.search(
-                    r"webinari|warsztat|konferencj|spotkanie|szkolenie|"
-                    r"sieciowanie|forum|targi", item["title"], re.I)):
+        key = event_key(item)
+        if key is None:
             if item.get("application_closed") and not item.get("deadline"):
                 item["deadline"] = prior.get(item["id"], {}).get("deadline")
             yield item
@@ -63,19 +79,13 @@ def event_records(records, prior, today):
             (entry["date"] for entry in item["application_dates"]), default=None)
         if item.get("application_closed") and not item["deadline"]:
             item["deadline"] = prior.get(item["id"], {}).get("deadline")
-        key = (item["title"].casefold(), url.rsplit("/", 1)[-1])
         events.setdefault(key, []).append(item)
-    for group in events.values():
+    for key, group in events.items():
         group.sort(key=lambda item: prior.get(item["id"], {}).get(
             "first_seen_at", "9999"))
         while group:
             item = group.pop(0)
-            links = set(item["details"]["links"]) - {
-                SOURCE_URL + "wydarzenia-i-szkolenia"}
-            aliases = [other for other in group
-                       if links.intersection(other["details"]["links"])
-                       and other["url"].split("/")[3]
-                       != item["url"].split("/")[3]]
+            aliases = [other for other in group if event_alias(item, other)]
             for other in aliases:
                 group.remove(other)
                 item["details"].setdefault("aliases", []).append({
@@ -102,15 +112,29 @@ def event_records(records, prior, today):
             )
             item["application_dates"] = list(
                 {entry["date"]: entry for entry in registrations}.values())
+            # Resolve the published identity before admission and expiry checks.
+            # Only current notices supply registration and reopening evidence.
+            if item["id"] not in prior:
+                matches = [old for old in prior.values()
+                           if event_key(old) == key and event_alias(item, old)]
+                if len(matches) == 1 and matches[0]["id"] not in reserved:
+                    old = matches[0]
+                    reserved.add(old["id"])
+                    item["classification"]["evidence"].append(item["url"])
+                    item.update(id=old["id"], url=old["url"])
             if deadline is None and item["application_closed"]:
-                deadline = item.get("deadline")
+                deadline = prior.get(item["id"], {}).get("deadline")
             item["deadline"] = deadline
+            if item["application_closed"]:
+                yield item
+                continue
             if dates and max(dates) < today:
                 print("Completed event:", item["id"], max(dates))
-                if deadline and deadline < today:
+                if item["id"] in prior or (deadline and deadline < today):
                     item["status"] = "expired"
-                    item["summary"] = (
-                        "FRSE. Termin rejestracji: " + deadline + ".")
+                    if deadline:
+                        item["summary"] = (
+                            "FRSE. Termin rejestracji: " + deadline + ".")
                     yield item
                 continue
             if registrations and not item.get("application_closed"):
@@ -135,33 +159,19 @@ def event_records(records, prior, today):
             yield item
 
 
-def format_records(records, old, attempt, checked):
-    now = datetime.fromisoformat(checked).astimezone(ZoneInfo("Europe/Warsaw"))
-    today = now.date().isoformat()
+def format_records(records, old, attempt, checked, current):
+    today = datetime.fromisoformat(checked).astimezone(
+        ZoneInfo("Europe/Warsaw")).date().isoformat()
     prior = {item["id"]: item for item in old}
-    current = []
-    for record in event_records(records, prior, today):
-        deadline = record.get("deadline")
-        if record.get("application_closed"):
-            print("Closed:", record["id"], record["title"])
-            if record["id"] in prior and deadline:
+    try:
+        for record in event_records(records, prior, today):
+            if record.get("application_closed"):
+                if record["id"] not in prior:
+                    continue
                 record["status"] = "expired"
-                current.append(record)
-            continue
-        if deadline:
-            if re.fullmatch(r"\d{4}-\d{2}-\d{2}", deadline):
-                expired = deadline < today
-            else:
-                expired = datetime.fromisoformat(deadline) < now
-            if expired:
-                print("Expired:", record["id"], deadline)
-                before = prior.get(record["id"])
-                if before and before.get("deadline") != deadline:
-                    record["status"] = "expired"
-                    current.append(record)
-                continue
-        current.append(record)
-    fresh_records(current, old, attempt, checked)
+            current.append(record)
+    finally:
+        fresh_records(current, old, attempt, checked)
     return current
 
 
@@ -210,7 +220,7 @@ def metadata(attempt, previous, records, error=None, checked_at=None):
             (previous.get("last_checked_at") if error else checked_at),
         "record_count": len(records),
         "message":
-            ("Collection failed; last-good data preserved" if error else
+            ("Incomplete FRSE collection; verified records submitted" if error else
              f"Validated refresh retains {len(records)} FRSE opportunities"),
         "error": str(error).split("?")[0][:250] if error else None,
     }
@@ -219,6 +229,7 @@ def metadata(attempt, previous, records, error=None, checked_at=None):
         outcome["failure_stage"] = getattr(error, "stage", stage)
     outcome["state"] = (
         "blocked" if isinstance(error, Blocked)
+        else "partial" if error and records
         else "failed" if error else "success"
     )
     return outcome
@@ -227,14 +238,11 @@ def metadata(attempt, previous, records, error=None, checked_at=None):
 def publish(result):
     baseline = result["baseline"]
     info = result["metadata"]
-    files = {"metadata.json": info}
-    if info["state"] == "success":
-        files["data.json"] = result["records"]
-    elif not baseline["files"]:
-        raise RuntimeError(info["error"])
+    files = {"metadata.json": info, "data.json": result["records"]}
     revision = data_source.commit(
-        SOURCE_ID, baseline, files, date_zone=ZoneInfo("Europe/Warsaw"))
+        SOURCE_ID, baseline, files, date_zone=ZoneInfo("Europe/Warsaw"),
+        partial=info["state"] != "success")
     print("Data-source revision", revision)
     if info["state"] != "success":
         raise RuntimeError(info["error"])
-    print("Published", info["record_count"])
+    print("Published", files["metadata.json"]["record_count"])

@@ -4,11 +4,11 @@ import json
 import os
 from pathlib import Path
 import sys
-import time
 
 from common import data_source, timing
+from common.rate_limit import CollectionStopped, collection_window
 from common.robots import Blocked
-from get_data import Budget, get_data
+from get_data import Budget, CoverageGap, get_data
 from publish import SOURCE, format_records, now, publish
 
 ARTIFACT = "fr-campus-france-timing"
@@ -16,40 +16,58 @@ ARTIFACT = "fr-campus-france-timing"
 
 def collect():
     attempt = now()
-    budget = Budget()
-    # Leave room for the last request and timing upload on hosted runners.
-    budget.collect_until = time.monotonic() + 6 * 3600 - 120
-    restored = timing.restore(378390756, ARTIFACT)
-    baseline = data_source.snapshot(SOURCE)
-    previous = data_source.read(SOURCE, baseline, "metadata.json", {})
-    timing.apply(budget, restored, previous.get("timing", {}))
+    reads = []
+    incomplete = False
     report = dict(attempt=attempt, state="failed", checked=None, error=None)
+    baseline = data_source.snapshot(SOURCE)
     report["baseline"] = baseline["files"]
-    step = "collection"
+    with collection_window() as window:
+        budget = Budget()
+        restored = False
+        try:
+            previous = data_source.read(SOURCE, baseline, "metadata.json", {})
+            timing.apply(budget, previous.get("timing", {}))
+            timing.apply(budget, timing.restore(378390756, ARTIFACT))
+            restored = True
+            window.check()
+            get_data(budget, reads)
+            window.check()
+        except Exception as error:
+            incomplete = isinstance(error, (CoverageGap, CollectionStopped))
+            if isinstance(error, Blocked):
+                report["state"] = "blocked"
+            report["error"] = f"collection: {type(error).__name__}: {error}"[:240]
+        finally:
+            budget.retry_at = budget.next_request_at(inventory=True)
+            report["timing"] = timing.snapshot(budget)
+            # A failed restore may hide a stronger wait in the last artifact.
+            if restored:
+                Path("timing.json").write_text(
+                    json.dumps(report["timing"]), encoding="utf-8"
+                )
+
+    records = []
     try:
-        first, second, deadlines = get_data(budget)
-        step = "formatting"
         old = data_source.read(SOURCE, baseline, "data.json", [])
         checked = now()
-        records = format_records(first, second, old, checked, deadlines)
-        Path("data.json").write_text(
-            json.dumps(records, ensure_ascii=False), encoding="utf-8"
-        )
-        report.update(state="success", checked=checked)
-        print(f"Formatted {len(records)} programmes")
+        format_records(reads, old, checked, records)
+        if not report["error"]:
+            report.update(state="success", checked=checked)
+    except CoverageGap as error:
+        if not report["error"]:
+            incomplete = True
+            report["error"] = f"formatting: {error}"[:240]
     except Exception as error:
-        if isinstance(error, Blocked):
-            report["state"] = "blocked"
-        message = type(error).__name__
-        if isinstance(error, (Blocked, RuntimeError)):
-            message = str(error)[:180]
-        report["error"] = f"{step}: {message}"
-        print(report["error"])
-    finally:
-        report["timing"] = timing.snapshot(budget)
-        Path("timing.json").write_text(
-            json.dumps(report["timing"]), encoding="utf-8"
-        )
+        incomplete = False
+        if report["state"] != "blocked":
+            report["error"] = f"formatting: {type(error).__name__}: {error}"[:240]
+    if incomplete and records:
+        report["state"] = "partial"
+    print(report["state"], report["error"] or "Complete inventory",
+          len(records), "programmes")
+    Path("data.json").write_text(
+        json.dumps(records, ensure_ascii=False), encoding="utf-8"
+    )
     Path("report.json").write_text(json.dumps(report), encoding="utf-8")
 
 

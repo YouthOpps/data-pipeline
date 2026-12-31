@@ -41,37 +41,41 @@ historical closure only when no later window or renewal is evident.
 Leave the date unset when the notice gives
 only a duration. An activity end is evidence of completion, separate from
 the application deadline. The scan reports elapsed deadlines, other closures
-and undated current records before shared retention.
+and undated current records before the shared writer applies expiry.
 Reconcile IDs and first-seen timestamps against the previous source pair.
-For returning identities, the ordinary writer checks the reviewed historical
-revision for earlier creation and first-seen timestamps. It requires the
-same source, ID, URL and title and only updates records surviving retention.
-New arrivals and the known reset cohort trigger this lookup. The history
-supplies no offer facts or additional records.
-Send previously published calls with a deadline as expired when they close
-early or the deadline passes. Shared retention ends six calendar months
-after the deadline. New historical calls are excluded.
-When a closure omits the deadline, use the matched prior deadline.
+The writer can restore earlier stamps from the reviewed historical revision
+for the exact source, ID, URL and title. History supplies no offer facts.
 
-The inventory job restarts news pagination once on count drift, duplicate
-slugs or a missing interior page. Each pass scans all advertised pages.
-The retry accepts identical repeats only with complete unique coverage.
-Conflicting items prevent publication. If both passes fail, scan readable news
-entries from either pass and retain the prior publication. A failed directory
-leaves other known directories and details scannable. Unresolved inventory
-gaps prevent publication.
-The inventory job produces one sorted, unique detail plan.
-Two serial workers read successive halves and pass forward parsed records,
-remaining URLs with publication dates, unresolved gaps, coverage counts and
-timing within the same run and attempt. Workers retry transport failures
-after unrelated details. A direct HTTP 410 confirms a withdrawn detail.
-A missing required detail still fails publication
-because catalogue summaries can omit eligibility and separate offers.
-For recovery, select **Re-run all jobs**. Each attempt starts with a fresh
-inventory and restores applicable publisher waits. Partial reruns cannot
-reuse another attempt's collection results.
-The final writer checks coverage and formats the complete result. Each
-worker checks robots and restores the strongest applicable publisher waits.
+The news archive is ordered by publication, which supplies no guarantee
+about application deadlines or undated calls. Scan all advertised pages.
+Restart on count drift, duplicate slugs or a missing interior page. A
+failed directory leaves independent directories and readable details
+scannable. Retry transport failures after unrelated details. A direct
+HTTP 410 confirms withdrawal of the requested detail.
 
-The collector checks robots and uses one request budget. A partial scan
-preserves the last successful data. Only a complete result can replace it.
+The ordinary collection job checks robots and uses one five-hour window
+for inventory, details, waits, redirects and retries. The shared limiter
+reserves the request timeout before starting another request. A refusal,
+cooldown or insufficient budget stops further requests. Save the strongest
+publisher waits separately before requesting a publication token. If
+restoring a timing backup fails, leave the prior backup authoritative
+and still run expiry cleanup.
+
+Each run builds a fresh sorted plan. On an incomplete refresh the last
+processed URL is a rotation point only. Start after it in the new plan and
+wrap around. Never request a URL solely because it appeared in metadata.
+A complete scan clears the cursor. Coverage across multiple runs does not
+constitute a complete refresh.
+
+Reconcile award extensions against the previous snapshot on incomplete
+attempts. A newly read amendment can update an earlier verified award.
+The writer merges verified details on incomplete attempts and preserves
+unseen unexpired offers and the last complete success time. On every
+attempt it removes verified closures, stored expiries and elapsed
+deadlines. Newly discovered calls closing today or within three calendar
+days are excluded. Existing calls stay through their actual deadline.
+The final job reports partial coverage when gaps or the budget leave
+verified records after formatting. Zero progress and actual collection
+or formatting errors are failed. An explicit refusal is blocked. All
+three use fail status and preserve verified progress. Only complete
+coverage reports success. Select **Re-run all jobs** for a fresh collection.

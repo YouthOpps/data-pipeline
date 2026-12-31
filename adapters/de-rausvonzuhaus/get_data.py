@@ -52,8 +52,10 @@ _COUNTRIES = dict(
 class VacancyCards(HTMLParser):
     """Capture factual card elements, omitting images and copyright credits."""
 
-    def __init__(self, document, url=SOURCE_URL):
+    def __init__(self, document, url=SOURCE_URL, window=None, on_card=None):
         super().__init__(convert_charrefs=True)
+        self.on_card = on_card
+        self.window = window
         self.url = url
         self.pages = set()
         self.next_pages = set()
@@ -74,6 +76,8 @@ class VacancyCards(HTMLParser):
             self.error = self.error or "Incomplete or empty vacancy listing"
 
     def handle_starttag(self, tag, attributes):
+        if self.window is not None:
+            self.window.check()
         attributes = dict(attributes)
         classes = (attributes.get("class") or "").split()
         href = attributes.get("href") or ""
@@ -154,6 +158,8 @@ class VacancyCards(HTMLParser):
             self.capture = None
         if tag == "a" and self.card is not None:
             self.cards.append(self.card)
+            if self.on_card is not None:
+                self.on_card(self.card)
             self.card = None
             self.capture = None
 
@@ -397,6 +403,10 @@ class PageError(RuntimeError):
     """A local request failure that leaves other inventory pages scannable."""
 
 
+class CoverageGap(RuntimeError):
+    """The listing or its cards could not be verified in full."""
+
+
 class Publisher(Client):
     """Apply the publisher gap to every completed request, including errors."""
 
@@ -406,8 +416,6 @@ class Publisher(Client):
         self.limiter.inventory_gap = 30
         self.limiter.inventory_at = 0
         timing.apply(self.limiter, *sources)
-        # Reserve time for the final request and publication on Actions.
-        self.limiter.collect_until = time.monotonic() + 6 * 3600 - 300
         self.limiter.retry_at = max(
             self.limiter.retry_at,
             self.limiter.inventory_at + self.limiter.physical_gap,
@@ -423,7 +431,7 @@ class Publisher(Client):
                     limiter.retry_at,
                     limiter.inventory_at + limiter.inventory_gap,
                 )
-            limiter.wait(inventory)
+            limiter.wait(inventory, timeout=90)
             try:
                 try:
                     response = self.opener.open(request, timeout=90)
@@ -513,21 +521,56 @@ class Publisher(Client):
                 print(utc_now(), timing.snapshot(limiter), flush=True)
 
 
-def get_data(client):
+def get_data(client, window, records, format_card):
+    """Accumulate validated cards even when inventory coverage is incomplete."""
     pending = [SOURCE_URL]
     visited = set()
     next_links = {}
     cards = {}
     failure = None
+    request_failure = None
+
+    def accept(card):
+        nonlocal failure
+        window.check()
+        try:
+            key = urllib.parse.urljoin(url, card["url"])
+        except ValueError:
+            failure = failure or "Unreadable vacancy detail URL"
+            return
+        card = dict(card, url=key)
+        if key in cards and cards[key] != card:
+            records.pop(key, None)
+            reason = "Conflicting duplicate vacancy"
+            path = urllib.parse.urlsplit(key).path
+            identity = re.fullmatch(r"/lastminute/detail/([0-9]+)", path)
+            if identity:
+                reason += f" {identity[1]}"
+            print(reason, flush=True)
+            failure = failure or reason
+            return
+        if key in cards:
+            return
+        cards[key] = card
+        try:
+            records[key] = format_card(card)
+        except ValueError as error:
+            path = urllib.parse.urlsplit(key).path
+            print(f"Invalid vacancy at {path}", flush=True)
+            failure = failure or f"Invalid vacancy at {path}: {error}"
+
     while pending:
+        window.check()
         url = pending.pop()
         if url in visited:
             continue
         visited.add(url)
+        page = None
         try:
             document, _ = client.get(url, inventory=True)
         except PageError as error:
             reason = str(error)
+            request_failure = request_failure or reason
         except (UnicodeError, LookupError):
             reason = "Invalid inventory encoding"
         except ValueError:
@@ -538,7 +581,12 @@ def get_data(client):
                 raise
             reason = str(error)
         else:
-            page = VacancyCards(document, url)
+            window.check()
+            try:
+                page = VacancyCards(document, url, window, accept)
+            except ValueError:
+                failure = failure or "Unreadable vacancy listing"
+                continue
             pending.extend(sorted((page.pages | page.next_pages) - visited))
             reason = page.error
             if len(page.next_pages) > 1:
@@ -555,25 +603,10 @@ def get_data(client):
             path = urllib.parse.urlsplit(url).path
             print(f"Inventory page {path}: {reason}", flush=True)
             failure = failure or f"{path}: {reason}"
-            continue
-        for card in page.cards:
-            try:
-                key = urllib.parse.urljoin(url, card["url"])
-            except ValueError:
-                failure = failure or "Unreadable vacancy detail URL"
-                continue
-            card["url"] = key
-            if key in cards and cards[key] != card:
-                reason = "Conflicting duplicate vacancy"
-                path = urllib.parse.urlsplit(key).path
-                identity = re.fullmatch(r"/lastminute/detail/([0-9]+)", path)
-                if identity:
-                    reason += f" {identity[1]}"
-                print(reason, flush=True)
-                failure = failure or reason
-                continue
-            cards[key] = card
-        print(f"Page {len(visited)}: {len(page.cards)} cards")
+        if page is not None:
+            print(f"Page {len(visited)}: {len(page.cards)} cards")
+    if request_failure:
+        raise PageError(request_failure)
+    window.check()
     if failure:
-        raise RuntimeError(failure)
-    return list(cards.values())
+        raise CoverageGap(failure)
