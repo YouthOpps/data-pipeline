@@ -444,6 +444,7 @@ def application_dates(
         r"(?: a planos de formacao[^.!?;]{0,60})?)"
         r" podem ser (?:apresentadas|submetidas) " + until,
         r"\bpodem concorrer,?\s+" + until,
+        r"\binscreva-se (?:aqui )?" + until,
         until + r" (?:foi possivel submeter candidaturas|podem candidatar-se|"
         r"decorre o periodo de candidaturas|podem ser remetidos ao ipdj)\b",
         r"\b(?:prorroga processo de candidaturas"
@@ -827,7 +828,8 @@ def concluded_report(record, title, body, year, published):
     """Distinguish a result or recap from a new invitation in the same news."""
     heading = folded(title)
     report = re.search(
-        r"\b(?:resultados(?: definitivos)? (?:das candidaturas|da [\d.ª ]*edicao)"
+        r"\b(?:resultados(?: definitivos)? (?:das candidaturas|"
+        r"da (?:[\w.]+ )?edicao)"
         r"|resultados (?:de )?20\d{2}|vencedor(?:es)? (?:na|da|dos|do|das)"
         r"|projetos vencedores|eleicao da mesa|eleita a mesa|mesa eleita"
         r"|acolheu a cerimonia de entrega|promoveu,? [^.!?;]{0,80}acao de formacao)\b",
@@ -839,6 +841,10 @@ def concluded_report(record, title, body, year, published):
         r" [^.!?;]{0,160}reuniao de eleicao"
         r"|decorreu no passado [^.!?;]{0,160}sessao regional de escolha)\b",
         body,
+    ) or (
+        "apresentacao dos resultados" in heading
+        and re.search(r"\bfoi o vencedor dos\b", body)
+        and re.search(r"\bdecorreu no passado\b", body)
     )
     if not report:
         return False
@@ -1657,7 +1663,8 @@ def completed_event(title, text, today, context_year, published, shared=""):
                 text[ends[0].end():],
             ) else False
     event = re.search(
-        r"webinar|seminario|workshop|conferencia|oficina|sessao|summit",
+        r"webinar|seminario|workshop|conferencia|oficina|sessao|summit|"
+        r"apresentacao dos resultados",
         heading,
     )
     if not event:
@@ -1666,7 +1673,7 @@ def completed_event(title, text, today, context_year, published, shared=""):
     if years and max(years) > today[:4]:
         return False
     # A generic date may describe the previous edition or another session.
-    if re.search(
+    if event[0] != "apresentacao dos resultados" and re.search(
         r"\b(?:nova|proxima|outra) (?:edicao|sessao)\b|"
         r"\binscricoes abertas para a segunda (?:edicao|sessao)\b",
         text,
@@ -1707,7 +1714,8 @@ def completed_event(title, text, today, context_year, published, shared=""):
             r"\b(?:inscrever-se|inscreva-se|convidamos|convite|"
             r"inscricoes abertas|participe)\b[^.!?;]{0,100}\b"
             r"(nov[oa]|outr[oa]|segund[oa]|proxim[oa]) (?:webinar|sessao|"
-            r"seminario|workshop|conferencia|oficina|evento)\b",
+            r"seminario|workshop|conferencia|oficina|evento)\b"
+            r"(?: de debate)?",
             text,
         )
         if later:
@@ -1724,6 +1732,8 @@ def completed_event(title, text, today, context_year, published, shared=""):
                     dates.add(date)
             elif (
                 not later[1].startswith("proxim")
+                or (event[0] == "apresentacao dos resultados"
+                    and later[0].endswith("sessao de debate"))
                 or (published and max(dates) < published[:10])
                 or re.search(
                     rf"\b(?:{event[0]}|sessao) (?:decorreu|realizou-se|teve lugar)\b",
@@ -1732,6 +1742,8 @@ def completed_event(title, text, today, context_year, published, shared=""):
             ):
                 return False
         return max(dates) if max(dates) < today else False
+    if event[0] == "apresentacao dos resultados":
+        return False
     if re.search(r"\b(?:promoveu|reuniu|realizou|organizou)\b", heading):
         return True
     if re.search(
@@ -1759,6 +1771,11 @@ def event_dates(heading, event, text, context_year, published, years):
         rf"(?: (?:entre|das) [^.!?;]{{1,60}},)? (?:o|a|um|uma) {event}\b",
         heading + ". " + text,
     )
+    if event == "apresentacao dos resultados":
+        dated.extend(re.findall(
+            r"\bno proximo dia (\d{1,2}) de ([a-z]+)(?: de (20\d{2}))?,? "
+            r"serao apresentados os resultados\b", text
+        ))
     dated.extend(re.findall(
         rf"(?:^|[.!?] )(?:(?:o|a) (?:{re.escape(heading)}|{event}) )?"
         r"(?:realiza-se|realizar-se-a|decorrera|tera lugar|acontece|"
