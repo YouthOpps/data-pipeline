@@ -42,12 +42,12 @@ class Budget(RateLimit):
             self.physical_gap = max(self.physical_gap, 24.4)
             self.retry_at = max(self.retry_at, time.time() + 60)
 
-    def wait(self, inventory):
+    def wait(self, inventory, timeout=90):
         self.robots_delay = max(self.robots_delay, self.physical_gap)
         if inventory:
             self.retry_at = max(self.retry_at,
                                 self.inventory_at + self.inventory_gap)
-        super().wait(inventory)
+        super().wait(inventory, timeout=timeout)
 
     def complete(self, inventory, transport_error=False):
         super().complete(inventory, transport_error)
@@ -57,6 +57,10 @@ class Budget(RateLimit):
         self.retry_at = max(self.retry_at, now + self.robots_delay,
                             now + (self.quota_interval or 0))
         print("Completed", now, "next", self.retry_at)
+
+
+class CoverageGap(RuntimeError):
+    """The catalogue could only be verified in part."""
 
 
 class RequestFailure(RuntimeError):
@@ -69,7 +73,7 @@ class Publisher(Client):
         request = Request(url, headers={"User-Agent": USER_AGENT})
         budget = self.limiter
         for attempt in range(2):
-            budget.wait(inventory)
+            budget.wait(inventory, timeout=90)
             print("GET", url, time.time())
             try:
                 try:
@@ -112,7 +116,9 @@ class Publisher(Client):
             ):
                 raise Blocked(f"Publisher challenge at {url}")
             if attempt or not (status == 429 or 500 <= status < 600):
-                if 500 <= status < 600:
+                # Leave missing robots files to Client's policy handling.
+                content_error = self.rules is not None and 400 <= status < 500
+                if 500 <= status < 600 or (content_error and status != 429):
                     raise RequestFailure(f"HTTP {status} at {url}")
                 return status, headers, body
 
@@ -178,38 +184,40 @@ def verify_dates(ui, script):
     return isinstance(label, str) and application_dates(script, label)
 
 
-def get_data(budget):
+def get_data(budget, reads):
     failure = None
     label_failure = None
+    deadlines = False
     try:
         ui, script = verify_catalogue(budget)
-    except RequestFailure as error:
+    except (RequestFailure, UnicodeDecodeError) as error:
         failure = error
     else:
         try:
             deadlines = verify_dates(ui, script)
             print("Application dates verified:", deadlines)
-        except RequestFailure as error:
+        except (RequestFailure, UnicodeDecodeError) as error:
             print(error)
             label_failure = error
     try:
         legal = access(TERMS, budget)
         check_terms(legal.get(TERMS)[0])
-    except RequestFailure as error:
+    except (RequestFailure, UnicodeDecodeError) as error:
         print(error)
         failure = failure or error
     if failure:
         raise failure
     api = access(INDEX, budget)
-    reads = []
+    read_failure = None
     for _ in range(2):
         try:
-            reads.append(json.loads(api.get(INDEX, inventory=True)[0]))
+            result = json.loads(api.get(INDEX, inventory=True)[0])
+            reads.append((result, deadlines))
         except (RequestFailure, json.JSONDecodeError,
                 UnicodeDecodeError) as error:
-            print(f"Catalogue read failed at {INDEX}: {error}")
+            read_failure = f"Catalogue read failed at {INDEX}: {error}"
+            print(read_failure)
     if len(reads) != 2:
-        raise RuntimeError("Two complete CampusBourses reads required")
+        raise CoverageGap(read_failure)
     if label_failure:
-        raise label_failure
-    return reads[0], reads[1], deadlines
+        raise CoverageGap(f"English labels: {label_failure}") from label_failure
