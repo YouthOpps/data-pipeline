@@ -27,13 +27,16 @@ It includes employer, location and experience information where supplied.
 
 The stable ID is `se-arbetsformedlingen-jobsearch-<agency-id>`. Creation and
 first-seen times survive refreshes. Only changed facts advance the update
-time. Previously published ads with elapsed deadlines remain indexed as
-expired for six calendar months after closing. Explicit removal marks a
-previously published ad with a verified deadline as expired immediately.
-If the publisher omits the deadline, the adapter uses the matching record's
-deadline. Undated withdrawals are excluded. A renewed ad takes precedence.
-Explicit offsets preserve the
-closing instant, including midnight. Date-only deadlines and unzoned midnight
+time. Explicit removal closes a previously published ad even without a
+deadline. A renewed ad
+takes precedence over stored closure or expiry. The shared writer removes
+closed and expired ads on every attempt, including older stored expiries.
+New ads due today or in the next three calendar days are excluded. Existing
+ads stay until their actual cutoff. The documented ID order provides no
+deadline bound for later pages, undated ads or extensions. Both searches
+therefore cover all available pages.
+
+Explicit offsets preserve the closing instant, including midnight. Date-only deadlines and unzoned midnight
 placeholders stay open through the end of the Europe/Stockholm day. Other
 unzoned closing times use Swedish local time. Calendar labels stay date-only
 in the index. The website applies its own UTC−12 bound to those labels.
@@ -43,8 +46,19 @@ The [workflow](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetc
 runs daily at 20:41 UTC. It checks robots for YouthOppsBot before searching.
 The learned gaps are 48.8 seconds per request and 120 seconds between inventory
 pages. The workflow restores timing from metadata and its main-branch timing
-backup. It saves the new timing before requesting publication credentials.
+backup. It saves new timing before requesting publication credentials.
+If timing recovery fails, the workflow skips requests and artifact upload
+and retains the metadata timing while cleaning expired ads.
 
-A complete refresh atomically replaces the source pair. On failure or
-refusal the workflow retains the last complete data and success time and
-reports the failure in metadata when a prior pair exists.
+One five-hour collection window covers access, robots, both searches,
+reconciliation, waits and retries. The limiter reserves the request timeout
+before starting each request. Formatting and publication follow collection.
+
+A complete refresh replaces the source pair atomically. An incomplete scan
+submits independently verified ads and explicit closures, excluding IDs
+with conflicting facts. The shared writer keeps unseen active ads and the last
+full-success time. A coverage gap or budget stop with verified records
+reports `partial`. With zero progress, or when collection or formatting
+fails, the run reports `failed`. A refusal reports `blocked` even with
+verified records. All three incomplete states use metadata status `fail`
+and fail the Action. An empty first failure creates no pair.

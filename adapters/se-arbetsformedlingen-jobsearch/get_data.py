@@ -10,7 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request
 
 from common.http_access import Client, USER_AGENT
-from common.rate_limit import _retry_delay
+from common.rate_limit import CollectionStopped, _retry_delay
 from common.robots import Blocked
 
 SOURCE_URL = "https://jobsearch.api.jobtechdev.se/"
@@ -20,8 +20,8 @@ QUERY_KINDS = ("trainee", "larling")
 PAGE_SIZE = 100
 
 
-class CollectionDeferred(RuntimeError):
-    """The shared publisher budget cannot accommodate another request."""
+class CoverageGap(RuntimeError):
+    """One or more searches could not establish complete coverage."""
 
 
 class JobSearch(Client):
@@ -29,7 +29,6 @@ class JobSearch(Client):
 
     def __init__(self):
         super().__init__(SOURCE_URL)
-        self.limiter.collect_until = float("inf")
         # Carry forward the stronger gaps learned during host verification.
         self.limiter.physical_gap = 48.8
         self.limiter.inventory_gap = 120
@@ -57,10 +56,7 @@ class JobSearch(Client):
                 limit.retry_at = max(
                     limit.retry_at, limit.inventory_at + limit.inventory_gap
                 )
-            try:
-                limit.wait(inventory)
-            except RuntimeError as error:
-                raise CollectionDeferred(str(error)) from error
+            limit.wait(inventory, timeout=90)
             print(f"GET {path} attempt {attempt + 1}")
             try:
                 try:
@@ -208,17 +204,17 @@ def advertisement_facts(ad):
     return {key: value for key, value in ad.items() if key != "relevance"}
 
 
-def _scan(client):
-    candidates = {}
+def _scan(client, window, candidates, conflicts):
     gaps = []
     for kind in QUERY_KINDS:
         offset, total, seen = 0, None, set()
         while offset <= 2000 and (total is None or offset < total):
+            window.check()
             url = search_url(kind, offset)
             try:
                 text, _ = client.get(url, inventory=True)
                 count, hits = parse_page(text)
-            except (Blocked, CollectionDeferred):
+            except (Blocked, CollectionStopped):
                 raise
             except (RuntimeError, ValueError, OSError, HTTPException,
                     LookupError) as error:
@@ -238,20 +234,24 @@ def _scan(client):
             elif count != total:
                 gaps.append(f"{page} changed total")
                 total = max(total, count)
-            if not isinstance(hits, list) or len(hits) != min(
-                    PAGE_SIZE, max(0, count - offset)):
-                gaps.append(f"{page} incomplete hits")
+            if not isinstance(hits, list):
+                gaps.append(f"{page} missing hits")
                 offset += PAGE_SIZE
                 continue
+            if len(hits) != min(PAGE_SIZE, max(0, count - offset)):
+                gaps.append(f"{page} incomplete hits")
             print(kind, offset, len(hits), count)
             for ad in hits:
+                window.check()
                 try:
                     validate_ad(ad)
-                except ValueError:
+                except (ValueError, TypeError, KeyError):
                     gaps.append(f"{page} malformed advertisement")
                     continue
                 identity = ad["id"]
                 seen.add(identity)
+                if identity in conflicts:
+                    continue
                 facts = advertisement_facts(ad)
                 item = candidates.setdefault(identity, {
                     "facts": facts,
@@ -260,6 +260,8 @@ def _scan(client):
                 })
                 if item["facts"] != facts:
                     gaps.append(f"{page} conflicting advertisement {identity}")
+                    conflicts.add(identity)
+                    del candidates[identity]
                     continue
                 item["documents"].add(url)
                 item["queries"].add(kind)
@@ -269,15 +271,29 @@ def _scan(client):
         if total is not None and len(seen) != total:
             gaps.append(f"{kind} retrieved {len(seen)} unique ads of {total}")
     if gaps:
-        raise RuntimeError(
+        raise CoverageGap(
             f"{len(gaps)} JobSearch coverage issues, first {gaps[0]}"
         )
-    return candidates
 
 
-def get_data(client):
-    """Check that the inventory stayed stable across the full scan."""
-    candidates = _scan(client)
-    if candidates != _scan(client):
-        raise ValueError("JobSearch candidates changed during reconciliation")
+def get_data(client, window, candidates):
+    """Retain independently verified ads even if reconciliation stops."""
+    conflicts = set()
+    _scan(client, window, candidates, conflicts)
+    second = {}
+    try:
+        _scan(client, window, second, conflicts)
+        if candidates != second:
+            raise CoverageGap(
+                "JobSearch candidates changed during reconciliation"
+            )
+    finally:
+        for identity, item in second.items():
+            prior = candidates.setdefault(identity, item)
+            if prior["facts"] != item["facts"]:
+                conflicts.add(identity)
+            else:
+                prior["documents"].update(item["documents"])
+        for identity in conflicts:
+            candidates.pop(identity, None)
     return candidates
