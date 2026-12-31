@@ -7,6 +7,7 @@ from html.parser import HTMLParser
 import re
 import urllib.parse
 
+from common import data_source
 from common.robots import Blocked
 
 SOURCE_ID = "at-fulbright-austria"
@@ -233,26 +234,80 @@ def calendar_dates(text):
     return dates
 
 
-def application_window(text):
+def closing_time(value):
+    """Compare date-only deadlines at the end of the last civil day."""
+    closing = datetime.fromisoformat(value)
+    if closing.tzinfo is None:
+        closing = closing.replace(tzinfo=data_source.LATEST_DAY)
+        return closing + timedelta(days=1)
+    return closing
+
+
+def deadline_with_time(day, text):
+    """Use a stated closing instant only when the zone is explicit."""
+    clock = re.search(
+        r"(?:(\d{1,2}):(\d{2})\s*(?:\(noon\))?|\b(noon))"
+        r"\s*(CET|CEST|UTC|GMT)\b",
+        re.split(r"20\d{2}", text)[-1],
+        re.I,
+    )
+    if not clock:
+        return day
+    offset = {"CET": 1, "CEST": 2, "UTC": 0, "GMT": 0}[clock[4].upper()]
+    closing = datetime.fromisoformat(day).replace(
+        hour=12 if clock[3] else int(clock[1]),
+        minute=0 if clock[3] else int(clock[2]),
+        tzinfo=timezone(timedelta(hours=offset)),
+    )
+    return closing.isoformat().replace("+00:00", "Z")
+
+
+def application_window(text, *, evidence=None):
     match = re.search(r"Application Period\s*:?(.*?)Grant Length", text, re.I)
     if not match:
         return None, None, "unknown"
     period = match[1].strip()
-    now = utc_now()
-    today = (datetime.now(timezone.utc) - timedelta(hours=12)).date()
-    today = today.isoformat()
+    now = datetime.now(timezone.utc)
     closed = re.compile(
         r"no applications (?:are |will be )?accepted|"
         r"applications (?:are )?(?:closed|not accepted)|"
         r"not (?:offered|available)|currently inactive", re.I
     )
     windows = []
+    undated = False
+    next_round = False
+    rolling = False
+    has_closure = False
     # A sentence break alone does not establish a separate application round.
-    for part in re.split(r";|(?=\bPeriod \d+:)", period, flags=re.I):
+    for part in re.split(
+        r";|(?=\b(?:Period|Round) \d+:)", period, flags=re.I
+    ):
+        if not part.strip():
+            continue
         if closed.search(part):
+            has_closure = True
+            if re.search(r"reopen|rolling|extended|next round", part, re.I):
+                undated = True
             continue
         dates = calendar_dates(part)
         if not dates:
+            if re.fullmatch(
+                r"(?:rolling (?:admissions?|applications?)|"
+                r"applications (?:are )?(?:open|accepted) on a rolling basis)"
+                r"[. ]*", part, re.I
+            ):
+                rolling = True
+            elif re.search(
+                r"\b(?:(?:period|round|cycle) \d+|next (?:period|round|cycle)|"
+                r"reopen\w*|"
+                r"to be announced|TBA|TBD)\b", part, re.I
+            ):
+                undated = True
+                if windows and re.search(
+                    r"\b(?:(?:period|round|cycle) \d+|"
+                    r"next (?:period|round|cycle))\b", part, re.I
+                ):
+                    next_round = True
             continue
         end = dates[-1]
         start = dates[0] if len(dates) > 1 else None
@@ -280,48 +335,40 @@ def application_window(text):
                         .date()
                         .isoformat()
                     )
-        clock = re.search(
-            r"(?:(\d{1,2}):(\d{2})\s*(?:\(noon\))?|\b(noon))"
-            r"\s*(CET|CEST|UTC|GMT)\b",
-            re.split(r"20\d{2}", part)[-1],
-            re.I,
-        )
-        if clock:
-            offset = {"CET": 1, "CEST": 2, "UTC": 0, "GMT": 0}[clock[4].upper()]
-            end = (
-                datetime.fromisoformat(end)
-                .replace(
-                    hour=12 if clock[3] else int(clock[1]),
-                    minute=0 if clock[3] else int(clock[2]),
-                    tzinfo=timezone(timedelta(hours=offset)),
-                )
-                .astimezone(timezone.utc)
-                .isoformat(timespec="seconds")
-                .replace("+00:00", "Z")
-            )
+        end = deadline_with_time(end, part)
         windows.append((start, end))
     if not windows:
-        return period, None, "closed" if closed.search(period) else "unknown"
+        if rolling:
+            return period, None, "open"
+        if undated or not has_closure:
+            return period, None, "unknown"
+        dates = calendar_dates(period)
+        end = deadline_with_time(dates[-1], period) if dates else None
+        return period, end, "closed"
 
-    def remains_open(end):
-        if len(end) == 10:
-            return end >= today
-        return datetime.fromisoformat(
-            end.replace("Z", "+00:00")
-        ) > datetime.fromisoformat(now.replace("Z", "+00:00"))
-
-    start, end = next(
-        (window for window in windows if remains_open(window[1])), windows[-1]
-    )
-    status = "unknown" if remains_open(end) else "expired"
-    if (
-        start
-        and start <= now[:10]
-        and remains_open(end)
-        and (len(end) > 10 or today < end)
-    ):
-        status = "open"
-    return period, end, status
+    active = []
+    upcoming = []
+    for start, end in windows:
+        closing = closing_time(end)
+        if closing <= now:
+            continue
+        today = now.astimezone(closing.tzinfo).date().isoformat()
+        if start and start <= today:
+            active.append(end)
+        else:
+            upcoming.append(end)
+    if active:
+        return period, min(active, key=closing_time), "open"
+    if rolling:
+        return period, None, "open"
+    if upcoming:
+        return period, min(upcoming, key=closing_time), "unknown"
+    last_end = max((end for _, end in windows), key=closing_time)
+    if undated:
+        if next_round and evidence is not None:
+            evidence["_previous_round_end"] = last_end
+        return period, None, "unknown"
+    return period, last_end, "expired"
 
 
 def excerpt(value, limit, *, narrative=False):
@@ -396,7 +443,9 @@ def programme_record(url, root):
     record["id"] = hashlib.sha256(f"{SOURCE_ID}|{track}".encode()).hexdigest()[
         :24
     ]
-    period, record["deadline"], record["status"] = application_window(text)
+    period, record["deadline"], record["status"] = application_window(
+        text, evidence=record
+    )
     eligibility = " ".join(
         value
         for key, value in blocks.items()
@@ -412,7 +461,7 @@ def programme_record(url, root):
             )
             if re.search(pattern, answers, re.I):
                 record["eligible_countries"].append(country)
-    if record["status"] == "unknown" and record["deadline"] is None:
+    if not period and record["status"] == "unknown":
         deadlines = []
         timeline = re.search(
             rf"(\d{{1,2}} (?:{_MONTH_PATTERN}) 20\d{{2}})\s*:"
@@ -423,11 +472,13 @@ def programme_record(url, root):
         for value in (() if timeline else blocks.values()):
             for sentence in re.split(r"(?<=[.!?])\s+", value):
                 if re.search(r"deadline|apply by|submit.*by", sentence, re.I):
-                    deadlines.extend(calendar_dates(sentence))
+                    deadlines.extend(
+                        deadline_with_time(day, sentence)
+                        for day in calendar_dates(sentence)
+                    )
         if len(set(deadlines)) == 1:
             record["deadline"] = deadlines[0]
-            today = datetime.now(timezone.utc) - timedelta(hours=12)
-            if deadlines[0] < today.date().isoformat():
+            if closing_time(deadlines[0]) <= datetime.now(timezone.utc):
                 record["status"] = "expired"
     pieces = []
     if period:
@@ -528,15 +579,13 @@ def scan_page(client, url, gaps, *, inventory=False):
         status = re.match(r"HTTP (\d{3}) at ", str(error))
         if status and status[1] == "429":
             raise
-        if not inventory and status and status[1] in ("404", "410"):
-            print(f"Gone detail HTTP {status[1]} at {path}")
-            return None
         if not status and str(error) != "Publisher redirect limit exceeded":
             raise
         reason = f"HTTP {status[1]}" if status else str(error)
     except (AdapterError, HTTPException, OSError, ValueError, RecursionError,
             LookupError) as error:
-        reason = type(error).__name__
+        reason = (str(error) if isinstance(error, AdapterError)
+                  else type(error).__name__)
     gaps.append(f"{path}: {reason}")
     print("Unresolved", gaps[-1])
     return None
@@ -561,7 +610,8 @@ def award_facts(record):
     return facts
 
 
-def get_data(client):
+def get_data(client, window, records):
+    window.check()
     sitemap_url = WEBSITE_URL + "sitemap"
     sitemap = page(client, sitemap_url, inventory=True)
     hubs, awards = set(), set()
@@ -582,6 +632,7 @@ def get_data(client):
     pending = sorted(hubs)
     visited = set()
     while pending:
+        window.check()
         url = pending.pop(0)
         visited.add(url)
         directory_path = urllib.parse.urlsplit(url).path
@@ -628,21 +679,26 @@ def get_data(client):
         raise AdapterError(
             "No awards discovered in programme directories", "parse"
         )
-    records = {}
+    conflicts = set()
     for url in sorted(awards):
+        window.check()
         for record in scan_page(client, url, gaps) or ():
-            previous = records.get(record["id"])
+            key = record["id"]
+            if key in conflicts:
+                continue
+            previous = records.get(key)
             if previous and award_facts(previous) != award_facts(record):
                 gaps.append(
                     f"Conflicting award identity: {previous['url']} and {url}"
                 )
+                conflicts.add(key)
+                del records[key]
                 continue
-            records[record["id"]] = record
+            records[key] = record
+    window.check()
     if gaps:
         raise IncompleteScan(f"Incomplete scan ({len(gaps)} gaps): {gaps[0]}")
-    result = sorted(records.values(), key=lambda record: record["id"])
-
-    return result
+    return sorted(records.values(), key=lambda record: record["id"])
 
 
 class AdapterError(Exception):

@@ -17,6 +17,7 @@ import zlib
 
 from common import data_source, timing
 from common.http_access import Client, USER_AGENT
+from common.rate_limit import CollectionStopped, collection_window
 from common.robots import Blocked, Robots
 from get_data import (
     IncompleteScan, SOURCE_ID, TransportError, WEBSITE_URL, get_data, utc_now,
@@ -29,7 +30,6 @@ class Publisher(Client):
     def __init__(self, *sources):
         super().__init__(WEBSITE_URL)
         self.legacy = None
-        self.started = time.monotonic()
         limit = self.limiter
         limit.physical_gap = 12.2
         limit.inventory_gap = 30
@@ -50,9 +50,6 @@ class Publisher(Client):
         request = Request(url, headers={"User-Agent": USER_AGENT})
         limit = self.limiter
         for attempt in range(2):
-            limit.collect_until = float("inf")
-            if os.environ.get("GITHUB_ACTIONS") == "true":
-                limit.collect_until = self.started + 21600 - 300
             limit.robots_delay = max(limit.robots_delay, limit.physical_gap)
             if inventory:
                 limit.retry_at = max(
@@ -64,7 +61,7 @@ class Publisher(Client):
                     + 60 - time.monotonic()
                 )
             self.path = path
-            limit.wait(inventory)
+            limit.wait(inventory, timeout=90)
             print("GET", path, attempt + 1)
             try:
                 try:
@@ -146,48 +143,66 @@ class Publisher(Client):
                 print("Completed", datetime.fromtimestamp(ended, timezone.utc))
 
 
-def collect(client):
+def collect(client, window, records):
+    window.check()
     response = client.check_access()
     client.check_robots(response)
-    return get_data(client)
+    return get_data(client, window, records)
 
 
 def run(folder):
-    backup = timing.restore(378390042, "at-fulbright-austria-timing")
     baseline = data_source.snapshot(SOURCE_ID)
-    previous = data_source.read(SOURCE_ID, baseline, "metadata.json", {})
-    client = Publisher(previous, backup)
     metadata = dict(last_attempt_at=utc_now(), state="success",
                     status="success", error=None)
-    records = None
+    records = {}
+    client = None
+    stage = "Reading previous timing"
     try:
-        records = collect(client)
+        previous = data_source.read(SOURCE_ID, baseline, "metadata.json", {})
+        stage = "Restoring publisher timing"
+        backup = timing.restore(378390042, "at-fulbright-austria-timing")
+        with collection_window() as window:
+            stage = "Starting collection"
+            window.check()
+            client = Publisher(previous, backup)
+            stage = "Collection"
+            collect(client, window, records)
     except Exception as error:
-        state = "blocked" if isinstance(error, Blocked) else "failed"
+        state = "partial" if records else "failed"
+        if isinstance(error, Blocked):
+            state = "blocked"
         cause = type(error).__name__
-        if isinstance(error, (Blocked, IncompleteScan)):
+        if isinstance(error, (Blocked, IncompleteScan, CollectionStopped)):
             cause = str(error)
-        elif str(error).startswith(("HTTP ", "Publisher requests deferred")):
+        elif str(error).startswith("HTTP "):
             cause = str(error)
-        path = getattr(client, "path", "/robots.txt")
-        message = (cause if isinstance(error, IncompleteScan)
-                   else f"Collection at {path}: {cause}")
+        if client and not isinstance(error, IncompleteScan):
+            stage += " at " + getattr(client, "path", "/robots.txt")
+        message = f"{stage}: {cause}"
         metadata.update(state=state, status="fail", message=message,
                         error=message)
         raise
     finally:
-        metadata.update(timing.snapshot(client.limiter))
+        if client:
+            limit = client.limiter
+            limit.retry_at = max(
+                limit.retry_at, limit.next_request_at(inventory=True),
+                limit.inventory_at + limit.inventory_gap,
+            )
+            metadata.update(timing.snapshot(limit))
         metadata["last_checked_at"] = utc_now()
-        (folder / "timing.json").write_text(
-            json.dumps(timing.snapshot(client.limiter)), encoding="utf-8"
-        )
         (folder / "result.json").write_text(
-            json.dumps(dict(metadata=metadata, records=records,
+            json.dumps(dict(metadata=metadata, records=list(records.values()),
                             baseline=baseline["files"])),
             encoding="utf-8"
         )
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
             print("ready=true", file=out)
+            if client:
+                (folder / "timing.json").write_text(
+                    json.dumps(timing.snapshot(limit)), encoding="utf-8"
+                )
+                print("timing=true", file=out)
 
 
 if __name__ == "__main__":

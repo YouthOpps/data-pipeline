@@ -31,7 +31,7 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: python -B adapters/at-fulbright-austria/main.py "$RUNNER_TEMP"
       - name: Preserve publisher timing
-        if: always() && steps.collect.outputs.ready == 'true'
+        if: always() && steps.collect.outputs.timing == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: at-fulbright-austria-timing
