@@ -1,60 +1,96 @@
 """Run FMFI collection separately from authenticated publication."""
 
-from datetime import datetime, timezone
-from importlib import import_module
+import datetime
+import importlib
 import json
 import os
-from pathlib import Path
+import pathlib
 import sys
-import time
 
-from common import data_source, timing
-from common.robots import Blocked
+from common import data_source
+from common import rate_limit
+from common import robots
+from common import timing
 
-source = import_module("adapters.sk-comenius-university.get_data")
-publication = import_module("adapters.sk-comenius-university.publish")
+source = importlib.import_module("adapters.sk-comenius-university.get_data")
+publication = importlib.import_module("adapters.sk-comenius-university.publish")
 SOURCE = publication.SOURCE
 BACKUP = "sk-comenius-university-publisher-timing"
 
 
 def now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.datetime.now(datetime.timezone.utc).isoformat()
 
 
-def collect(client, previous):
-    records = source.get_data(client)
-    result = publication.format_records(records, previous, now())
-    print(f"Read {len(records)}, excluded {len(records) - len(result)}, "
-          f"retained {len(result)}")
-    return result
+def collect(previous, metadata, directory):
+    records = {}
+    waits = metadata.get("timing", {})
+    failure = None
+    handoff_error = None
+    with rate_limit.collection_window() as window:
+        try:
+            budget = source.Budget()
+            timing.apply(budget, waits)
+            window.check()
+            backup = timing.restore(380148551, BACKUP)
+            timing.apply(budget, backup)
+        except rate_limit.CollectionStopped as error:
+            failure = error
+        except Exception as error:
+            failure = RuntimeError(
+                f"Timing recovery failed: {type(error).__name__}"
+            )
+        else:
+            try:
+                window.check()
+                client = source.Faculty(window, budget)
+                source.get_data(client, records)
+                window.check()
+            except Exception as error:
+                failure = error
+            finally:
+                budget.retry_at = max(
+                    budget.retry_at, budget.next_request_at(inventory=True)
+                )
+                waits = timing.snapshot(budget)
+                try:
+                    (directory / "timing.json").write_text(json.dumps(waits))
+                except OSError as error:
+                    handoff_error = f"Timing handoff: {type(error).__name__}"
+
+    errors = []
+    result = publication.format_records(
+        records, previous, now(), partial=bool(failure or handoff_error),
+        errors=errors
+    )
+    if handoff_error:
+        errors.append(handoff_error)
+    print(f"Read {len(records)}, formatted {len(result)}")
+    state = "success"
+    message = "FMFI student and doctoral opportunities. Staff grants excluded."
+    if failure:
+        reason = (str(failure) if isinstance(failure, RuntimeError)
+                  else type(failure).__name__)
+        errors.insert(0, reason)
+    if errors:
+        state = "failed"
+        if isinstance(failure, robots.Blocked):
+            state = "blocked"
+        elif result and not handoff_error and isinstance(
+            failure, (source.CoverageGap, rate_limit.CollectionStopped)
+        ):
+            state = "partial"
+        message = "; ".join(errors)
+    return result, waits, state, message
 
 
 def stage(directory):
-    client = source.Faculty()
-    budget = client.limiter
-    budget.collect_until = time.monotonic() + 6 * 3600 - 600
+    attempt = now()
     baseline = data_source.snapshot(SOURCE)
     previous = data_source.read(SOURCE, baseline, "data.json", [])
     metadata = data_source.read(SOURCE, baseline, "metadata.json", {})
-    timing.apply(budget, metadata.get("timing", {}),
-                 timing.restore(380148551, BACKUP))
-    attempt = now()
-    state = "success"
-    message = "FMFI student and doctoral opportunities. Staff grants excluded."
-    try:
-        records = collect(client, previous)
-    except Exception as error:
-        state = "blocked" if isinstance(error, Blocked) else "failed"
-        message = str(error) if isinstance(error, RuntimeError) else (
-            type(error).__name__
-        )
-        records = previous
-    finally:
-        waits = timing.snapshot(budget)
-        (directory / "timing.json").write_text(json.dumps(waits))
+    records, waits, state, message = collect(previous, metadata, directory)
     print(state, message)
-    if state != "success" and not baseline["files"]:
-        raise SystemExit(1)
     info = {
         "source": SOURCE, "display_name": "Comenius University",
         "name": "FMFI student and doctoral opportunities",
@@ -68,10 +104,9 @@ def stage(directory):
         "last_attempt_at": attempt, "record_count": len(records),
         "message": message, "timing": waits,
     }
-    files = {"metadata.json": info}
+    files = {"metadata.json": info, "data.json": records}
     if state == "success":
         info.update(last_checked_at=now(), last_success_at=attempt)
-        files["data.json"] = records
     else:
         info.update(last_checked_at=metadata.get("last_checked_at"),
                     last_success_at=metadata.get("last_success_at"),
@@ -82,7 +117,7 @@ def stage(directory):
 
 
 if __name__ == "__main__":
-    directory = Path(os.environ["RUNNER_TEMP"])
+    directory = pathlib.Path(os.environ["RUNNER_TEMP"])
     if sys.argv[1:] == ["collect"]:
         stage(directory)
     elif sys.argv[1:] == ["publish"]:
