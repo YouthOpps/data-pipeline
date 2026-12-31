@@ -6,7 +6,9 @@ import json
 import re
 import urllib.parse
 from collections import Counter
+from datetime import datetime
 
+from common.rate_limit import CollectionStopped
 from common.robots import Blocked
 
 SOURCE = "opportunities-for-youth"
@@ -387,7 +389,11 @@ class _IncompletePage(RuntimeError):
     """A local inventory gap that leaves other known pages accessible."""
 
 
-def _page(client, endpoint, page, previous_total, **fields):
+class IncompleteCoverage(RuntimeError):
+    """A rolling pass or unresolved gap prevented full coverage."""
+
+
+def _page(client, endpoint, page, **fields):
     """Check the advertised boundaries before processing a page."""
     query = urllib.parse.urlencode({"per_page": PAGE_SIZE, **fields})
     url = f"{endpoint}?{query}&page={page}"
@@ -406,8 +412,6 @@ def _page(client, endpoint, page, previous_total, **fields):
         raise _IncompletePage("Invalid WordPress pagination headers") from error
     if (
         total < 0
-        or (not total and previous_total)
-        or (endpoint == CATEGORIES and total < previous_total)
         or pages != (total + PAGE_SIZE - 1) // PAGE_SIZE
         or page > max(1, pages)
         or not isinstance(entries, list)
@@ -428,8 +432,6 @@ def _page(client, endpoint, page, previous_total, **fields):
                 seen[native] = entry
             unique.append(entry)
         entries = unique
-    if endpoint == CATEGORIES and len(entries) != expected:
-        raise _IncompletePage("Incomplete WordPress category page")
     print(
         f"{endpoint.rsplit('/', 1)[-1]} page {page}/{pages}: "
         f"{len(entries)} of {total} entries",
@@ -439,35 +441,35 @@ def _page(client, endpoint, page, previous_total, **fields):
 
 
 def _taxonomy(client):
+    """Keep usable names even when a category page is incomplete."""
     taxonomy = {}
-    gaps = []
-    page = 1
-    total = 0
-    pages = 1
+    missing = []
+    page = pages = 1
     while page <= pages:
         try:
-            entries, total, pages = _page(client, CATEGORIES, page, total)
-        except Blocked:
+            entries, total, pages = _page(client, CATEGORIES, page)
+            if len(entries) != min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE):
+                missing.append(page)
+            for entry in entries:
+                if not isinstance(entry, dict):
+                    missing.append(page)
+                    continue
+                native = entry.get("id")
+                name = entry.get("name")
+                if (
+                    type(native) is not int or native <= 0 or native in taxonomy
+                    or not isinstance(name, str) or not name.strip()
+                ):
+                    missing.append(page)
+                    continue
+                taxonomy[native] = html.unescape(name)
+        except (Blocked, CollectionStopped):
             raise
-        except RuntimeError as error:
-            if not total or not _recoverable(error):
-                raise
+        except (RuntimeError, ValueError) as error:
             print(f"Categories page {page} unresolved: {error}", flush=True)
-            gaps.append(page)
-            page += 1
-            continue
-        for entry in entries:
-            native = entry["id"]
-            name = html.unescape(entry["name"])
-            if type(native) is not int or native <= 0 or native in taxonomy:
-                raise ValueError("Invalid or duplicate WordPress category")
-            if not name.strip():
-                raise ValueError("Missing WordPress category name")
-            taxonomy[native] = name
+            missing.append(page)
         page += 1
-    if gaps:
-        raise RuntimeError(f"Unresolved WordPress category pages: {gaps}")
-    return taxonomy
+    return taxonomy, not missing
 
 
 def _article(client, entry):
@@ -516,196 +518,176 @@ def _categories(tags, text):
     return categories or ["other"]
 
 
-def _recoverable(error):
-    if isinstance(error, _IncompletePage):
-        return True
-    return bool(re.match(r"^HTTP (?:404|410|5[0-9]{2}) at ", str(error))) or (
-        " failed with " in str(error)
+def _post(client, entry, taxonomy):
+    """Resolve one post before exposing it to partial publication."""
+    from publish import application_facts
+
+    native = entry["id"]
+    content = entry.get("content")
+    if not isinstance(content, dict):
+        raise _IncompletePage("Unreadable WordPress post body")
+    if content.get("protected"):
+        return "protected-post"
+    title = entry.get("title")
+    rendered = title.get("rendered") if isinstance(title, dict) else None
+    if not isinstance(rendered, str):
+        raise _IncompletePage("Missing WordPress post title")
+    title = " ".join(html.unescape(re.sub(r"<[^>]*>", " ", rendered)).split())
+    if not title:
+        raise _IncompletePage("Missing WordPress post title")
+    ids = entry.get("categories")
+    if not isinstance(ids, list) or any(
+        type(value) is not int or value not in taxonomy for value in ids
+    ):
+        raise _IncompletePage("Invalid WordPress category references")
+    tags = [taxonomy[value] for value in ids]
+    try:
+        content = _article(client, entry)
+    except RuntimeError as error:
+        if str(error).startswith("HTTP 410 at "):
+            path = urllib.parse.urlsplit(entry["link"]).path
+            if str(error) == f"HTTP 410 at {path}":
+                return "gone-article"
+        raise
+    facts = application_facts(title + " " + content.text)
+    reason = exclusion_reason(title, content, facts)
+    if reason and reason != "explicitly-closed":
+        return reason
+    date_gmt = entry.get("date_gmt")
+    if not isinstance(date_gmt, str) or datetime.fromisoformat(date_gmt).tzinfo:
+        raise _IncompletePage("Invalid WordPress post date")
+    return {
+        "native": native, "title": title, "url": entry["link"],
+        "date_gmt": date_gmt, "tags": tags,
+        "categories": _categories(tags, content.text),
+        "explicitly_closed": reason == "explicitly-closed", **facts,
+    }
+
+
+def _post_facts(client, entries, taxonomy, scan, completed, window):
+    """Keep good siblings and resume expensive article reads after a stop."""
+    ids = []
+    complete = True
+    for entry in entries:
+        window.check()
+        native = entry.get("id") if isinstance(entry, dict) else None
+        if type(native) is not int or native <= 0:
+            complete = False
+            continue
+        if ids and native >= ids[-1]:
+            complete = False
+        ids.append(native)
+        key = str(native)
+        modified = entry.get("modified_gmt")
+        if modified and completed.get(key) == modified:
+            # This article was verified before a previous interruption.
+            continue
+        if key in scan["rows"] or key in scan["excluded"]:
+            continue
+        try:
+            fact = _post(client, entry, taxonomy)
+        except (Blocked, CollectionStopped):
+            raise
+        except (RuntimeError, ValueError, KeyError, TypeError) as error:
+            print(f"Post {native} unresolved: {error}", flush=True)
+            complete = False
+            continue
+        if isinstance(fact, str):
+            scan["excluded"][key] = fact
+        else:
+            scan["rows"][key] = fact
+        if modified and not entry["content"].get("rendered"):
+            completed[key] = modified
+    return ids, complete
+
+
+def _verify(checked, total, pages):
+    """Only a complete, ordered inventory in this run can advance success."""
+    ids = [native for number in sorted(checked) for native in checked[number]]
+    if total == pages == 0:
+        return checked == {1: []}
+    return (
+        len(checked) == pages and len(ids) == total
+        and ids == sorted(set(ids), reverse=True)
     )
 
 
-def _post_facts(client, entries, taxonomy):
-    """Keep the current page private until every article is resolved."""
-    from publish import application_facts
-
-    rows = []
-    exclusions = {}
-    pending = None
-    last_id = 0
-    for entry in entries:
-        if not isinstance(entry, dict) or type(entry.get("id")) is not int:
-            pending = _IncompletePage("Invalid WordPress post ID")
-            continue
-        if entry["id"] <= last_id:
-            pending = _IncompletePage("WordPress posts are out of order")
-            continue
-        last_id = entry["id"]
-        if not isinstance(entry.get("content"), dict):
-            pending = _IncompletePage("Unreadable WordPress post body")
-            continue
-        if entry["content"].get("protected"):
-            exclusions[last_id] = "protected-post"
-            continue
-        title = entry.get("title")
-        rendered = title.get("rendered") if isinstance(title, dict) else None
-        if not isinstance(rendered, str):
-            pending = _IncompletePage("Missing WordPress post title")
-            continue
-        title = html.unescape(re.sub(r"<[^>]*>", " ", rendered))
-        title = " ".join(title.split())
-        if not title:
-            pending = _IncompletePage("Missing WordPress post title")
-            continue
-        ids = entry.get("categories")
-        if not isinstance(ids, list) or any(
-            type(value) is not int or value not in taxonomy for value in ids
-        ):
-            pending = _IncompletePage("Invalid WordPress category references")
-            continue
-        tags = [taxonomy[value] for value in ids]
-        try:
-            content = _article(client, entry)
-        except Blocked:
-            raise
-        except RuntimeError as error:
-            if not _recoverable(error):
-                raise
-            if str(error).startswith("HTTP 410 at "):
-                path = urllib.parse.urlsplit(entry["link"]).path
-                if str(error) == f"HTTP 410 at {path}":
-                    exclusions[last_id] = "gone-article"
-                    continue
-            print(f"Post {last_id} pending recovery: {error}", flush=True)
-            pending = error
-            continue
-        facts = application_facts(title + " " + content.text)
-        reason = exclusion_reason(title, content, facts)
-        if reason and reason != "explicitly-closed":
-            exclusions[last_id] = reason
-            continue
-        if not isinstance(entry.get("date_gmt"), str):
-            pending = _IncompletePage("Missing WordPress post date")
-            continue
-        rows.append(
-            {
-                "native": last_id,
-                "title": title,
-                "url": entry["link"],
-                "date_gmt": entry["date_gmt"],
-                "tags": tags,
-                "categories": _categories(tags, content.text),
-                "explicitly_closed": reason == "explicitly-closed",
-                **facts,
-            }
-        )
-    if pending:
-        raise pending
-    return rows, exclusions
-
-
-def _reconcile(scan, page, total):
-    """Keep the incoming page and revisit only potentially shifted boundaries."""
-    previous = scan["total"]
-    if total < previous:
-        # A removal can shift every offset. Recheck the old prefix after
-        # reading the remaining pages, without replaying the incoming page.
-        print(f"Posts decreased from {previous} to {total}; rechecking offsets.")
-        scan.update(
-            ids=[None] * ((page - 1) * PAGE_SIZE),
-            rows=[], excluded={}, gaps=list(range(1, page)),
-            failed_gaps=0, last_id=0, next_page=page,
-        )
-    elif total > previous and len(scan["ids"]) == previous and previous % PAGE_SIZE:
-        # A recovery response can extend an already visited partial last page.
-        last = scan["next_page"] - 1
-        offset = (last - 1) * PAGE_SIZE
-        removed = set(scan["ids"][offset:])
-        scan["rows"] = [
-            row for row in scan["rows"] if row["native"] not in removed
-        ]
-        for native in removed:
-            scan["excluded"].pop(native, None)
-            scan["excluded"].pop(str(native), None)
-        if last not in scan["gaps"]:
-            scan["gaps"].append(last)
-        scan["ids"][offset:] = [None] * min(PAGE_SIZE, total - offset)
-        scan["last_id"] = max(
-            (i for i in scan["ids"] if i is not None), default=0
-        )
-    scan["total"] = total
-
-
-def get_data(client, scan):
-    """Read contiguous pages, then retry gaps once before accepting coverage."""
-    if scan["taxonomy"] is None:
-        scan["taxonomy"] = _taxonomy(client)
-    taxonomy = {int(key): name for key, name in scan["taxonomy"].items()}
-    pages = (scan["total"] + PAGE_SIZE - 1) // PAGE_SIZE
-    while scan["next_page"] <= max(pages, 1) or scan["gaps"]:
-        recovering = scan["next_page"] > max(pages, 1)
+def get_data(client, scan, window):
+    """Revisit the newest IDs, then advance one rolling archive pass."""
+    taxonomy, complete = _taxonomy(client)
+    cursor = scan["cursor"]
+    start = cursor.get("page", 1)
+    pending = cursor.get("pending", [])
+    if (
+        type(start) is not int or start < 1 or not isinstance(pending, list)
+        or any(type(page) is not int or page < 1 for page in pending)
+    ):
+        cursor.clear()
+        start, pending = 1, []
+    cursor.update(page=start, pending=pending)
+    total = None
+    pages = start
+    checked = {}
+    page = 1
+    retries = None
+    while page <= pages or pending:
+        recovering = page > pages
         if recovering:
-            # Keep exhausted gaps visible across handoffs while trying later ones.
-            index = scan["failed_gaps"]
-            if index == len(scan["gaps"]):
-                raise RuntimeError(f"Unresolved WordPress pages: {scan['gaps']}")
-            page = scan["gaps"][index]
-        else:
-            page = scan["next_page"]
-        total = scan["total"]
+            if retries is None:
+                retries = len(pending)
+            if not retries:
+                break
+            page = pending[0]
+            retries -= 1
+        first_inventory = total is None
         try:
-            entries, total, pages = _page(
-                client, POSTS, page, scan["total"],
-                orderby="id", order="asc",
-                _fields="id,date_gmt,link,title,content,categories",
+            entries, count, pages = _page(
+                client, POSTS, page, orderby="id", order="desc",
+                _fields="id,date_gmt,modified_gmt,link,title,content,categories",
             )
-            rows, excluded = _post_facts(client, entries, taxonomy)
-            if len(entries) != min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE):
-                raise _IncompletePage("Incomplete WordPress posts page")
-            _reconcile(scan, page, total)
-            recovering = page < scan["next_page"]
-            ids = [entry["id"] for entry in entries]
-            offset = (page - 1) * PAGE_SIZE
-            before = scan["ids"][:offset]
-            after = scan["ids"][offset + PAGE_SIZE:]
-            if ids and (
-                ids[0] <= max((i for i in before if i is not None), default=0)
-                or ids[-1] >= min(
-                    (i for i in after if i is not None), default=ids[-1] + 1
-                )
-            ):
-                raise _IncompletePage("Overlapping WordPress post IDs")
-        except Blocked:
+            if total is None:
+                total = count
+                pending[:] = [number for number in pending if number <= pages]
+            elif count != total:
+                complete = False
+            completed = cursor.setdefault("articles", {}).setdefault(str(page), {})
+            if completed:
+                complete = False
+            ids, valid = _post_facts(
+                client, entries, taxonomy, scan, completed, window
+            )
+            cursor["articles"].pop(str(page))
+            expected = min(PAGE_SIZE, count - (page - 1) * PAGE_SIZE)
+            if valid and len(ids) == expected:
+                checked[page] = ids
+                if page in pending:
+                    pending.remove(page)
+            elif page not in pending:
+                pending.append(page)
+        except (Blocked, CollectionStopped):
             raise
-        except RuntimeError as error:
-            if not total or not _recoverable(error):
-                raise
-            total = max(total, scan["total"])
-            if total > scan["total"]:
-                _reconcile(scan, page, total)
-            pages = (total + PAGE_SIZE - 1) // PAGE_SIZE
-            if recovering:
-                print(f"Page {page} unresolved: {error}", flush=True)
-                scan["failed_gaps"] += 1
-                continue
-            print(f"Page {page} pending recovery: {error}", flush=True)
-            scan["gaps"].append(page)
-            scan["ids"].extend(
-                [None] * min(PAGE_SIZE, total - (page - 1) * PAGE_SIZE)
-            )
-            scan["next_page"] += 1
-            continue
-
+        except (RuntimeError, ValueError) as error:
+            print(f"Page {page} unresolved: {error}", flush=True)
+            if page not in pending:
+                pending.append(page)
         if recovering:
-            scan["gaps"].pop(index)
-            scan["ids"][offset : offset + len(ids)] = ids
+            if page in pending:
+                pending.remove(page)
+                pending.append(page)
+            if first_inventory and total is not None and page == 1:
+                page = max(2, start)
+                cursor["page"] = page
+            else:
+                page = pages + 1
         else:
-            scan["ids"].extend(ids)
-            scan["next_page"] += 1
-        scan["rows"].extend(rows)
-        scan["excluded"].update(excluded)
-        scan["last_id"] = max(scan["last_id"], ids[-1] if ids else 0)
+            page = max(2, start) if page == 1 else page + 1
+            cursor["page"] = page
     print(
-        f"Read {len(scan['ids'])} posts. "
+        f"Verified {len(checked)} of {pages} pages. "
         f"Exclusions: {dict(Counter(scan['excluded'].values()))}",
         flush=True,
     )
+    cursor["page"] = 1
+    if not complete or pending or not _verify(checked, total, pages):
+        raise IncompleteCoverage("Incomplete WordPress coverage")
+    cursor.clear()
