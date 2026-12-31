@@ -1688,7 +1688,7 @@ def read_documents(client, queue):
     return seen, failures
 
 
-def bilateral_scope(group, label, clause):
+def bilateral_scope(group, label, clause, scope_only=False):
     """Require scope in the same clause as the change."""
     label = folded(label).replace("_", " ")
     terms = folded(clause)
@@ -1706,6 +1706,8 @@ def bilateral_scope(group, label, clause):
         if name and name in label:
             link_matches.append(offer)
     if re.search(shared, terms):
+        if scope_only and not re.fullmatch(shared, terms.rstrip(" :")):
+            return []
         if link_matches or any(name in terms for name in names):
             return []
         return list(group.values())
@@ -1728,6 +1730,8 @@ def bilateral_scope(group, label, clause):
             return []
         matches.append(names[following[1]])
         tail = tail[following.end():]
+    if scope_only and (first.start() or tail.strip(" :")):
+        return []
     if link_matches and set(r["id"] for r in link_matches) != {
         r["id"] for r in matches
     }:
@@ -1753,26 +1757,28 @@ def bilateral_changes(group, label, text):
     )
     # Match boundaries on folded text, but retain the original PDF wording.
     normalized = folded(text)
-    names = {
-        folded(offer["title"].rsplit(" - ", 1)[-1])
-        for offer in group.values()
-    }
-    action = rf"(?:{timing}|{CLOSURE})"
+    action = rf"(?:{timing}|{CLOSURE})".replace(" ", r"\s+")
     decision = r"(?:(?:za|for)\s+[^.!?;\n]+?[ \t]+)?" + action
+    dated_sentence = r"(?:(?:za|for)\s+[^.!?;]+?\s+)?" + action
     line_decision = r"(?:(?:za|for)\s+[^.!?;\n]+?\s+)?" + action
     boundaries = re.finditer(
         r"(?<=[!?;])\s+|(?<!\d)\.\s+|"
-        r"(?<=\d{4})\.?\s+(?=" + decision + r")|"
+        r"(?<=\d{4}\.)\s+(?=" + dated_sentence + r")|"
+        r"(?<=\d{4})[ \t]+(?=" + decision + r")|"
         r"\n+\s*(?=" + line_decision + r")",
         normalized,
     )
     clauses = []
     start = 0
     for boundary in boundaries:
-        scope = re.fullmatch(
-            r"(?:za|for)\s+(.+?)\s*:?", normalized[start:boundary.start()].strip()
-        )
-        if "\n" in boundary[0] and scope and scope[1] in names:
+        prefix = " ".join(normalized[start:boundary.start()].split())
+        if (re.search(timing, prefix)
+                and re.match(r"(?:za|for)\b", normalized[boundary.end():])
+                and not bilateral_scope(group, label, prefix)):
+            continue
+        if "\n" in boundary[0] and bilateral_scope(
+            group, label, prefix, scope_only=True
+        ):
             continue
         clauses.append((start, boundary.start()))
         start = boundary.end()
