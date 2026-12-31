@@ -548,6 +548,12 @@ def material_facts(text):
     return facts
 
 
+CLOSURE = (
+    r"\b(?:natjecaj (?:je )?zatvoren|online prijava je zatvorena|"
+    r"prijave su zatvorene)\b"
+)
+
+
 def live_record(title, url, category, text, key=None, kind="opportunity"):
     record = make_record(
         title,
@@ -568,10 +574,7 @@ def live_record(title, url, category, text, key=None, kind="opportunity"):
         summary[:480].rsplit(" ", 1)[0] if len(summary) > 480 else summary
     )
     record["deadline"] = application_deadline(text)
-    if re.search(
-        r"natjecaj (?:je )?zatvoren|online prijava je zatvorena|"
-        r"prijave su zatvorene", folded(text)
-    ):
+    if re.search(CLOSURE, folded(text)):
         record["status"] = "expired"
         record["_closed_by_publisher"] = True
     return record
@@ -1759,8 +1762,9 @@ def bilateral_changes(group, label, text):
         r"\1 ", text, flags=re.I | re.M,
     )
     # A completed date followed by a new decision separates clauses.
-    decision = r"(?:(?:za|for)\s+[^.!?;\n]+?[ \t]+)?" + timing
-    line_decision = r"(?:(?:za|for)\s+[^.!?;\n]+?\s+)?" + timing
+    action = rf"(?:{timing}|{CLOSURE})"
+    decision = r"(?:(?:za|for)\s+[^.!?;\n]+?[ \t]+)?" + action
+    line_decision = r"(?:(?:za|for)\s+[^.!?;\n]+?\s+)?" + action
     clauses = re.split(
         r"(?<=[!?;])\s+|(?<!\d)\.\s+|"
         r"(?<=\d{4})\.?\s+(?=" + decision + r")|"
@@ -1772,11 +1776,10 @@ def bilateral_changes(group, label, text):
         normalized = folded(clause)
         deadline = application_deadline(clause)
         mobility = mobility_end(clause)
-        closed = re.search(
-            r"natjecaj (?:je )?zatvoren|prijave su zatvorene", normalized
-        )
+        closed = re.search(CLOSURE, normalized)
         signals = re.findall(timing, normalized)
-        if len(signals) > 1 or (signals and not (deadline or mobility)):
+        if (len(signals) > 1 or (signals and not (deadline or mobility))
+                or (closed and (deadline or mobility))):
             return None
         if not (deadline or mobility or closed):
             continue
@@ -1849,10 +1852,7 @@ def document_terms(client, records, queue):
                 if (name not in label and name not in folded(text)
                         and not document_track(record, label, text)):
                     continue
-            if re.search(
-                r"natjecaj (?:je )?zatvoren|prijave su zatvorene",
-                folded(clause),
-            ):
+            if re.search(CLOSURE, folded(clause)):
                 record["status"] = "expired"
                 record["_closed_by_publisher"] = True
             if deadline and amendment:
