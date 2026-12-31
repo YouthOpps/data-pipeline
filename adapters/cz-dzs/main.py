@@ -1,72 +1,90 @@
 """Collect DZS offers and stage publication under the ordinary Action."""
 
 import argparse
-from importlib import import_module
+import importlib
 import json
 import os
-from pathlib import Path
-import time
-from zoneinfo import ZoneInfo
+import pathlib
+import zoneinfo
 
-from common import data_source, timing
-from common.robots import Blocked
+from common import data_source, rate_limit, robots, timing
 
-source = import_module("adapters.cz-dzs.get_data")
-publish = import_module("adapters.cz-dzs.publish")
+source = importlib.import_module("adapters.cz-dzs.get_data")
+publish = importlib.import_module("adapters.cz-dzs.publish")
 SOURCE = source.SOURCE_ID
 
 
-def collect(previous, client):
-    attempt = source.utc_now()
-    client.check_robots(client.check_access())
-    records = source.get_data(client)
-    result = publish.format_records(
-        records, previous, attempt, source.utc_now()
-    )
-    print(f"Read {len(records)}, excluded {len(records) - len(result)}, "
-          f"submitted {len(result)}")
-    return result
+def collect(directory, baseline, metadata, records, gaps):
+    """Restore both publishers' waits before any request."""
+    waits = metadata.get("timing", {})
+    ready = False
+    blocked = False
+    with rate_limit.collection_window() as window:
+        try:
+            window.check()
+            client = source.Publisher(source.WEBSITE_URL)
+            limiter = client.limiter
+            window.check(30)
+            family = data_source.read(
+                "cz-study-in-czechia",
+                {**baseline, "files": {"metadata.json": True}},
+                "metadata.json", {}
+            )
+            window.check(30)
+            backup = timing.restore(378390058, "cz-dzs-publisher-timing")
+            window.check(30)
+            sibling = timing.restore(
+                378390060, "cz-study-in-czechia-publisher-timing"
+            )
+            timing.apply(
+                limiter, waits, family.get("timing", {}), backup, sibling
+            )
+            ready = True
+            window.check()
+            client.check_robots(client.check_access())
+            source.get_data(client, window, records, gaps)
+        except Exception as error:
+            blocked = isinstance(error, robots.Blocked)
+            reason = (str(error) if isinstance(error, RuntimeError)
+                      else type(error).__name__)
+            if not ready:
+                reason = "Timing recovery: " + reason
+            gaps.insert(0, reason)
+        finally:
+            if ready:
+                limiter.retry_at = max(
+                    limiter.retry_at, limiter.next_request_at(inventory=True)
+                )
+                waits = timing.snapshot(limiter)
+    if ready:
+        try:
+            (directory / "timing.json").write_text(json.dumps(waits))
+        except OSError as error:
+            gaps.append(f"Timing handoff: {type(error).__name__}")
+    return waits, blocked
 
 
 def stage(directory):
-    started = time.monotonic()
+    attempt = source.utc_now()
     baseline = data_source.snapshot(SOURCE)
     previous = data_source.read(SOURCE, baseline, "data.json", [])
     metadata = data_source.read(SOURCE, baseline, "metadata.json", {})
-    sibling = "cz-study-in-czechia"
-    family = data_source.read(
-        sibling, {**baseline, "files": {"metadata.json": True}},
-        "metadata.json", {}
+    collected = {}
+    gaps = []
+    waits, blocked = collect(directory, baseline, metadata, collected, gaps)
+    records = publish.format_records(
+        collected, previous, attempt, source.utc_now(), gaps
     )
-    client = source.Publisher(source.WEBSITE_URL)
-    budget = client.limiter
-    # Reserve time for the timing upload, token and atomic publication.
-    budget.collect_until = started + 6 * 3600 - 10 * 60
-    backup = timing.restore(378390058, "cz-dzs-publisher-timing")
-    family_backup = timing.restore(
-        378390060, "cz-study-in-czechia-publisher-timing"
-    )
-    timing.apply(
-        budget, metadata.get("timing", {}), family.get("timing", {}),
-        backup, family_backup
-    )
-    attempt = source.utc_now()
+    print(f"Read {len(collected)}, excluded {len(collected) - len(records)}, "
+          f"submitted {len(records)}")
     state = "success"
     message = "Complete ESC and NET inventory"
-    try:
-        records = collect(previous, client)
-    except Exception as error:
-        state = "blocked" if isinstance(error, Blocked) else "failed"
-        message = str(error) if isinstance(error, RuntimeError) else (
-            type(error).__name__
-        )
-        records = previous
-    finally:
-        waits = timing.snapshot(budget)
-        (directory / "timing.json").write_text(json.dumps(waits))
+    if gaps:
+        state = "partial" if records else "failed"
+        if blocked:
+            state = "blocked"
+        message = f"{len(gaps)} gaps. {gaps[0]}"
     print(state, message)
-    if state != "success" and not baseline["files"]:
-        raise SystemExit(1)
     info = {
         "source": SOURCE, "display_name": "DZS",
         "name": "DZS — European Solidarity Corps",
@@ -79,10 +97,9 @@ def stage(directory):
         "last_attempt_at": attempt, "record_count": len(records),
         "message": message, "timing": waits,
     }
-    files = {"metadata.json": info}
+    files = {"metadata.json": info, "data.json": records}
     if state == "success":
         info.update(last_checked_at=source.utc_now(), last_success_at=attempt)
-        files["data.json"] = records
     else:
         info.update(last_checked_at=metadata.get("last_checked_at"),
                     last_success_at=metadata.get("last_success_at"),
@@ -96,19 +113,21 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("step", choices=["collect", "publish"])
     args = parser.parse_args()
-    directory = Path(os.environ["RUNNER_TEMP"])
+    directory = pathlib.Path(os.environ["RUNNER_TEMP"])
     if args.step == "collect":
         stage(directory)
     else:
         baseline, files = json.loads(
             (directory / "publication.json").read_text(encoding="utf-8")
         )
-        if files["metadata.json"]["state"] != "success":
-            print(data_source.commit(SOURCE, baseline, files))
-            raise SystemExit(1)
+        partial = files["metadata.json"]["state"] != "success"
         print(data_source.commit(
-            SOURCE, baseline, files, date_zone=ZoneInfo("Europe/Prague")
+            SOURCE, baseline, files,
+            date_zone=zoneinfo.ZoneInfo("Europe/Prague"),
+            partial=partial
         ))
+        if partial:
+            raise SystemExit(1)
         print(f"Published {files['metadata.json']['record_count']} records")
 
 

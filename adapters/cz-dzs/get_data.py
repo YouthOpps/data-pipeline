@@ -12,9 +12,7 @@ from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.request import Request
 
-from common.http_access import Client, USER_AGENT
-from common.rate_limit import RateLimit, _retry_delay
-from common.robots import Blocked
+from common import http_access, rate_limit, robots
 
 SOURCE_ID = "cz-dzs"
 SOURCE_URL = (
@@ -36,7 +34,7 @@ class StopCollection(RuntimeError):
     """Further requests are unsafe or outside the remaining budget."""
 
 
-class Budget(RateLimit):
+class Budget(rate_limit.RateLimit):
     """Keep family floors even when the publisher supplies a quota."""
 
     def __init__(self):
@@ -44,22 +42,14 @@ class Budget(RateLimit):
         self.physical_gap = 12.2
         self.inventory_gap = 30
         self.inventory_at = 0
-        self.collect_until = float("inf")
 
-    def wait(self, inventory):
+    def wait(self, inventory, timeout=90):
         self.robots_delay = max(self.robots_delay, self.physical_gap)
         if inventory:
             resume = self.inventory_at + self.inventory_gap
-            delay = resume - time.time()
-            if delay > 0:
-                if time.monotonic() + delay + 90 > self.collect_until:
-                    raise StopCollection(f"Inventory deferred until {resume}")
-                time.sleep(delay)
+            self.retry_at = max(self.retry_at, resume)
         self.explicit_delay = False
-        try:
-            super().wait(inventory)
-        except RuntimeError as error:
-            raise StopCollection(str(error)) from error
+        super().wait(inventory, timeout=timeout)
 
     def complete(self, inventory, transport_error=False):
         super().complete(inventory, transport_error)
@@ -76,7 +66,7 @@ class Budget(RateLimit):
         super().observe(status, headers)
         self.quota_until = max(previous_reset, self.quota_until)
         if status == 429:
-            if _retry_delay(headers.get("Retry-After")) is None:
+            if rate_limit._retry_delay(headers.get("Retry-After")) is None:
                 delay = 1800 * 2 ** min(self.strikes - 1, 28)
                 self.retry_at = max(
                     self.retry_at, min(253402300798, time.time() + delay)
@@ -89,7 +79,7 @@ class Budget(RateLimit):
             )
 
 
-class Publisher(Client):
+class Publisher(http_access.Client):
     """Assess the complete response before retrying a transient failure."""
 
     def __init__(self, website):
@@ -97,10 +87,10 @@ class Publisher(Client):
         self.limiter = Budget()
 
     def _request(self, url, inventory):
-        request = Request(url, headers={"User-Agent": USER_AGENT})
+        request = Request(url, headers={"User-Agent": http_access.USER_AGENT})
         path = urllib.parse.urlsplit(url).path
         for attempt in range(2):
-            self.limiter.wait(inventory)
+            self.limiter.wait(inventory, timeout=90)
             print(f"GET {path} (attempt {attempt + 1})", flush=True)
             status = None
             try:
@@ -112,22 +102,20 @@ class Publisher(Client):
                     status, headers = response.status, response.headers
                     self.limiter.observe(status, headers)
                     if status in (401, 403, 451):
-                        raise Blocked(f"HTTP {status} at {path}")
+                        raise robots.Blocked(f"HTTP {status} at {path}")
                     if headers.get("cf-mitigated") == "challenge":
-                        raise Blocked(f"Publisher challenge at {path}")
+                        raise robots.Blocked(f"Publisher challenge at {path}")
                     body = response.read()
                     if headers.get("Content-Encoding") == "gzip":
                         body = gzip.decompress(body)
             except (OSError, HTTPException, EOFError, zlib.error) as error:
                 reason = getattr(error, "reason", error)
                 message = f"{path}: {type(reason).__name__}"
-                if isinstance(reason, ssl.SSLError):
-                    raise StopCollection(message) from error
                 if attempt and status == 429:
                     raise StopCollection(
                         f"HTTP 429 at {path} — publisher cooldown"
                     ) from error
-                if attempt:
+                if attempt or isinstance(reason, ssl.SSLCertVerificationError):
                     raise AdapterError(message, "fetch") from error
                 continue
             finally:
@@ -138,7 +126,7 @@ class Publisher(Client):
                 rb"just a moment|attention required|human verification)|"
                 rb"\bid=['\x22]challenge-form['\x22]", body, re.I
             ):
-                raise Blocked(f"Publisher challenge at {path}")
+                raise robots.Blocked(f"Publisher challenge at {path}")
             if not attempt and (status == 429 or 500 <= status < 600):
                 print(f"HTTP {status} {path}, waiting before retry")
                 continue
@@ -256,7 +244,7 @@ def document_root(text, complete=True):
     title = " ".join(n.text() for n in nodes(root, "title")).lower()
     if re.match(r"just a moment|access denied|attention required|"
                 r"checking your browser|verify you are human", title):
-        raise Blocked("Publisher access challenge")
+        raise robots.Blocked("Publisher access challenge")
     return root
 
 
@@ -312,6 +300,7 @@ def links(root, base, gaps):
             continue
         try:
             target = urllib.parse.urljoin(base, href)
+            urllib.parse.urlsplit(target)
         except ValueError:
             path = urllib.parse.urlsplit(base).path
             gaps.append(f"Malformed destination on {path}")
@@ -330,7 +319,7 @@ def public_url(url):
     return urllib.parse.urldefrag(url)[0]
 
 
-def read_pages(client, pages):
+def get_data(client, window, records, gaps):
     """Follow programme links and every advertised training detail."""
     programme = "https://www.dzs.cz/program/evropsky-sbor-solidarity"
     seeds = [
@@ -342,6 +331,7 @@ def read_pages(client, pages):
 
     def read_html(url, inventory=False):
         nonlocal provider
+        window.check()
         origin = urllib.parse.urlsplit(url).netloc
         try:
             current = client
@@ -362,9 +352,9 @@ def read_pages(client, pages):
                 description = "inventory body" if inventory else "event main"
                 one(nodes(root, "main"), description)
             return root
-        except (Blocked, StopCollection):
+        except (robots.Blocked, StopCollection, rate_limit.CollectionStopped):
             raise
-        except (RuntimeError, ValueError, LookupError) as error:
+        except Exception as error:
             path = urllib.parse.urlsplit(url).path
             reason = str(error) if isinstance(error, RuntimeError) else (
                 type(error).__name__
@@ -374,8 +364,12 @@ def read_pages(client, pages):
             return None
 
     provider = None
-    gaps = []
-    pages.update(hubs={}, events={}, delegated={}, owners={})
+    hubs = set()
+    calls = set()
+    events = {}
+    linked = set()
+    resolved = set()
+    event_count = training_count = 0
     pending = list(seeds)
     pagination = set()
     visited = set()
@@ -389,10 +383,19 @@ def read_pages(client, pages):
         root = read_html(url, True)
         if root is None:
             continue
-        pages["hubs"][url] = root
+        hubs.add(url)
+        if url == SOURCE_URL or "/vyzva" in url:
+            try:
+                grant_records(url, root, records, calls, gaps, window)
+            except rate_limit.CollectionStopped:
+                raise
+            except Exception as error:
+                path = urllib.parse.urlsplit(url).path
+                gaps.append(f"Grant {path}: {type(error).__name__}")
         offers = set()
         next_links = set()
         for anchor, target in links(root, url, gaps):
+            window.check()
             parsed = urllib.parse.urlsplit(target)
             if training_link(target):
                 offers.add(anchor)
@@ -409,7 +412,7 @@ def read_pages(client, pages):
                 if next_url in next_links:
                     continue
                 next_links.add(next_url)
-                if next_url in pagination or next_url in pages["hubs"]:
+                if next_url in pagination or next_url in hubs:
                     gaps.append("Repeated inventory cursor: "
                                 + urllib.parse.urlsplit(url).path)
                     continue
@@ -422,7 +425,7 @@ def read_pages(client, pages):
                 or parsed.path == "/networking-activities"
             ):
                 clean = public_url(target)
-                if clean not in pages["hubs"] and clean not in pending:
+                if clean not in hubs and clean not in pending:
                     pending.append(clean)
         path = urllib.parse.urlsplit(url).path
         print(f"Inventory {path}: {len(offers)} offers")
@@ -430,31 +433,66 @@ def read_pages(client, pages):
             for item in nodes(root, "li", "accordion"):
                 if not offers.intersection(nodes(item, "a")):
                     gaps.append("Unresolved NET offer: " + path)
+    if not any(records.values()):
+        gaps.append("No grant timelines discovered")
     for url, owner in sorted(own_urls.items()):
         root = read_html(url)
         if root is None:
             continue
-        pages["events"][url] = root
-        pages["owners"][url] = owner
+        event_count += 1
         main = one(nodes(root, "main"), "event main")
         for _, target in links(main, url, gaps):
+            window.check()
             if training_link(target):
                 clean = public_url(target)
                 delegated_urls[clean] = url
+                linked.add(url)
+        window.check()
+        try:
+            record = event_record(url, root, owner)
+        except Exception as error:
+            reason = (str(error) if isinstance(error, AdapterError)
+                      else type(error).__name__)
+            gaps.append(f"Event {url}: {reason}")
+            continue
+        resolved.add(url)
+        if record:
+            events[url] = record
+            if url not in linked or record["status"] == "closed":
+                add_record(records, record, gaps)
+
     for url, owner in sorted(delegated_urls.items()):
+        parent = events.get(owner)
+        closed = parent is not None and parent["status"] == "closed"
         root = read_html(url)
         if root is None:
+            if parent and not closed:
+                records[parent["id"]] = None
             continue
-        pages["delegated"][url] = root
-        pages["owners"][url] = owner
+        training_count += 1
+        window.check()
+        try:
+            record = delegated_record(url, root, owner)
+            if parent:
+                record = enrich(parent, record, url)
+                if closed:
+                    # The DZS closure was already verified before this request.
+                    continue
+            elif owner in linked and owner not in resolved:
+                continue
+            add_record(records, record, gaps)
+        except Exception as error:
+            path = urllib.parse.urlsplit(url).path
+            reason = (str(error) if isinstance(error, AdapterError)
+                      else type(error).__name__)
+            gaps.append(f"Training {path}: {reason}")
+            if parent and not closed:
+                records[parent["id"]] = None
     print(
-        f"Discovery: {len(pages['hubs'])} programme/call pages; "
-        f"{len(pages['events'])} DZS event details; "
-        f"{len(pages['delegated'])} delegated details",
+        f"Discovery: {len(hubs)} programme/call pages; "
+        f"{event_count} DZS event details; "
+        f"{training_count} delegated details"
     )
-    if gaps:
-        raise AdapterError(f"{len(gaps)} inventory gaps. {gaps[0]}")
-    return pages
 
 
 _MONTHS = {}
@@ -624,7 +662,7 @@ def opportunity(key, title, url, category, deadline, proof,
     )
     now = datetime.now(timezone.utc)
     if deadline and "T" in deadline:
-        record["status"] = ("expired" if now > datetime.fromisoformat(
+        record["status"] = ("expired" if now >= datetime.fromisoformat(
             deadline.replace("Z", "+00:00")) else "open")
     elif deadline:
         # Czech civil time follows the EU summer-time transition at 01:00 UTC.
@@ -633,33 +671,46 @@ def opportunity(key, title, url, category, deadline, proof,
     return record
 
 
-def grant_records(pages):
-    records = {}
-    # The current call supersedes older hub rounds of the same annual scheme.
-    hubs = sorted(pages["hubs"].items(),
-                  key=lambda item: "/vyzva" in item[0])
-    for url, root in hubs:
-        if url != SOURCE_URL and "/vyzva" not in url:
+def grant_scheme(fragment, title):
+    schemes = {
+        "solidarni-projekty": "solidarity",
+        "dobrovolnicke-projekty": "volunteering",
+    }
+    if fragment == "centralizovane-aktivity":
+        if re.search(r"vysokou priorit", title, re.I):
+            return "priority-teams"
+        if re.search(r"humanitární", title, re.I):
+            return "humanitarian"
+    return schemes.get(fragment, fragment + "|" + title)
+
+
+def grant_records(url, root, records, calls, gaps, window):
+    """Combine annual rounds before exposing a scheme to publication."""
+    annual = {}
+    invalid = set()
+    for tab in nodes(root, "div"):
+        if not tab.attrs.get("id", "").endswith("-tab"):
             continue
-        annual = {}
-        for tab in (n for n in nodes(root, "div")
-                    if n.attrs.get("id", "").endswith("-tab")):
-            fragment = tab.attrs["id"][:-4]
-            if fragment == "quality-label":
+        fragment = tab.attrs["id"][:-4]
+        if fragment == "quality-label":
+            continue
+        for timeline in nodes(tab, "div", "timeline"):
+            heading = " ".join(n.text() for n in
+                               nodes(timeline, "h3", "timeline__heading"))
+            if not re.search(r"Termíny (?:výz|pro podávání)", heading):
                 continue
-            for timeline in nodes(tab, "div", "timeline"):
-                heading = " ".join(n.text() for n in
-                                   nodes(timeline, "h3", "timeline__heading"))
-                if not re.search(r"Termíny (?:výz|pro podávání)", heading):
+            year_match = re.search(r"\b20\d{2}\b", heading)
+            for item in nodes(timeline, "li", "timeline__item"):
+                window.check()
+                if not item.text():
                     continue
-                year_match = re.search(r"\b20\d{2}\b", heading)
-                for item in nodes(timeline, "li", "timeline__item"):
-                    if not item.text():
-                        continue
+                scheme = fragment
+                try:
                     title = one(nodes(item, "span", "timeline__item-date"),
                                 "grant timeline title").text()
                     if re.search(r"Quality Label|Značka kvality", title, re.I):
                         continue
+                    scheme = grant_scheme(fragment, title)
                     deadlines = published_dates(
                         item.text(), year_match[0] if year_match else None)
                     if not deadlines:
@@ -670,16 +721,7 @@ def grant_records(pages):
                         raise AdapterError(
                             "Mixed annual grant timeline", "parse")
                     year = next(iter(years))
-                    scheme = {
-                        "solidarni-projekty": "solidarity",
-                        "dobrovolnicke-projekty": "volunteering",
-                    }.get(fragment)
-                    if fragment == "centralizovane-aktivity":
-                        if re.search(r"vysokou priorit", title, re.I):
-                            scheme = "priority-teams"
-                        elif re.search(r"humanitární", title, re.I):
-                            scheme = "humanitarian"
-                    key = scheme or fragment + "|" + title
+                    key = scheme
                     key += "-" + year
                     canonical = SOURCE_URL + "#" + fragment
                     record = opportunity(
@@ -712,7 +754,16 @@ def grant_records(pages):
                             record["title"], previous[0]["title"]
                         )
                     annual[key] = (record, deadlines, blocks)
-        for key, (record, deadlines, blocks) in annual.items():
+                except Exception as error:
+                    invalid.add(scheme)
+                    path = urllib.parse.urlsplit(url).path
+                    gaps.append(f"Grant {path}: {type(error).__name__}")
+    for key, (record, deadlines, blocks) in annual.items():
+        window.check()
+        fragment = urllib.parse.urlsplit(record["url"]).fragment
+        if fragment in invalid or key.rsplit("-", 1)[0] in invalid:
+            continue
+        try:
             record["status"] = opportunity(
                 key, record["title"], record["url"], "grants",
                 max(deadlines), [])["status"]
@@ -724,10 +775,14 @@ def grant_records(pages):
             describe(record, blocks, "cs",
                      "Uzávěrky přihlášek: " + ", ".join(sorted(deadlines))
                      + ". " + " / ".join(timelines))
-            records[key] = record
-    if not records:
-        raise AdapterError("No grant timelines discovered", "parse")
-    return list(records.values())
+            if url != SOURCE_URL and record["id"] not in calls:
+                records[record["id"]] = record
+                calls.add(record["id"])
+            else:
+                add_record(records, record, gaps)
+        except Exception as error:
+            path = urllib.parse.urlsplit(url).path
+            gaps.append(f"Grant {path}: {type(error).__name__}")
 
 
 def event_record(url, root, owner):
@@ -783,9 +838,11 @@ def event_record(url, root, owner):
         if event_dates[-1] < prague_day(datetime.now(timezone.utc)):
             record["status"] = "expired"
         record["summary"] += " Termín akce: " + " – ".join(event_dates) + "."
-    if re.search(r"registrace (?:je |byla )?uzavřena|kapacita naplněna",
-                 text, re.I):
-        record["status"] = "expired"
+    if (re.search(r"registrace (?:je |byla )?uzavřena|kapacita naplněna",
+                  text, re.I)
+            and not re.search(r"znovu otevř|opět otevř|znovu spuštěn",
+                              text, re.I)):
+        record["status"] = "closed"
     if re.search(r"online|Microsoft Teams", text, re.I):
         record["location"] = "Online"
     elif re.search(r"\bv (?:Brně|Praze)\b", text):
@@ -831,8 +888,10 @@ def delegated_record(url, root, owner):
     if organiser:
         record["classification"]["evidence"].append(
             "Organiser: " + organiser[1])
-    if "Applications are closed" in text:
-        record["status"] = "expired"
+    if (re.search(r"Applications are closed", text, re.I)
+            and not re.search(r"applications (?:are |have )?reopen", text,
+                              re.I)):
+        record["status"] = "closed"
     category = one(nodes(content, "div", "tool-item-category-container"),
                    "training dates/location").text()
     if "|" in category:
@@ -876,39 +935,56 @@ def delegated_record(url, root, owner):
     return record
 
 
-def parse_inventory(pages):
-    records = grant_records(pages)
-    own = {}
-    for url, root in pages["events"].items():
-        record = event_record(url, root, pages["owners"][url])
-        if record:
-            own[url] = record
-    for url, root in pages["delegated"].items():
-        owner = pages["owners"][url]
-        record = delegated_record(url, root, owner)
-        if owner in own:
-            # The linked provider is evidence for the same DZS course.
-            parent = own[owner]
-            advertised = next(value.removeprefix("Advertised closing day: ")
-                              for value in record["classification"]["evidence"]
-                              if value.startswith("Advertised closing day: "))
-            if parent["deadline"] and parent["deadline"] != advertised:
-                raise AdapterError("Conflicting DZS/SALTO closing dates",
-                                   "parse")
-            parent["deadline"] = record["deadline"]
-            if parent["status"] != "expired":
-                parent["status"] = record["status"]
-            parent["location"] = record["location"]
-            parent["host_countries"] = record["host_countries"]
-            parent["classification"]["evidence"].append(
-                "Delegated course details: " + url)
-            parent["classification"]["evidence"].extend(
-                record["classification"]["evidence"])
-        else:
-            records.append(record)
-    records.extend(own.values())
-    return records
+def grant_terms(record):
+    """Compare grant content independently of collection time and call URL."""
+    timestamps = {"created_at", "updated_at", "first_seen_at",
+                  "last_seen_at", "last_checked_at"}
+    terms = {key: value for key, value in record.items()
+             if key not in timestamps}
+    classification = record["classification"]
+    evidence = sorted(line for line in classification["evidence"]
+                      if not line.startswith("Call timeline: "))
+    terms["classification"] = dict(classification, evidence=evidence)
+    return terms
 
 
-def get_data(client):
-    return parse_inventory(read_pages(client, {}))
+def add_record(records, record, gaps):
+    key = record["id"]
+    if key not in records:
+        records[key] = record
+        return
+    previous = records[key]
+    if previous is None or previous == record:
+        return
+    if (record["category"] == "grants"
+            and grant_terms(previous) == grant_terms(record)):
+        evidence = previous["classification"]["evidence"]
+        for line in record["classification"]["evidence"]:
+            if line not in evidence:
+                evidence.append(line)
+        return
+    records[key] = None
+    gaps.append(f"Conflicting DZS identity: {key}")
+
+
+def enrich(parent, provider, url):
+    """Combine the linked course only after the two dates agree."""
+    evidence = provider["classification"]["evidence"]
+    prefix = "Advertised closing day: "
+    advertised = next(line.removeprefix(prefix) for line in evidence
+                      if line.startswith(prefix))
+    if parent["deadline"] and parent["deadline"] != advertised:
+        raise AdapterError("Conflicting DZS/SALTO closing dates")
+    record = dict(parent)
+    record["deadline"] = provider["deadline"]
+    if provider["status"] == "closed" or record["status"] not in (
+            "closed", "expired"):
+        record["status"] = provider["status"]
+    record["location"] = provider["location"]
+    record["host_countries"] = provider["host_countries"]
+    original = parent["classification"]
+    record["classification"] = dict(
+        original, evidence=original["evidence"]
+        + ["Delegated course details: " + url] + evidence
+    )
+    return record

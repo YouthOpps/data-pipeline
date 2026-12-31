@@ -38,17 +38,25 @@ timing metadata and authenticated main timing backups. Study in Czechia
 remains paused pending its own migration.
 The inventory_at field is the last inventory completion in Unix seconds.
 The retry_at field covers physical pacing, cooldowns and quotas. Save
-timing before token creation. Only a complete scan replaces the source
-pair. Failures preserve the previous records and success timestamp.
+timing before token creation. If recovery fails, stop before publisher access
+and leave the previous timing backup in place.
+
+The programme, call and NET pages link to separate timelines and details.
+They offer no guaranteed descending application order across pages, including
+undated offers. Follow every safe page and apply the deadline rules locally.
 
 Retry transient fetch failures once under the same pacing rules. Continue
-scanning known permitted URLs after a local failure. Missing inventory pages
-and unresolved advertised details, including HTTP 404 or 410, prevent
-publication. Refusals, challenges and exhausted waits stop requests.
+independent URLs after local failures. Refusals, challenges and exhausted
+waits stop requests. One five-hour collection window covers all origins,
+robots, redirects, retries and parsing. Format and publish after collection.
 
-On a complete scan, the shared writer retains previously published offers
-as expired for six calendar months after their deadline. Date-only deadlines
-use Europe/Prague and explicit timestamps keep their stated offset. A
-closed offer uses its last verified deadline if the current page omits it.
-A renewed offer replaces its earlier record. The published count includes
-retained history.
+A complete scan replaces the inventory. On gaps, overlay verified offers
+and preserve unseen records and the last full success. A linked course needs
+both details. Keep later known deadlines and provider amendments if the
+partial scan cannot confirm their replacement. Report partial, failed or
+blocked attempts as failures in metadata and Actions.
+
+The shared writer removes expired and confirmed closed offers on every
+attempt, even with no progress. Date-only deadlines run through the Prague
+day. Explicit instants keep their offsets. Exclude new offers due today or
+within the next three calendar days and keep existing offers until expiry.
