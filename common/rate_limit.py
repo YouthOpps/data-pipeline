@@ -86,8 +86,11 @@ class RateLimit:
         self.explicit_delay = False
         self.quota_interval = None
         self.quota_until = 0
-        self._window = _window.get() or _Window(_COLLECTION_SECONDS)
-        self._collect_until = self._window.deadline
+        self._window = _window.get()
+        self._collect_until = (
+            self._window.deadline if self._window is not None
+            else time.monotonic() + 160 * 60
+        )
         self.retry_at = retry_at if isinstance(retry_at, (int, float)) and (
             math.isfinite(retry_at) and 0 <= retry_at < 253402300799) else 0
         self.strikes = strikes if isinstance(strikes, int) and strikes > 0 else 0
@@ -95,6 +98,8 @@ class RateLimit:
     @property
     def collect_until(self):
         """A shorter worker deadline can never extend the source window."""
+        if self._window is None:
+            return self._collect_until
         return min(self._collect_until, self._window.deadline)
 
     @collect_until.setter
@@ -127,7 +132,11 @@ class RateLimit:
             now = time.monotonic()
             wall = time.time()
             delay = self._delay(inventory, now, wall)
-            if now + delay + timeout >= self.collect_until:
+            finish = now + delay + timeout
+            deadline = self.collect_until
+            if finish > deadline or (
+                self._window is not None and finish == deadline
+            ):
                 # Existing collectors use this prefix to stop the whole scan.
                 resume = "the next run (insufficient collection time)"
                 if delay:
