@@ -8,8 +8,8 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 from xml.etree import ElementTree
 
+from common import rate_limit
 from common.http_access import Client, USER_AGENT
-from common.rate_limit import _retry_delay
 from common.robots import Blocked
 
 SITE = 'https://careers.loreal.com/'
@@ -25,35 +25,40 @@ EXCLUDED_PATHS = {
 
 
 class PublisherDeferred(RuntimeError):
-    """The remaining requests share this publisher's wait or run budget."""
+    """The remaining requests share this publisher's cooldown."""
 
 
 class Careers(Client):
     """Retain the publisher's minimum gaps even with explicit timing."""
 
-    def __init__(self):
+    def __init__(self, window):
+        self.window = window
         super().__init__(SITE)
         limit = self.limiter
         limit.physical_gap = 12.2
         limit.inventory_gap = 30
         limit.inventory_at = 0
-        limit.collect_until = monotonic() + 6 * 3600
 
     def _request(self, url, inventory):
         limit = self.limiter
         path = urlsplit(url).path
         request = Request(url, headers={'User-Agent': USER_AGENT})
         for attempt in range(2):
+            self.window.check()
             if inventory:
                 limit.retry_at = max(
                     limit.retry_at, limit.inventory_at + limit.inventory_gap)
             if len(limit.starts) == 5:
                 limit.retry_at = max(
-                    limit.retry_at, time() + limit.starts[0] + 60 - monotonic())
+                    limit.retry_at,
+                    time() + limit.starts[0] + 60 - monotonic())
             try:
-                limit.wait(inventory)
+                limit.wait(inventory, timeout=90)
+            except rate_limit.CollectionStopped:
+                raise
             except RuntimeError as error:
                 raise PublisherDeferred(str(error)) from error
+            self.window.check(seconds=90)
             print(f'GET {path} attempt {attempt + 1}', flush=True)
             try:
                 try:
@@ -71,9 +76,11 @@ class Careers(Client):
                     status, headers = response.status, response.headers
                     limit.observe(status, headers)
                     if status == 429:
-                        if _retry_delay(headers.get('Retry-After')) is None:
+                        if rate_limit._retry_delay(
+                            headers.get('Retry-After')) is None:
                             delay = 1800 * 2 ** (limit.strikes - 1)
-                            limit.retry_at = max(limit.retry_at, time() + delay)
+                            limit.retry_at = max(
+                                limit.retry_at, time() + delay)
                         limit.physical_gap += min(limit.physical_gap, 60)
                         limit.inventory_gap += min(limit.inventory_gap, 60)
                     if status in (401, 403, 451):
@@ -141,7 +148,8 @@ def overview_urls(xml):
         if not match:
             continue
         path = match[1].lower()
-        if ('transcript' in path or EXCLUDED_PATHS.intersection(path.split('/'))
+        if ('transcript' in path
+                or EXCLUDED_PATHS.intersection(path.split('/'))
                 or re.search(r'/\d+(?:/|$)', path)):
             continue
         for track, pattern in TRACKS.items():
@@ -150,24 +158,27 @@ def overview_urls(xml):
     return urls
 
 
-def get_data(client):
+def get_data(client, pages):
     """Read every programme overview in the official careers sitemap."""
     xml, _ = client.get(SITEMAP, inventory=True)
-    pages = {}
+    client.window.check()
     failures = []
     urls = overview_urls(xml)
     missing = TRACKS.keys() - urls.values()
     for url, track in urls.items():
+        client.window.check()
         try:
             pages[url] = track, client.get(url, inventory=True)
-        except (Blocked, PublisherDeferred):
+        except (Blocked, PublisherDeferred, rate_limit.CollectionStopped):
             raise
-        except (RuntimeError, ValueError, LookupError) as error:
+        except Exception as error:
             print(f'Failed to read {urlsplit(url).path}: '
                   f'{type(error).__name__}')
-            failures.append(urlsplit(url).path)
+            reason = str(error) if isinstance(error, RuntimeError) else (
+                type(error).__name__)
+            failures.append(f'{urlsplit(url).path} ({reason})')
+    client.window.check()
     if missing or failures:
         raise RuntimeError(
             f'Incomplete overviews: missing tracks {sorted(missing)}, '
             f'failed paths {failures}')
-    return pages
