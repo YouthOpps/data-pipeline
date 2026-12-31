@@ -15,7 +15,7 @@ where 649 fell to 648 at offset 168 and rose to 649 at 552. Missing pages
 and unreadable compressed pages are retried with normal pacing. Identical
 rows count once. Conflicting rows or a short distinct count trigger a fresh
 scan because the order may have changed. After three passes, unresolved gaps
-fail publication. Logs report offsets and reasons without query strings.
+leave partial coverage. Logs report offsets and reasons without queries.
 When the catalog has no eligible jobs, both keyword searches must finish
 and confirm zero. An exhausted search leaves a gap while the other proceeds
 subject to the same access and timing rules.
@@ -39,20 +39,22 @@ opening. A US location does not establish work authorization.
 Keep `dell-<requisition ID>`, original creation and first-seen times, and
 the last material update time. Refresh the last-seen and last-checked times.
 An older publication date does not imply expiry. A missing closing date
-remains unknown. Use explicit closing instants in UTC. Dell has not supplied
-a verified timezone for date-only closures, so those require review before
-replacing the previous records.
+remains unknown. Keep the closing offset for the local calendar and use
+the stated instant for expiry. Dell has no verified date-only timezone in
+the available evidence. Use the shared latest-day fallback (UTC-12) through
+the end of that day. The finder has no demonstrated descending deadline
+order or guarantee for undated vacancies. Scan every page and filter locally.
 
-For an explicit closure, match the prior requisition, role title and category.
-Use Dell's closing instant or the prior deadline if Dell removed it. Keep
-the published facts and last-seen time, and refresh the check time. Exclude
-undated withdrawals. A reopened vacancy takes priority over expired history.
+Match closures by requisition, role, category and posting period. On an
+incomplete scan, keep the prior record when the period differs or an
+open vacancy loses its deadline or moves it earlier. A confirmed reopening can replace
+a closure. Conflicting publication facts leave that ID untouched on partial coverage.
 
-Exclude elapsed deadlines from active results. When a published requisition
-gains a new or corrected elapsed deadline, send its previous record as
-expired with that instant and preserve its last-seen time. Shared publication
-handles retention for six calendar months from the deadline and removal
-afterward. Never add previously unpublished expired vacancies.
+Every attempt removes elapsed deadlines and confirmed closures immediately.
+Only new vacancies due today or within the next three calendar days are
+excluded. A complete inventory can remove withdrawals. Incomplete coverage
+merges independently formatted vacancies and closure markers into the
+previous snapshot, keeping unseen valid records and the last full success.
 
 ## Daily workflow
 
@@ -63,6 +65,9 @@ and 30 seconds between inventory requests, plus stronger publisher limits.
 The workflow restores timing from its main-branch backup and source metadata.
 It saves timing before requesting the publication token.
 
-Only a complete run replaces the data and metadata together. A failed or
-blocked run preserves the last good data and updates existing metadata when
-publication is available. The first failure leaves an absent pair absent.
+One collector uses the shared five-hour window from timing recovery through
+access, robots, inventory and retries. Reserve 90 seconds for each request.
+Save the strongest wait before publication. Failed timing recovery stops
+requests and leaves the previous backup intact. Publication still processes
+expiry and failure metadata. Partial progress, failed attempts and access
+blocks all report failure in Actions. An empty first failure creates no pair.

@@ -22,7 +22,7 @@ def track_key(record):
         return title, code[1]
 
 
-def match_ids(records, prior, used_ids):
+def match_ids(records, prior, used_ids, *, relist=True):
     """Reserve exact IDs before matching unique titles, URLs and tracks."""
     old_tracks = {}
     new_tracks = {}
@@ -56,15 +56,19 @@ def match_ids(records, prior, used_ids):
             else []
         )
         if (
-            len(matches) != 1
+            relist and len(matches) != 1
             and len(prior_urls.get(record["url"], [])) == 1
             and current_urls[record["url"]] == 1
         ):
             matches = prior_urls[record["url"]]
         key = track_key(record)
-        if (key and len(new_tracks[key]) == 1
+        if (relist and key and len(new_tracks[key]) == 1
                 and len(old_tracks.get(key, [])) == 1):
             matches = old_tracks[key]
+        if not relist:
+            matches = [
+                old for old in matches if track_key(old) == key
+            ]
         if (
             record["id"] not in prior
             and len(matches) == 1
@@ -99,20 +103,15 @@ def format_records(records, old, attempt, checked):
     used_ids = set()
     match_ids(active, prior, used_ids)
     historical = [r for r in inactive if r["id"] not in used_ids]
-    match_ids(historical, prior, used_ids)
+    # An archive entry cannot close a relisting at another URL.
+    match_ids(historical, prior, used_ids, relist=False)
     eligible = list(active)
     for record in historical:
         before = prior.get(record["id"])
-        if not before:
+        if not before or before["url"] != record["url"]:
             continue
-        deadline = record.get("deadline") or before.get("deadline")
-        if not deadline:
-            continue
-        if deadline == before.get("deadline") and (
-            record["status"] != "expired" or before["status"] == "expired"
-        ):
-            continue
-        record.update(status="expired", deadline=deadline)
+        record.update(status="expired",
+                      deadline=record.get("deadline") or before.get("deadline"))
         eligible.append(record)
 
     temporal = {
@@ -142,9 +141,7 @@ def format_records(records, old, attempt, checked):
 
 
 def publish(baseline, previous, records, attempt, timing, failure=None,
-            message=None):
-    if failure and not previous.get("last_success_at"):
-        return
+            message=None, resume=None):
     metadata = {
         "display_name": "University of Zagreb",
         "source": SOURCE_ID,
@@ -161,24 +158,26 @@ def publish(baseline, previous, records, attempt, timing, failure=None,
     if failure:
         metadata.update(
             state=failure, status="fail",
-            last_success_at=previous["last_success_at"],
+            last_success_at=previous.get("last_success_at"),
             last_checked_at=previous.get("last_checked_at"),
-            record_count=previous["record_count"],
+            record_count=previous.get("record_count", 0),
             message=message,
         )
-        files = {"metadata.json": metadata}
+        if resume:
+            metadata["resume"] = resume
     else:
         metadata.update(
             state="success", status="success", last_success_at=attempt,
             last_checked_at=source.utc_now(), record_count=len(records),
             message=f"Collected {len(records)} University of Zagreb records",
         )
-        files = {"metadata.json": metadata, "data.json": records}
+    files = {"metadata.json": metadata, "data.json": records}
     revision = data_source.commit(
-        SOURCE_ID, baseline, files, date_zone=source.ZAGREB
+        SOURCE_ID, baseline, files, date_zone=source.ZAGREB,
+        partial=bool(failure),
     )
     print("Published", revision)
-    if not failure:
+    if revision:
         print("Published records", files["metadata.json"]["record_count"])
 
 

@@ -283,9 +283,7 @@ def _closing_date(label, text):
                     "CEST": "+02:00",
                 }[zone]
             instant = datetime.fromisoformat(f"{day}T{hour:02}:{minutes}{zone}")
-            return instant.astimezone(
-                timezone.utc
-            ).isoformat().replace("+00:00", "Z")
+            return instant.isoformat().replace("+00:00", "Z")
         tail = text[label.end() :]
         if re.match(
             r"\s+(?:\d{4}\s+[A-Za-z]|\d{1,2}\s+Available\b)", tail, re.I
@@ -309,7 +307,7 @@ def _expired(deadline, checked):
     if not deadline:
         return False
     if "T" in deadline:
-        return checked > datetime.fromisoformat(deadline)
+        return checked >= datetime.fromisoformat(deadline)
     return checked.astimezone(LATEST_DAY).date() > date.fromisoformat(deadline)
 
 
@@ -331,7 +329,7 @@ def application_facts(text):
     return {"deadlines": _deadlines(text), "open_evidence": bool(is_open)}
 
 
-def _records(rows, previous, checked):
+def _records(outcome, previous, checked):
     existing = {}
     for record in previous:
         native = record["id"]
@@ -348,118 +346,129 @@ def _records(rows, previous, checked):
 
     records = []
     instant = datetime.fromisoformat(checked)
-    for row in rows:
-        native = row["native"]
-        if type(native) is not int or native <= 0:
-            raise ValueError("Invalid WordPress post ID")
-        published = datetime.fromisoformat(row["date_gmt"])
-        if published.tzinfo is not None:
-            raise ValueError("Unexpected timezone in WordPress date_gmt")
-        published = published.isoformat(timespec="milliseconds") + "Z"
-        deadlines = row["deadlines"] or ()
-        deadline = deadlines[0] if len(deadlines) == 1 else None
-        record_id = f"{SOURCE}-{native}"
-        old = existing.get(record_id, {})
-        closed = row["explicitly_closed"]
-        if closed and old:
-            if row["deadlines"] is None:
-                deadline = old.get("deadline")
-            elif not deadline:
-                # The writer drops undated expired rows. Keep the prior pair
-                # until the revised closing bound can be established.
-                raise ValueError("Unresolved deadline for previously published closure")
-        if closed or (
-            deadlines and all(_expired(day, instant) for day in deadlines)
-        ):
-            # Only a previously published call with one confirmed closing
-            # bound can supply an expired record to the history step.
-            if not old or not deadline:
-                continue
-            status = "expired"
-        else:
-            status = "open" if deadline and row["open_evidence"] else "unknown"
-        url = row["url"]
-        terms = [tag for tag in row["tags"] if tag in _TAXONOMY]
-        summary = ", ".join(dict.fromkeys(terms))
-        if deadline:
-            closing = f"Deadline: {deadline}"
-            summary = f"{summary}. {closing}" if summary else closing
-        if not summary:
-            labels = [
-                tag for tag in row["tags"]
-                if tag in ("Bachelor", "Master", "PhD", "Conferences")
-            ]
-            summary = f"Published by {PUBLISHER} on {published[:10]}"
-            if labels:
-                summary = f"{', '.join(dict.fromkeys(labels))}. {summary}"
-        record = {
-            "id": record_id,
-            "title": row["title"],
-            "url": url,
-            "source": SOURCE,
-            "source_url": POSTS,
-            "published_at": published,
-            "summary": summary,
-            "tags": row["tags"],
-            "location": None,
-            "deadline": deadline,
-            "language": "en",
-            "category": row["categories"][0],
-            "categories": row["categories"],
-            "kind": "opportunity",
-            "host_countries": [],
-            "eligible_countries": [],
-            "publisher_country": None,
-            "status": status,
-            "classification": {
-                "method": "publisher-taxonomy-and-full-content",
-                "status": "classified",
-                "evidence": [url],
-            },
-        }
-        same = record == {
-            key: value for key, value in old.items() if key not in TIMES
-        }
-        if old:
-            record.update(
-                created_at=old["created_at"],
-                first_seen_at=old["first_seen_at"],
-                updated_at=old["updated_at"] if same else checked,
-            )
-        else:
-            record.update(
-                created_at=checked, first_seen_at=checked, updated_at=checked
-            )
-        record.update(last_seen_at=checked, last_checked_at=checked)
-        records.append(record)
-    current = {record["id"] for record in records}
-    if len(current) != len(records):
-        raise ValueError("Duplicate formatted WordPress ID")
+    for native, reason in outcome["excluded"].items():
+        old = existing.get(f"{SOURCE}-{native}")
+        if old and reason == "gone-article":
+            records.append({"id": old["id"], "status": "closed"})
+    for row in outcome["rows"].values():
+        try:
+            record = _record(row, existing, checked, instant)
+        except (KeyError, TypeError, ValueError, OverflowError) as error:
+            if outcome["state"] in ("success", "partial"):
+                outcome.update(
+                    state="failed", stage="format", error=type(error).__name__,
+                    cursor={},
+                )
+            print(f"Unresolved post formatting: {type(error).__name__}", flush=True)
+            continue
+        if record:
+            old = existing.get(record["id"])
+            if old and old["id"] != record["id"]:
+                if (
+                    record["status"] != "expired"
+                    and data_source.near_deadline(record, instant, LATEST_DAY)
+                ):
+                    # Apply the verified deadline before the writer checks expiry.
+                    record["id"] = old["id"]
+                    records.append(record)
+                    continue
+                # Retire the exact legacy key without exposing a colon in a URL.
+                records.append({"id": old["id"], "status": "closed"})
+            records.append(record)
     records.sort(key=lambda record: record["id"])
-    records.sort(key=lambda record: record["published_at"], reverse=True)
+    records.sort(key=lambda record: record.get("published_at", ""), reverse=True)
     return records
 
 
-def publish(outcome):
-    """Keep the prior blob and success times on an incomplete refresh."""
-    baseline, old = outcome["baseline"], outcome["previous"]
-    checked = utc_now()
-    files = {}
-    if outcome["state"] == "success":
-        try:
-            previous = data_source.read(SOURCE, baseline, "data.json", [])
-            if old and old["record_count"] != len(previous):
-                raise ValueError("The previous source pair disagrees")
-            files["data.json"] = _records(outcome["rows"], previous, checked)
-        except Exception as error:
-            outcome.update(
-                state="failed", stage="format", error=type(error).__name__
-            )
+def _record(row, existing, checked, instant):
+    native = row["native"]
+    if type(native) is not int or native <= 0:
+        raise ValueError("Invalid WordPress post ID")
+    published = datetime.fromisoformat(row["date_gmt"])
+    if published.tzinfo is not None:
+        raise ValueError("Unexpected timezone in WordPress date_gmt")
+    published = published.isoformat(timespec="milliseconds") + "Z"
+    deadlines = row["deadlines"] or ()
+    deadline = deadlines[0] if len(deadlines) == 1 else None
+    record_id = f"{SOURCE}-{native}"
+    old = existing.get(record_id, {})
+    closed = row["explicitly_closed"]
+    if closed or (
+        deadlines and all(_expired(day, instant) for day in deadlines)
+    ):
+        if not old:
+            return None
+        status = "expired"
+    else:
+        if not old and len(deadlines) > 1 and all(
+            data_source.near_deadline({"deadline": day}, instant, LATEST_DAY)
+            for day in deadlines
+        ):
+            return None
+        status = "open" if deadline and row["open_evidence"] else "unknown"
+    url = row["url"]
+    terms = [tag for tag in row["tags"] if tag in _TAXONOMY]
+    summary = ", ".join(dict.fromkeys(terms))
+    if deadline:
+        closing = f"Deadline: {deadline}"
+        summary = f"{summary}. {closing}" if summary else closing
+    if not summary:
+        labels = [
+            tag for tag in row["tags"]
+            if tag in ("Bachelor", "Master", "PhD", "Conferences")
+        ]
+        summary = f"Published by {PUBLISHER} on {published[:10]}"
+        if labels:
+            summary = f"{', '.join(dict.fromkeys(labels))}. {summary}"
+    record = {
+        "id": record_id,
+        "title": row["title"],
+        "url": url,
+        "source": SOURCE,
+        "source_url": POSTS,
+        "published_at": published,
+        "summary": summary,
+        "tags": row["tags"],
+        "location": None,
+        "deadline": deadline,
+        "language": "en",
+        "category": row["categories"][0],
+        "categories": row["categories"],
+        "kind": "opportunity",
+        "host_countries": [],
+        "eligible_countries": [],
+        "publisher_country": None,
+        "status": status,
+        "classification": {
+            "method": "publisher-taxonomy-and-full-content",
+            "status": "classified",
+            "evidence": [url],
+        },
+    }
+    same = record == {
+        key: value for key, value in old.items() if key not in TIMES
+    }
+    if old:
+        record.update(
+            created_at=old["created_at"],
+            first_seen_at=old["first_seen_at"],
+            updated_at=old["updated_at"] if same else checked,
+        )
+    else:
+        record.update(
+            created_at=checked, first_seen_at=checked, updated_at=checked
+        )
+    record.update(last_seen_at=checked, last_checked_at=checked)
+    return record
+
+
+def _files(outcome, previous, checked):
+    """Format the verified subset and preserve the last full success."""
+    old = outcome["previous"]
+    if old and old["record_count"] != len(previous):
+        raise ValueError("The previous source pair disagrees")
+    records = _records(outcome, previous, checked)
     success = outcome["state"] == "success"
-    if not success and not old:
-        print("No prior successful snapshot. No source pair created.")
-        return
-    count = len(files["data.json"]) if success else old["record_count"]
     metadata = {
         "source": SOURCE,
         "display_name": PUBLISHER,
@@ -472,30 +481,39 @@ def publish(outcome):
         "inventory_scope": "complete-public-wordpress-post-archive",
         "state": outcome["state"],
         "status": "success" if success else "fail",
-        "record_count": count,
+        "record_count": len(records),
         "last_attempt_at": outcome["attempt"],
-        "last_success_at": checked if success else old["last_success_at"],
-        "last_checked_at": checked if success else old["last_checked_at"],
-        "message": f"Published {count} records"
-        if success
-        else "Last good data retained",
+        "last_success_at": checked if success else old.get("last_success_at"),
+        "last_checked_at": checked if success else old.get("last_checked_at"),
+        "message": f"Verified {len(records)} calls" if success else (
+            f"Partial refresh with {len(records)} verified calls"
+        ),
         "error": outcome.get("error"),
         "retry_at": outcome["retry_at"],
         "rate_limit_strikes": outcome["rate_limit_strikes"],
         "physical_gap_seconds": outcome["physical_gap_seconds"],
+        "quota_until": outcome["quota_until"],
+        "quota_interval": outcome["quota_interval"],
     }
     if not success:
-        metadata["failure_stage"] = outcome["stage"]
+        metadata.update(failure_stage=outcome["stage"], cursor=outcome["cursor"])
         if outcome.get("publisher_refusal"):
             metadata["publisher_refusal"] = outcome["publisher_refusal"]
-    files["metadata.json"] = metadata
-    if success:
-        revision = data_source.commit(SOURCE, baseline, files, date_zone=LATEST_DAY)
-    else:
-        revision = data_source.commit(SOURCE, baseline, files)
-    count = metadata["record_count"]
-    action = "Published" if success else "Retained"
-    print(
-        f"{action} {count} records at data-source revision {revision}",
-        flush=True,
+    return {"data.json": records, "metadata.json": metadata}
+
+
+def publish(outcome):
+    baseline = outcome["baseline"]
+    previous = data_source.read(SOURCE, baseline, "data.json", [])
+    files = _files(outcome, previous, utc_now())
+    revision = data_source.commit(
+        SOURCE, baseline, files, date_zone=LATEST_DAY,
+        partial=outcome["state"] != "success",
     )
+    if revision:
+        print(
+            f"Stored {files['metadata.json']['record_count']} records "
+            f"at data-source revision {revision}", flush=True,
+        )
+    else:
+        print("No prior snapshot or verified records to publish.", flush=True)

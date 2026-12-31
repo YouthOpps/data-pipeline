@@ -35,13 +35,21 @@ def content(record):
     return {key: value for key, value in record.items() if key not in temporal}
 
 
-def reconcile_extensions(records):
-    """Link an explicit former date to the same named award and edition."""
+def reconcile_extensions(records, old, partial):
+    """Reconcile the current awards and any verified cross-run amendments."""
     awards = {}
     changes = {}
-    for row in records:
+    prior = {row["id"]: row for row in old}
+    current = {row["id"] for row in records}
+    candidates = list(records)
+    if partial:
+        candidates.extend(
+            dict(row) for row in old
+            if row["id"] not in current and row["status"] not in ("closed", "expired")
+        )
+    for row in candidates:
         former = row.pop("_former_day", None)
-        closed = row.pop("_closed", False)
+        closed = row.pop("_closed", False) or row.get("_completed")
         title = folded(row["title"])
         award = re.search(
             r"\bpremios ([a-z ]+?)(?:['’](\d{2})|: edicao (20\d{2}))\b",
@@ -53,9 +61,27 @@ def reconcile_extensions(records):
         if former and award[2]:
             key = (name, award[2], former)
             changes.setdefault(key, set()).add(row.get("deadline"))
-        elif award[3] and row.get("deadline") and not closed:
+        elif (
+            award[3] and row.get("deadline") and not closed
+            and row["status"] != "closed"
+        ):
             key = (name, award[3][-2:], row["deadline"][5:])
             awards.setdefault(key, []).append(row)
+    if partial:
+        for key, matches in awards.items():
+            if key in changes:
+                continue
+            for row in matches:
+                previous = prior.get(row["id"])
+                if (
+                    row["id"] in current and previous
+                    and previous["status"] not in ("expired", "closed")
+                    and previous.get("deadline")
+                    and previous["deadline"] > row["deadline"]
+                    and all(previous[k] == row[k] for k in ("source", "url", "title"))
+                ):
+                    row["deadline"] = previous["deadline"]
+                    row["status"] = "unknown"
     for key, replacements in changes.items():
         matches = awards.get(key, [])
         if len(matches) != 1:
@@ -67,20 +93,27 @@ def reconcile_extensions(records):
             revised if revised and revised > original["deadline"] else None
         )
         original["status"] = "unknown"
+        if original["id"] not in current:
+            records.append(original)
 
 
-def format_records(records, old, attempt, checked):
+def format_records(records, old, attempt, checked, failures=None, *, partial=False):
     """Match unchanged IDs first, then unambiguous title or URL changes."""
     instant = datetime.fromisoformat(checked)
     today = instant.astimezone(ZoneInfo("Europe/Lisbon")).date().isoformat()
     unique = {}
+    conflicts = set()
     for record in records:
         key = record["id"]
         if key in unique and content(record) != content(unique[key]):
-            raise ValueError(f"Conflicting IPDJ identity {key}")
+            conflicts.add(key)
         unique[key] = record
-    records = list(unique.values())
-    reconcile_extensions(records)
+    if conflicts:
+        if failures is None:
+            raise ValueError("Conflicting IPDJ identities")
+        failures.append(f"{len(conflicts)} conflicting identities")
+    records = [row for key, row in unique.items() if key not in conflicts]
+    reconcile_extensions(records, old, partial or bool(conflicts))
     prior = {record["id"]: record for record in old}
 
     def slug_title(record):
@@ -184,7 +217,7 @@ def format_records(records, old, attempt, checked):
             # The writer must see the current undated closure.
             result.append(record)
             continue
-        if record["status"] == "expired" and not (before and deadline):
+        if record["status"] == "expired" and not before:
             continue
         result.append(record)
         same = content(before) == content(record)
@@ -208,11 +241,47 @@ def format_records(records, old, attempt, checked):
     return sorted(result, key=lambda record: record["id"])
 
 
-def publish(baseline, previous, attempt, state, message, timing, records=None):
-    """Keep the last complete pair when collection or formatting fails."""
+def prepare(outcome, old, checked):
+    """Keep independent verified offers even when coverage is incomplete."""
+    failures = outcome["failures"]
+    if outcome["state"] == "success" and (
+        failures or outcome["completed"] != outcome["total"]
+    ):
+        outcome.update(state="partial", message="Incomplete IPDJ coverage")
+    initial_failures = len(failures)
+    withdrawn = set(outcome["withdrawn"])
+    records = outcome["records"]
+    records.extend(
+        dict(row, status="closed") for row in old if row["url"] in withdrawn
+    )
+    try:
+        formatted = format_records(
+            records, old, outcome["attempt"], checked, failures,
+            partial=outcome["state"] != "success" or bool(failures),
+        )
+    except (ValueError, KeyError, TypeError, OverflowError) as error:
+        # Isolate a malformed article without dropping other completed ones.
+        failures.append(f"format: {type(error).__name__}")
+        formatted = []
+        for row in records:
+            try:
+                formatted.extend(format_records(
+                    [row], old, outcome["attempt"], checked, partial=True
+                ))
+            except (ValueError, KeyError, TypeError, OverflowError):
+                continue
+        counts = Counter(row["id"] for row in formatted)
+        formatted = [row for row in formatted if counts[row["id"]] == 1]
+    outcome["records"] = formatted
+    if len(failures) > initial_failures and outcome["state"] != "blocked":
+        outcome.update(state="failed", message=failures[initial_failures])
+    elif outcome["state"] == "partial" and not formatted:
+        outcome["state"] = "failed"
+
+
+def publication_metadata(previous, attempt, state, message, timing, records, cursor):
+    """Describe the formatted attempt before the writer merges the source."""
     success = state == "success"
-    if not success and not previous.get("last_success_at"):
-        return
     metadata = {
         "display_name": "IPDJ",
         "source": SOURCE_ID,
@@ -227,27 +296,33 @@ def publish(baseline, previous, attempt, state, message, timing, records=None):
         "status": "success" if success else "fail",
         "last_attempt_at": attempt,
         "last_success_at": (
-            attempt if success else previous["last_success_at"]
+            attempt if success else previous.get("last_success_at")
         ),
         "last_checked_at": utc_now(),
-        "record_count": (
-            len(records) if success else previous["record_count"]
-        ),
+        "record_count": len(records),
         "message": message,
         "error": None if success else message,
         **timing,
     }
-    files = {"metadata.json": metadata}
+    if not success and cursor:
+        metadata["detail_cursor"] = cursor
+    return metadata
+
+
+def publish(baseline, previous, attempt, state, message, timing, records, cursor):
+    """Publish verified progress and let the shared writer enforce expiry."""
+    metadata = publication_metadata(
+        previous, attempt, state, message, timing, records, cursor
+    )
+    files = {"metadata.json": metadata, "data.json": records}
     history = None
-    if success:
-        files["data.json"] = records
-        if any(row["first_seen_at"] in (RESET_ATTEMPT, attempt)
-               for row in records):
-            history = HISTORY_REVISION
+    if any(row["first_seen_at"] in (RESET_ATTEMPT, attempt)
+           for row in records):
+        history = HISTORY_REVISION
     revision = data_source.commit(
         SOURCE_ID, baseline, files, date_zone=ZoneInfo("Europe/Lisbon"),
-        history_revision=history,
+        history_revision=history, partial=state != "success",
     )
-    if success:
-        print(f"Published {metadata['record_count']} records including retention")
+    if revision:
+        print(f"Published {metadata['record_count']} records")
     return revision

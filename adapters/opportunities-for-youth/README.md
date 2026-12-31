@@ -11,21 +11,21 @@ The first request is a paced HTTPS GET of robots.txt. A missing file
 query before each content request and redirect. The bot uses
 YouthOppsBot/1.0 (+https://youthopps.org/bot/).
 
-The December 27 host scan completed after two throttles. In the
-[December 28 production run](https://github.com/YouthOpps/data-pipeline/actions/runs/52166554515)
-the first worker transferred 13 pages and the second reached page 24.
-HTTP 429 on page 25 raised the floor to five strikes and 600 seconds
-between requests. The eight-hour cooldown ended at 12:45:20.222 UTC.
-The writer retained 5,266 records. The failed run cannot supply a
-checkpoint for a later run.
-
-Each run uses the strongest applicable timing from the source and published
-metadata. Each worker observes 60 seconds of startup quiet before access.
-A normal HTTP 429 increases the current gap by 120 seconds. The fallback is
-30 minutes times two to the power of the prior strike count. Only the
-new fallback deadline is capped at epoch 253402300798. Longer
-publisher timing takes precedence. The gap applies after every response,
-including redirects and retries.
+A single collection worker uses the shared five-hour window for robots,
+inventory, articles, retries and waits. The writer runs separately after
+collection. A timed stop preserves verified posts and the next permitted
+request. The existing physical gap and strike count carry forward from
+metadata, with a minimum of 840 seconds between responses and requests. Each run
+starts with 60 seconds of quiet. HTTP 429 raises the gap by 120 seconds
+and applies the longer of publisher timing and a fallback of 30 minutes
+times two to the power of the prior strike count. The fallback alone is
+capped at epoch 253402300798. A longer active quota or Retry-After wins.
+The workflow restores its independent timing artifact before access and
+combines it with publication metadata. A failed restore stops collection
+and leaves the earlier artifact intact. A compact step output preserves
+the pinned baseline, timing and refusal separately from the inventory.
+If the inventory cannot be read, the writer still cleans expired entries
+and records the failure or refusal with the preserved restrictions.
 
 A current refusal stops the run. A login requirement, challenge or explicit
 publisher restriction remains binding while active. A later authorized run
@@ -41,63 +41,24 @@ made zero publisher requests.
 The publisher advertised its [WordPress API](https://opportunitiesforyouth.org/wp-json/)
 in October 2026. The ten-item RSS feed cannot cover older calls, edits and
 removals.
-The collector reads all categories once and all public posts,
-100 per page, with posts ordered by ascending native ID. Category partitions
-can overlap and omit uncategorized posts. Both inventories
-require complete pages and unique IDs. A surplus identical copy on one page
-counts once. Conflicting copies or too few distinct posts leave a coverage
-gap. Appended posts can increase the total
-when strictly increasing IDs reconcile with the terminal count. If a
-recovery response extends a partial final page, the collector rechecks
-that page. A complete page advertising fewer posts can signal a removal
-and shifted offsets. The collector keeps that page, reads the remaining
-pages and rechecks earlier offsets against the new inventory. Overlapping
-IDs leave a gap. Missing pages
-or articles invalidate the scan. Edits that preserve counts can occur during
-a crawl.
+The collector requests all WordPress categories and public posts, 100 per
+page, in descending native ID order. Higher IDs generally surface recent
+posts first. Neither IDs, publication dates nor modification dates establish
+application deadline order. The API does not expose a complete deadline
+sort, so every page remains eligible, including older edited or undated calls.
+Category partitions can overlap and omit uncategorized posts.
 
-Up to seven serial jobs share one scan. Each job reserves five minutes
-of the hosted six-hour allowance for handoff. The first step records the
-start before checkout, setup and restore. If a persisted cooldown reaches
-or exceeds the first job's remaining collection time, a fresh scan ends
-with a metadata-only failure before requesting robots.txt. This avoids
-booking idle jobs for a 32-hour hold when there are no pages to transfer.
-The next scheduled run reassesses the same deadline, strikes, gap and
-refusal state. During an ongoing scan a long cooldown can span jobs.
-A worker that cannot reach the deadline waits within its allowance
-and transfers the same absolute retry time and verified boundary without
-contacting the publisher. If the remaining jobs cannot cover the delay,
-the run fails promptly and retains the timing. The next eligible worker
-checks robots before resuming the affected page. If a hosted job must defer
-an article request, the next job replays
-only the unfinished page. A missing posts page or transient request failure
-leaves a gap once WordPress has supplied the inventory size. This includes
-article failures on page one. A malformed post or invalid article link
-leaves the page pending. The collector checks the link before any article
-request and finishes other permitted articles
-and known pages before one paced recovery pass. A failed recovery leaves
-the gap visible while later gaps are checked. Any unresolved gap prevents
-publication. A one-day production artifact carries
-the source
-baseline, taxonomy, verified IDs, exclusions, compact opportunity facts,
-cursor and pacing. The run, attempt, revision and part must match. Article
-text and credentials stay out of the handoff. Before upload, each worker
-reports its timing, refusal state and baseline as a compact job output.
-The writer uses that output for metadata alone if a transfer fails.
-A failed transfer or incomplete page cannot authorize publication. A
-complete empty response requires zero
-posts and zero pages on the initial request. A separate writer evaluates
-expiry at
-the final check and publishes only a complete inventory. If all jobs are
-exhausted, the writer preserves the previous records and updates failure
-metadata. A later run starts a new inventory using the retained timing.
-
-For the observed 63-page archive, a new throttle on page 25 would add
-a 16-hour fallback and raise the gap to 720 seconds. The first 24 pages
-at 600 seconds and the remaining 39 at 720 seconds require about 28 hours
-including the wait, before extra robots checks, article requests and
-response times. Seven jobs provide up to 41 hours and 25 minutes of
-collection time. Further throttles can exceed that capacity.
+The first page and live pagination headers are checked each run. A rolling
+cursor then advances through the remaining pages, revisiting older pages on
+subsequent passes. Failed pages are queued for a paced recovery pass. A
+failed article leaves its page pending while other verified posts remain
+eligible for publication. For a page interrupted during canonical article
+reads, the cursor keeps only the resolved fallback IDs and modification
+timestamps for that page. Unchanged articles can be skipped during that
+resumption. A complete pass clears the cursor. The cursor is a scheduling
+hint, and changed offsets can cause rechecks or omissions until the next
+pass. Only a single run covering every page with consistent totals, unique
+ordered IDs and resolved categories and posts can report full success.
 
 Protected posts are excluded without requesting their articles. The
 collector requires participation evidence in the rendered post. For an
@@ -135,23 +96,31 @@ conference tags when present. A policy topic or a link to terms alone does
 not exclude a call.
 The source links to the original article and credits Opportunities for Youth.
 
-A complete scan passes the inventory to the shared writer for atomic publication.
-A previously published call with one confirmed elapsed deadline enters the
-history step as expired, even if its earlier record had no deadline. The writer
-also receives explicitly closed calls with their confirmed deadline, even
-when that deadline is still ahead. If the article supplies no closing bound,
-the prior verified deadline applies. An unresolved revision on a previously
-published closure preserves the prior pair until the deadline can be resolved.
-A renewed call uses its current evidence.
-The writer retains expired records for six calendar months from the closing instant
-or the end of the UTC−12 closing day. Cleanup requires a successful scan.
-An extension uses the new deadline. Previously unseen expired calls stay out
-of the snapshot. The publication count includes retained history.
+The shared writer applies the closing instant or the end of the UTC−12
+calendar day at publication. It removes elapsed deadlines and confirmed
+closures immediately, including old expired rows. An explicit closure
+removes the prior entry even without a date. A renewed call uses the new
+evidence. Unknown dates remain eligible. A new call due today or in the
+next three calendar days is withheld. For multiple resolved deadlines, a
+new call needs at least one closing bound beyond that window. Previously published calls remain
+eligible through their actual deadline.
 
-IDs use `opportunities-for-youth-<post ID>`. Prior colon IDs
-are recognized only on snapshot reads. Matching records retain creation and
+Partial attempts merge verified calls with unseen unexpired records. Missing
+pages do not imply closure. Even a zero-progress attempt cleans confirmed
+expiries. Incomplete outcomes retain the previous full-success and check
+times and preserve the cursor and timing. A gap or time limit with verified
+work reports partial. Zero progress and actual errors report failed.
+A refusal reports blocked even after progress. All three use status fail
+and the Action exits unsuccessfully after publication. Only complete
+coverage reports success.
+
+New IDs use `opportunities-for-youth-<post ID>`. A refreshed legacy colon
+ID is normally retired under its exact stored key and the active record
+uses the URL-safe ID.
+For a near-due legacy call, the writer receives the verified update under
+the stored ID so an earlier deadline cannot remove an extended call.
+Confirmed canonical HTTP 410 removals use the stored ID even on partial
+attempts. Matching records retain creation and
 first-seen timestamps. Separately published posts can describe the same call
 without a demonstrated canonical relationship. Each retains its native ID and
-URL. A blocked or failed attempt writes only metadata for
-an existing successful pair, preserving the previous success and check times.
-The Action exits unsuccessfully and reports the reason.
+URL.

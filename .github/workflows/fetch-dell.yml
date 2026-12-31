@@ -25,7 +25,6 @@ jobs:
       github.repository == 'YouthOpps/data-pipeline' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -33,9 +32,7 @@ jobs:
           python-version: '3.12'
       - name: Check access, robots and collect Dell inventory
         id: collect
-        run: |
-          export DELL_JOB_END=$(($(date +%s) + 6 * 3600 - 300))
-          python -B -m adapters.dell.main collect
+        run: python -B -m adapters.dell.main collect
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Preserve publisher timing
@@ -47,6 +44,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Authenticate source-only publication
+        if: always() && steps.collect.outputs.payload == 'ready'
         id: token
         uses: actions/create-github-app-token@v2
         with:
@@ -56,6 +54,7 @@ jobs:
           repositories: data-source
           permission-contents: write
       - name: Format and publish Dell vacancies
+        if: always() && steps.token.outcome == 'success'
         run: python -B -m adapters.dell.main publish
         env:
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
