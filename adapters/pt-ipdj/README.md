@@ -17,7 +17,9 @@ tags and dates. The public listing uses the pagina parameter. Follow every
 page to the advertised total and check for duplicate slugs. Read the
 deduplicated candidate details for eligibility, grouped offers and deadlines.
 
-Exclude reports, explicit closures and completed events. Use the news date
+Exclude results and recaps without a new invitation, explicit closures and
+completed events. An audience description or past application count does
+not establish a new offer. Use the news date
 or article publication metadata when available. Resolve yearless application
 dates against explicit application dates first. Leave conflicting edition
 and notice years unknown unless the intake establishes a year transition.
