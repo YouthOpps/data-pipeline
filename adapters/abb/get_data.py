@@ -2,28 +2,26 @@
 
 import gzip
 import html
-from html.parser import HTMLParser
-from http.client import HTTPException
+import html.parser
+import http.client
 import json
 import re
 import ssl
 import time
 import xml.etree.ElementTree as ET
-from urllib.error import HTTPError
-from urllib.parse import quote, unquote, urlsplit
-from urllib.request import Request
+import urllib.error
+import urllib.parse
+import urllib.request
 import zlib
 
-from common.http_access import Client, USER_AGENT
-from common.rate_limit import RateLimit
-from common.robots import Blocked
+from common import http_access, rate_limit, robots
 
 HOST = "careers.abb"
 SOURCE_URL = f"https://{HOST}/us/en/sitemap_index.xml"
 WEBSITE_URL = f"https://{HOST}/us/en/abb-discovery"
 
 
-class AccessMessage(HTMLParser):
+class AccessMessage(html.parser.HTMLParser):
     """Check visible publisher interstitials, ignoring templates and scripts."""
 
     def __init__(self):
@@ -63,14 +61,14 @@ def challenge(body, status):
         text, re.I)
 
 
-class Pacing(RateLimit):
+class Pacing(rate_limit.RateLimit):
     """Retain ABB's completion gaps even when additional quotas apply."""
 
     physical_gap = 12.2
     inventory_gap = 30
     inventory_at = 0
 
-    def wait(self, inventory):
+    def wait(self, inventory, timeout=90):
         self.robots_delay = max(self.robots_delay, self.physical_gap)
         if inventory:
             self.retry_at = max(self.retry_at, self.inventory_at)
@@ -78,7 +76,7 @@ class Pacing(RateLimit):
             self.retry_at = max(
                 self.retry_at, time.time() + self.starts[0] + 60
                 - time.monotonic())
-        super().wait(inventory)
+        super().wait(inventory, timeout)
 
     def complete(self, inventory, transport_error=False):
         super().complete(inventory, transport_error)
@@ -101,7 +99,7 @@ class JobUnavailable(Exception):
 
 def check_job_response(key, url, status, headers, body):
     """Verify the final job identity before interpreting any page state."""
-    match = JOB_PATH.fullmatch(urlsplit(url).path)
+    match = JOB_PATH.fullmatch(urllib.parse.urlsplit(url).path)
     if not match or match[1] != key:
         raise ValueError(f"Redirected to another ABB job for {key}")
     if status == 200:
@@ -117,15 +115,13 @@ def check_job_response(key, url, status, headers, body):
         raise JobUnavailable("closed")
 
 
-class Careers(Client):
+class Careers(http_access.Client):
     """Inspect error bodies before retrying only safe, completed responses."""
 
     def __init__(self):
         super().__init__(WEBSITE_URL)
         self.requested_job = None
         self.limiter = Pacing()
-        # The shared wait must fit the remaining Actions job window.
-        self.limiter.collect_until = time.monotonic() + 6 * 3600
 
     def check_robots(self, response):
         super().check_robots(response)
@@ -143,19 +139,20 @@ class Careers(Client):
             self.requested_job = None
 
     def _request(self, url, inventory):
-        path = urlsplit(url).path
+        path = urllib.parse.urlsplit(url).path
         if re.search(r"/(?:login|sign-in|apply|account)(?:/|$)", path, re.I):
-            raise Blocked("ABB requires login or an application route")
-        request = Request(url, headers={"User-Agent": USER_AGENT})
+            raise robots.Blocked("ABB requires login or an application route")
+        request = urllib.request.Request(
+            url, headers={"User-Agent": http_access.USER_AGENT})
         for attempt in range(2):
             self.limiter.wait(inventory)
             print("GET", path, attempt + 1, flush=True)
             try:
                 try:
                     response = self.opener.open(request, timeout=90)
-                except HTTPError as error:
+                except urllib.error.HTTPError as error:
                     response = error
-                except (OSError, HTTPException) as error:
+                except (OSError, http.client.HTTPException) as error:
                     self.limiter.physical_gap = max(
                         self.limiter.physical_gap,
                         min(60, self.limiter.physical_gap * 2))
@@ -180,7 +177,7 @@ class Careers(Client):
                     print("HTTP", status, path, flush=True)
                     mitigated = headers.get("cf-mitigated", "").lower()
                     if status in (401, 403, 451) or mitigated == "challenge":
-                        raise Blocked(
+                        raise robots.Blocked(
                             f"Publisher refused {path} (HTTP {status})")
                     body = response.read()
                     if headers.get("Content-Length") and len(body) != int(
@@ -190,9 +187,10 @@ class Careers(Client):
                         try:
                             body = gzip.decompress(body)
                         except (EOFError, zlib.error) as error:
-                            raise ValueError(f"Invalid gzip at {path}") from error
+                            raise ValueError(
+                                f"Invalid gzip at {path}") from error
                     if challenge(body, status):
-                        raise Blocked(f"Publisher challenge at {path}")
+                        raise robots.Blocked(f"Publisher challenge at {path}")
                     if self.requested_job and status in (200, 404, 410):
                         check_job_response(
                             self.requested_job, url, status, headers, body)
@@ -243,17 +241,17 @@ def canonical_job(url):
     if not isinstance(url, str) or re.search(
             r"[\x00-\x1f\x7f?#\\]|%(?![0-9a-fA-F]{2})", url):
         raise ValueError("Unexpected ABB job URL")
-    route = urlsplit(url)
+    route = urllib.parse.urlsplit(url)
     match = JOB_PATH.fullmatch(route.path)
     if (route.scheme != "https" or route.netloc != HOST or not match
             or route.query or route.fragment):
         raise ValueError("Unexpected ABB job URL")
-    return match[1], quote(url, safe="/%:@!$&'()*+,;=-._~")
+    return match[1], urllib.parse.quote(url, safe="/%:@!$&'()*+,;=-._~")
 
 
 def discovery(value):
-    return bool(re.search(r"\bdiscovery\b", unquote(value).replace("_", " "),
-                          re.I))
+    slug = urllib.parse.unquote(value).replace("_", " ")
+    return bool(re.search(r"\bdiscovery\b", slug, re.I))
 
 
 def inventory(documents, errors):
@@ -267,7 +265,7 @@ def inventory(documents, errors):
         for url in entries:
             urls.add(url)
             try:
-                route = urlsplit(url)
+                route = urllib.parse.urlsplit(url)
                 if not route.scheme or not route.hostname:
                     raise ValueError("Invalid ABB sitemap URL")
                 if not route.path.startswith("/us/en/job/"):
@@ -289,7 +287,8 @@ def candidate_jobs(jobs, previous=()):
     for key, addresses in jobs.items():
         preferred = None
         for address in sorted(addresses):
-            slug = unquote(urlsplit(address).path).replace("_", " ")
+            path = urllib.parse.urlsplit(address).path
+            slug = urllib.parse.unquote(path).replace("_", " ")
             if key in known or discovery(slug) or re.search(
                     r"\b(?:rotation\w*|graduate|trainee|cohort|early-career|"
                     r"early-talent|track)\b", slug, re.I):
@@ -300,9 +299,13 @@ def candidate_jobs(jobs, previous=()):
     return candidates
 
 
-def fetch_documents(client, candidates, errors, inventory=False):
-    documents = {}
+def fetch_documents(client, candidates, errors, inventory=False,
+                    documents=None, window=None, all_aliases=True):
+    if documents is None:
+        documents = {}
     for key, urls in candidates.items():
+        if window is not None:
+            window.check()
         gone = 0
         for url in urls:
             try:
@@ -315,24 +318,21 @@ def fetch_documents(client, candidates, errors, inventory=False):
                     documents[key] = (None, "noindex")
                     break
                 gone += 1
-            except Blocked:
+            except (robots.Blocked, rate_limit.CollectionStopped):
                 raise
-            except (OSError, HTTPException, RuntimeError, ValueError,
-                    KeyError, TypeError) as error:
-                if client.limiter.retry_at + 90 > (
-                        time.time() + client.limiter.collect_until
-                        - time.monotonic()):
-                    raise
-                print(key, type(error).__name__)
+            except (OSError, http.client.HTTPException, RuntimeError,
+                    ValueError, TypeError, AttributeError,
+                    OverflowError, RecursionError, LookupError) as error:
+                print(urllib.parse.urlsplit(url).path, type(error).__name__)
         else:
-            if gone == len(urls):
+            if all_aliases and gone == len(urls):
                 documents[key] = ({"closed": True}, "closed")
             else:
                 errors.append(f"Unavailable ABB document {key}")
     return documents
 
 
-class RobotsMarkup(HTMLParser):
+class RobotsMarkup(html.parser.HTMLParser):
     """Read HTML indexing directives without requiring valid job data."""
 
     def __init__(self):
@@ -434,21 +434,22 @@ def parse_detail(key, document, headers):
         r"<[^>]*>", " ", html.unescape(posting["description"]))).split())
     if not text:
         raise ValueError(f"Missing description for {key}")
-    deadline = re.search(
-        r"\b(?:apply by|application deadline|applications close|"
-        r"closing date)\s*:?\s*(\d{4}-\d{2}-\d{2}"
-        r"(?:T\d{2}:\d{2}(?::\d{2})?(?:Z|[+-]\d{2}:\d{2}))?)\b",
-        text, re.I)
     if closed or re.search(
             r"applications (?:are closed|have closed)|"
             r"(?:role|position) (?:has been filled|is no longer open)",
             text, re.I):
-        return {
-            "closed": True,
-            "deadline": deadline[1] if deadline else None,
-        }, "closed"
+        return {"closed": True}, "closed"
+    deadlines = set(re.findall(
+        r"\b(?:apply by|application deadline|applications close|"
+        r"closing date)\s*:?\s*(\d{4}-\d{2}-\d{2}"
+        r"(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?"
+        r"(?:Z|[+-]\d{2}:\d{2}))?)\b",
+        text, re.I))
+    if len(deadlines) > 1:
+        raise ValueError(f"Conflicting ABB deadlines for {key}")
+    deadline = next(iter(deadlines), None)
     if deadline:
-        posting["deadline"] = deadline[1]
+        posting["deadline"] = deadline
     if not discovery(title) and not re.search(
             r"\b(?:ABB Discovery|discovery (?:early talent |graduate )?"
             r"(?:program|track|rotation))\b",
@@ -482,10 +483,9 @@ def parse_detail(key, document, headers):
                 location="; ".join(sorted(locations))), "US opening"
 
 
-def reconcile(candidates, documents):
+def reconcile(documents):
     postings = {}
-    for key in candidates:
-        posting, reason = documents[key]
+    for key, (posting, reason) in documents.items():
         print(key, reason)
         if reason in {"closed", "noindex", "US opening"}:
             postings[key] = posting
@@ -503,18 +503,46 @@ def check_inventory(candidates, confirmed, documents, errors):
             if key not in documents and confirmed.get(key) == urls}
 
 
-def get_data(client, previous=()):
+def get_data(client, previous=(), *, documents=None, window=None):
+    if documents is None:
+        documents = {}
+    if window is not None:
+        window.check()
     client.check_robots(client.check_access())
     errors = []
     pages = collect_catalog(client, client.get(SOURCE_URL, True)[0], errors)
     candidates = candidate_jobs(inventory(pages, errors), previous)
-    documents = fetch_documents(client, candidates, [])
+    # A missing partition can hide another live alias of a 410 URL.
+    fetch_documents(client, candidates, [], documents=documents,
+                    window=window, all_aliases=not errors)
+    if window is not None:
+        window.check()
     closing = collect_catalog(client, client.get(SOURCE_URL, True)[0], errors)
     if pages.keys() != closing.keys():
         errors.append("ABB sitemap partitions changed")
     confirmed = candidate_jobs(inventory(closing, errors), previous)
     retry = check_inventory(candidates, confirmed, documents, errors)
-    documents.update(fetch_documents(client, retry, errors))
+    for key in documents.keys() & confirmed.keys():
+        if candidates[key] != confirmed[key]:
+            del documents[key]
+    fetch_documents(client, retry, errors, documents=documents,
+                    window=window, all_aliases=not errors)
+    # A missing sitemap entry alone cannot establish withdrawal.
+    missing = {}
+    for row in previous:
+        key = row["id"].removeprefix("abb-")
+        if key in candidates or key in confirmed:
+            continue
+        try:
+            native, url = canonical_job(row["url"])
+            if native != key:
+                raise ValueError("Stored ABB identity mismatch")
+        except (KeyError, ValueError):
+            errors.append(f"Invalid stored ABB URL for {key}")
+            continue
+        missing[key] = (url,)
+    fetch_documents(client, missing, errors, documents=documents,
+                    window=window, all_aliases=not errors)
     if errors:
         raise RuntimeError(f"Incomplete ABB scan ({len(errors)}): {errors[0]}")
-    return reconcile(candidates, documents)
+    return reconcile(documents)

@@ -39,7 +39,7 @@ jobs:
         env:
           ABB_TIMING: ${{ runner.temp }}/timing.json
       - name: Preserve publisher timing
-        if: always() && steps.collect.outputs.ready == 'true'
+        if: always() && steps.collect.outputs.timing == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: abb-careers-timing
