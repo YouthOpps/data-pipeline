@@ -51,9 +51,9 @@ def superseded(record, before):
     old = before.get("deadline")
     new = record["deadline"]
     closed = record["status"] == "closed"
-    if closed and before and record["url"] != before.get("url"):
-        return True
-    if old and not closed:
+    if closed:
+        return bool(before) and record["url"] != before.get("url")
+    if old:
         try:
             if not new or closing_time(new) < closing_time(old):
                 return True

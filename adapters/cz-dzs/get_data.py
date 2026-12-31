@@ -930,13 +930,36 @@ def delegated_record(url, root, owner):
     return record
 
 
+def grant_terms(record):
+    """Compare grant content independently of collection time and call URL."""
+    timestamps = {"created_at", "updated_at", "first_seen_at",
+                  "last_seen_at", "last_checked_at"}
+    terms = {key: value for key, value in record.items()
+             if key not in timestamps}
+    classification = record["classification"]
+    evidence = sorted(line for line in classification["evidence"]
+                      if not line.startswith("Call timeline: "))
+    terms["classification"] = dict(classification, evidence=evidence)
+    return terms
+
+
 def add_record(records, record, gaps):
     key = record["id"]
-    if key in records and records[key] != record:
-        records[key] = None
-        gaps.append(f"Conflicting DZS identity: {key}")
-    else:
+    if key not in records:
         records[key] = record
+        return
+    previous = records[key]
+    if previous is None or previous == record:
+        return
+    if (record["category"] == "grants"
+            and grant_terms(previous) == grant_terms(record)):
+        evidence = previous["classification"]["evidence"]
+        for line in record["classification"]["evidence"]:
+            if line not in evidence:
+                evidence.append(line)
+        return
+    records[key] = None
+    gaps.append(f"Conflicting DZS identity: {key}")
 
 
 def enrich(parent, provider, url):
