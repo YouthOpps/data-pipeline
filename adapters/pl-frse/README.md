@@ -20,8 +20,10 @@ eligibility. Preserve attribution, supporting links and material digests.
 PDF-only terms remain unverified.
 
 Read every advertised page of the public news index using the website's
-history parameters. The December 28 host pass reconciled 2,498 unique
-article links on 209 pages. The public listing script returns the same
+history parameters. News dates describe publication and the calendar groups
+events by month. Neither route guarantees descending application deadlines
+or a position for unknown deadlines. Scan all pages for renewals.
+The public listing script returns the same
 kind of HTML cards inside JSON. No complete API or feed was advertised.
 Cards carry titles, dates and categories. Check every headline, including
 duplicate cards, and fetch each selected URL once through the detail queue.
@@ -65,9 +67,8 @@ directory. Read the child separately. Exclude child cards and standalone
 action links from the directory's own application evidence and dates. Use
 the full programme content when attaching supporting information. If every
 application window on a directory has elapsed, use the latest closing for
-expiry and retention. An explicit renewal starts a new application window.
-Other unresolved
-details fail the refresh and preserve the previous pair.
+expiry. An explicit renewal starts a new application window.
+Other unresolved details leave the refresh incomplete.
 
 Eligibility and dates available only in PDFs or external forms remain
 unverified.
@@ -89,8 +90,10 @@ Unknown deadlines stay unknown. Retain the original deadline for confirmed
 early closures when the publisher removes it. Forward newly established or
 corrected elapsed deadlines for previously published records with expired
 status.
-Shared publication handles six calendar months of retention from the
-deadline. Merge matching news and calendar notices
+Shared publication removes elapsed deadlines and confirmed closures on
+every attempt. New calls due today or within the next three Warsaw calendar
+days are excluded. Existing calls stay until actual expiry.
+Merge matching news and calendar notices
 when the title, slug and registration links agree. Keep the earliest
 published identity. For multi-session events use the last registration
 date. Exclude completed events based on attendance evidence. Project
@@ -101,5 +104,11 @@ budget, including redirects and retries. The default gaps are 12.2 seconds
 after a response and 30 seconds between inventory pages, with at most five
 starts per minute. Respect stronger publisher delays and current refusals.
 Restore timing from the main workflow backup and published metadata. Save
-timing before publication. Incomplete scans preserve the last successful
-data and success timestamp. Successful runs replace the source pair atomically.
+timing before publication. The single collection worker uses the shared
+five-hour window from client creation through the last request. If timing
+restoration fails, skip publisher access, preserve the backup and submit
+an empty partial refresh for expiry cleanup. On interruption,
+format downloaded details and submit verified records and closures. Incomplete
+scans preserve unseen unexpired records and the last full success timestamp.
+The Action reports the failure or refusal after publication. Complete scans
+replace the source pair atomically.
