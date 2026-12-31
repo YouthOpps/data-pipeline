@@ -10,7 +10,6 @@ from http.client import HTTPException, IncompleteRead
 from zoneinfo import ZoneInfo
 from http.cookies import SimpleCookie
 import json
-import os
 import re
 import ssl
 import sys
@@ -391,11 +390,6 @@ class Publisher:
         self.client = Client(SOURCE_URL)
         self.limit = self.client.limiter
         apply(self.limit, *timing)
-        # Leave time for publication and timing export on the six-hour runner.
-        self.limit.collect_until = (
-            time.monotonic() + 6 * 3600 - 120
-            if os.getenv("GITHUB_ACTIONS") == "true" else float("inf")
-        )
         self.rules = {}
         self.last = 0
 
@@ -412,7 +406,7 @@ class Publisher:
                 limit.retry_at = max(
                     limit.retry_at, getattr(limit, "inventory_at", 0)
                     + getattr(limit, "inventory_gap", 30))
-            limit.wait(inventory)
+            limit.wait(inventory, timeout=90)
             try:
                 try:
                     response = self.client.opener.open(request, timeout=90)
@@ -505,8 +499,7 @@ class Publisher:
             if robots and status in (204, 404, 410):
                 return status, fields, b""
             if status != 200:
-                if not robots and (status in _TRANSIENT_HTTP
-                                   or status in (404, 410)):
+                if not robots and status != 429:
                     raise ResourceFailure(
                         f"HTTP {status} {parts.path}", "fetch", status)
                 raise AdapterError(
@@ -538,7 +531,7 @@ def document_root(text, complete=True):
             r"checking your browser|verify you are human",
             title,
     ):
-        raise AdapterError("Publisher access challenge", "access")
+        raise Blocked("Publisher access challenge")
     return root
 
 
@@ -689,7 +682,7 @@ def content_anchors(root):
 
 def link_pairs(root, url):
     for node in content_anchors(root):
-        href = node.attrs.get("href", "")
+        href = node.attrs.get("href") or ""
         if not href:
             continue
         link = discovered_link(url, href)
@@ -1557,11 +1550,12 @@ def historical_rules(url, parents, pages, previous, catalogues, supporting):
     return True
 
 
-def read_pages(previous):
+def read_pages(previous, inventory):
     """Read all catalogue pages and discovered call details."""
     known_news = known_news_candidates(previous)
     prior_urls = {public_url(item["url"]) for item in previous}
-    pages, candidates, catalogues, supporting = {}, {}, [], {}
+    pages, eligible, catalogues, supporting, alternatives = inventory
+    candidates = {}
 
     referrers = {}
     contest_cards = set()
@@ -1583,7 +1577,8 @@ def read_pages(previous):
             try:
                 root, links = read_calendar(gaps)
             except AdapterError as error:
-                if error.stage != "parse":
+                if (error.stage != "parse"
+                        and not isinstance(error, ResourceFailure)):
                     raise
                 gaps.append(f"Calendar directory: {error}")
                 continue
@@ -1623,6 +1618,8 @@ def read_pages(previous):
                     pairs = list(link_pairs(card, url))
                     links = sorted({urllib.parse.urldefrag(link).url
                                     for _, link in pairs})
+                    if not links:
+                        gaps.append(card_label + ": missing URL")
                     if len(titles) != 1 or not all(titles):
                         gaps.append(card_label + ": missing or ambiguous title")
                     else:
@@ -1652,7 +1649,9 @@ def read_pages(previous):
             else:
                 links = set()
                 for node in content_anchors(main):
-                    href = node.attrs.get("href", "")
+                    href = node.attrs.get("href") or ""
+                    if not href and node.text():
+                        gaps.append(label + ": missing detail URL")
                     if href.startswith("/" + slug + "/"):
                         target = selected_target(
                             href, discovered_link(url, href), gaps, label)
@@ -1676,7 +1675,7 @@ def read_pages(previous):
     homepage = inventory_page(gaps, read, SOURCE_URL)
     recommendations = content_anchors(homepage) if homepage is not None else ()
     for node in recommendations:
-        href = node.attrs.get("href", "")
+        href = node.attrs.get("href") or ""
         if href.startswith("/aktualnosci/") and _CALL_WORDS.search(
                 node.text()):
             target = selected_target(
@@ -1722,21 +1721,26 @@ def read_pages(previous):
             gaps.append("Unverified news route: "
                         + urllib.parse.urlsplit(url).path)
             continue
-        if cached:
-            continue
         mains = nodes(root, "main")
         if len(mains) != 1:
             gaps.append("Invalid detail layout: "
                         + urllib.parse.urlsplit(url).path)
+            continue
+        eligible[url] = candidates[url]
+        if cached:
             continue
         main = mains[0]
         path = urllib.parse.urlsplit(url).path
         for node in content_anchors(main):
             href = node.attrs.get("href", "")
             if not href:
+                if _CALL_WORDS.search(node.text()):
+                    gaps.append(path + ": missing detail URL")
                 continue
             link = discovered_link(url, href)
             if not link:
+                if _CALL_WORDS.search(node.text()):
+                    gaps.append(path + ": invalid detail URL")
                 continue
             parsed = urllib.parse.urlsplit(link)
             if "https://" + parsed.netloc not in ROBOTS_ORIGINS:
@@ -1765,9 +1769,7 @@ def read_pages(previous):
                 pending.append(clean)
             discovered(clean, candidates[url], url)
     inventory_page(gaps, read, "https://erasmusplus.org.pl/dokumenty")
-    if gaps:
-        raise AdapterError("Unresolved requests: " + ", ".join(gaps), "fetch")
-    alternatives = {}
+
     for rules, error in unresolved.items():
         parents = referrers.get(rules, set())
         try:
@@ -1783,7 +1785,6 @@ def read_pages(previous):
         if historical:
             print("Historical edition:", urllib.parse.urlsplit(rules).path,
                   file=sys.stderr)
-            del candidates[rules]
             for parent in parents:
                 supporting.get(parent, set()).discard(rules)
             continue
@@ -1796,7 +1797,6 @@ def read_pages(previous):
         if not overview:
             gaps.append(str(error))
             continue
-        del candidates[rules]
         alternatives[overview] = rules
         supporting.get(overview, set()).discard(rules)
         print("Verified official award overview for missing rules: " +
@@ -1804,7 +1804,6 @@ def read_pages(previous):
               file=sys.stderr)
     if gaps:
         raise AdapterError("Unresolved requests: " + ", ".join(gaps), "fetch")
-    return pages, candidates, catalogues, supporting, alternatives
 
 
 def detail_content(root, url="", *, supporting=False):
@@ -2235,7 +2234,7 @@ def competition_evidence(content, title):
                 or current_invitation(title, text))
 
 
-def parse_inventory(pages, previous):
+def parse_inventory(pages, previous, verified):
     documents, candidates, catalogues, supporting, alternatives = pages
     prior_urls = {item["url"] for item in previous}
     prior_records = {item["id"]: item for item in previous}
@@ -2257,239 +2256,254 @@ def parse_inventory(pages, previous):
                                     if is_rules_page(link) and link not in notices)
     layouts = []
     for url in sorted(candidates, key=lambda value: (value in ALIASES, value)):
-        category = candidates[url]
-        root = documents[url]
-        if (url in supporting_pages or
-                (url in attachments and is_rules_page(url)
-                 and url not in card_links)):
-            excluded.append(
-                (url, "supporting catalogue or rules, not another call"))
-            continue
-        if url in alternatives:
-            content = detail_content(root, url)
-            if _NOMINATION_ONLY.search(content.text()):
-                excluded.append((url, "publisher explicitly requires nomination"))
-                continue
-            title = one([title for title, links, _ in catalogues
-                         if alternatives[url] in links], "award catalogue title")
-            record = record_from_content(url, title, content, category)
-            record["kind"] = "programme-overview"
-            if record["status"] != "expired":
-                record["status"] = "unknown"
-            record["limitations"].append(
-                "The organiser describes self-application. The catalogue "
-                "rules page "
-                "is unavailable; an open round and its current terms are "
-                "unverified.")
-            records[record["id"]] = record
-            continue
-        if category == "jobs" and url == SOURCE_URL + "praca-w-frse":
-            boxes = nodes(root, class_name="module_faq_box")
-            references = set()
-            for box in boxes:
-                found = sorted(
-                    set(re.findall(r"\bFRSE/\d+/\d{4}\b", box.text())))
-                if not found:
-                    continue
-                reference = one(found, "job reference")
-                if reference in references:
-                    raise AdapterError("Repeated job reference")
-                references.add(reference)
-                title_nodes = nodes(box, class_name="title")
-                title = one(title_nodes, "job title").text()
-                record = record_from_content(url, title, box, category,
-                                             reference)
-                records[record["id"]] = record
-            if not references:
-                raise AdapterError("No current recruitment references")
-            continue
         try:
-            if url in directories:
-                main = programme_content(root, url)
-                content = directory_application(main, url, directories[url])
-            else:
+            category = candidates[url]
+            root = documents[url]
+            if (url in supporting_pages or
+                    (url in attachments and is_rules_page(url)
+                     and url not in card_links)):
+                excluded.append(
+                    (url, "supporting catalogue or rules, not another call"))
+                continue
+            if url in alternatives:
                 content = detail_content(root, url)
-        except AdapterError as error:
-            layouts.append(str(error))
-            continue
-        text = content.text()
-        if _NOMINATION_ONLY.search(text):
-            excluded.append((url, "publisher explicitly requires nomination"))
-            continue
-        is_news = (url.startswith(SOURCE_URL + "aktualnosci/")
-                   or bool(nodes(root, class_name="news_details")))
-        if is_news:
+                if _NOMINATION_ONLY.search(content.text()):
+                    excluded.append((url, "publisher explicitly requires nomination"))
+                    continue
+                title = one([title for title, links, _ in catalogues
+                             if alternatives[url] in links], "award catalogue title")
+                record = record_from_content(url, title, content, category)
+                record["kind"] = "programme-overview"
+                if record["status"] != "expired":
+                    record["status"] = "unknown"
+                record["limitations"].append(
+                    "The organiser describes self-application. The catalogue "
+                    "rules page "
+                    "is unavailable; an open round and its current terms are "
+                    "unverified.")
+                records[record["id"]] = record
+                continue
+            if category == "jobs" and url == SOURCE_URL + "praca-w-frse":
+                boxes = nodes(root, class_name="module_faq_box")
+                references = set()
+                for box in boxes:
+                    found = sorted(
+                        set(re.findall(r"\bFRSE/\d+/\d{4}\b", box.text())))
+                    if not found:
+                        continue
+                    reference = one(found, "job reference")
+                    if reference in references:
+                        raise AdapterError("Repeated job reference")
+                    references.add(reference)
+                    title_nodes = nodes(box, class_name="title")
+                    title = one(title_nodes, "job title").text()
+                    record = record_from_content(url, title, box, category,
+                                                 reference)
+                    records[record["id"]] = record
+                if not references:
+                    raise AdapterError("No current recruitment references")
+                continue
             try:
-                title = news_heading(content, url)
+                if url in directories:
+                    main = programme_content(root, url)
+                    content = directory_application(main, url, directories[url])
+                else:
+                    content = detail_content(root, url)
             except AdapterError as error:
                 layouts.append(str(error))
                 continue
-        else:
-            specialized = any(nodes(root, class_name=name)
-                              for name in ("financing_details", "events_details"))
-            titles = (nodes(content, "h2") if specialized or is_rules_page(url)
-                      else nodes(root, "h1"))
-            if not titles and is_rules_page(url):
-                titles = nodes(root, "h1")
-            if not titles and url in directories:
-                titles = nodes(content, "h2")
-            if titles and titles[0].text():
-                title = titles[0].text()
-            elif url in directories:
-                title = one([label for label, targets, _ in catalogues
-                             if url in targets], "programme catalogue title")
-            else:
-                path = urllib.parse.urlsplit(url).path[:120]
-                layouts.append("Missing title: " + path)
+            text = content.text()
+            if _NOMINATION_ONLY.search(text):
+                excluded.append((url, "publisher explicitly requires nomination"))
                 continue
-        if re.search(
-                r"bieg erasmusa|gala nagród|erasmus\s*days|"
-                r"dzień autorów|europejski tydzień młodzieży",
-                title,
-                re.I,
-        ):
-            excluded.append((url, "celebration, ceremony or charity activity"))
-            continue
-        results_only = is_news and results_only_news(title, content)
-        if is_news and (results_only or not live_announcement(content, title)):
-            if url in prior_urls or _CALL_WORDS.search(title):
-                dates = sorted({item["date"]
-                                for item in application_dates(content)})
-                if url in prior_urls or dates:
-                    print("Excluded news:", urllib.parse.urlsplit(url).path[:120],
-                          "results only", results_only, "closed",
-                          application_closed("", current_round(content.text())),
-                          "application dates", dates[:5], file=sys.stderr)
-            if url in prior_urls:
-                record = record_from_content(
-                    url, title, content, news_category(title, text))
-                # The formatter can recover a removed deadline by prior ID.
-                if record["application_closed"] or (
-                        not results_only and record["deadline"]
-                        and record["status"] == "expired"):
-                    records[record["id"]] = record
+            is_news = (url.startswith(SOURCE_URL + "aktualnosci/")
+                       or bool(nodes(root, class_name="news_details")))
+            if is_news:
+                try:
+                    title = news_heading(content, url)
+                except AdapterError as error:
+                    layouts.append(str(error))
                     continue
-            reason = ("completed results article without a current call"
-                      if results_only else "No current application evidence")
-            excluded.append((url, reason))
-            continue
-        if is_news:
-            category = news_category(title, text)
-        offers = anchored_offers(content)
-        if url in directories:
-            offers = [(anchor, label, offer) for anchor, label, offer in offers
-                      if competition_evidence(offer, label)]
-        if offers:
-            for anchor, offer_title, offer in offers:
-                record = record_from_content(url + "#" + anchor, offer_title,
-                                             offer, category)
-                records[record["id"]] = record
-            continue
-        # A call announcement linking individually named sections is a parent,
-        # not an additional fifth competition.
-        links = material_links(content, url)
-        if any(
-                urllib.parse.urlsplit(link).fragment and
-                urllib.parse.urldefrag(link).url in documents and
-                anchored_offers(detail_content(
-                    documents[urllib.parse.urldefrag(link).url],
-                    urllib.parse.urldefrag(link).url))
-                for link in links
-                if "https://" +
-                urllib.parse.urlsplit(link).netloc in ROBOTS_ORIGINS):
-            excluded.append(
-                (url, "parent of separately collected anchored calls"))
-            continue
-        canonical = ALIASES.get(url, url)
-        if url in card_links and url.endswith("/obwieszczenie-o-konkursie"):
-            category = "grants"
-            title = one(
-                [
-                    label for label, targets, _ in catalogues
-                    if url in targets
-                ],
-                "publishing call catalogue title",
-            )
-        if (category == "competitions" and not is_news
-                and not competition_evidence(content, title)):
-            excluded.append((url, "no current application evidence"))
-            continue
-        record = record_from_content(canonical, title, content, category,
-                                     directory=url in directories)
-        if is_news and record["application_dates"]:
-            dates = sorted({item["date"] for item in record["application_dates"]})
-            print("News application dates:", urllib.parse.urlsplit(url).path[:120],
-                  dates[:5], file=sys.stderr)
-        if record["id"] in records:
-            prior = records[record["id"]]
-            prior["details"].setdefault("aliases", []).append({
-                "url": url,
-                "details": record["details"]
-            })
-        else:
-            records[record["id"]] = record
-    for record in records.values():
-        url = record["url"].split("#", 1)[0]
-        linked = set(supporting.get(url, set())) - {url}
-        linked.update(contest_support(
-            record, catalogues, documents, prior_records.get(record["id"], {})))
-        record["details"]["supporting"] = []
-        for link in sorted(linked):
-            if link not in documents:
+            else:
+                specialized = any(nodes(root, class_name=name)
+                                  for name in ("financing_details", "events_details"))
+                titles = (nodes(content, "h2") if specialized or is_rules_page(url)
+                          else nodes(root, "h1"))
+                if not titles and is_rules_page(url):
+                    titles = nodes(root, "h1")
+                if not titles and url in directories:
+                    titles = nodes(content, "h2")
+                if titles and titles[0].text():
+                    title = titles[0].text()
+                elif url in directories:
+                    title = one([label for label, targets, _ in catalogues
+                                 if url in targets], "programme catalogue title")
+                else:
+                    path = urllib.parse.urlsplit(url).path[:120]
+                    layouts.append("Missing title: " + path)
+                    continue
+            if re.search(
+                    r"bieg erasmusa|gala nagród|erasmus\s*days|"
+                    r"dzień autorów|europejski tydzień młodzieży",
+                    title,
+                    re.I,
+            ):
+                excluded.append((url, "celebration, ceremony or charity activity"))
                 continue
-            try:
+            results_only = is_news and results_only_news(title, content)
+            if is_news and (results_only or not live_announcement(content, title)):
+                if url in prior_urls or _CALL_WORDS.search(title):
+                    dates = sorted({item["date"]
+                                    for item in application_dates(content)})
+                    if url in prior_urls or dates:
+                        print("Excluded news:", urllib.parse.urlsplit(url).path[:120],
+                              "results only", results_only, "closed",
+                              application_closed("", current_round(content.text())),
+                              "application dates", dates[:5], file=sys.stderr)
+                if url in prior_urls:
+                    record = record_from_content(
+                        url, title, content, news_category(title, text))
+                    # The formatter can recover a removed deadline by prior ID.
+                    if record["application_closed"] or (
+                            not results_only and record["deadline"]
+                            and record["status"] == "expired"):
+                        records[record["id"]] = record
+                        continue
+                reason = ("completed results article without a current call"
+                          if results_only else "No current application evidence")
+                excluded.append((url, reason))
+                continue
+            if is_news:
+                category = news_category(title, text)
+            offers = anchored_offers(content)
+            if url in directories:
+                offers = [(anchor, label, offer) for anchor, label, offer in offers
+                          if competition_evidence(offer, label)]
+            if offers:
+                for anchor, offer_title, offer in offers:
+                    record = record_from_content(url + "#" + anchor, offer_title,
+                                                 offer, category)
+                    records[record["id"]] = record
+                continue
+            # A call announcement linking individually named sections is a parent,
+            # not an additional fifth competition.
+            links = material_links(content, url)
+            if any(
+                    urllib.parse.urlsplit(link).fragment and
+                    urllib.parse.urldefrag(link).url in documents and
+                    anchored_offers(detail_content(
+                        documents[urllib.parse.urldefrag(link).url],
+                        urllib.parse.urldefrag(link).url))
+                    for link in links
+                    if "https://" +
+                    urllib.parse.urlsplit(link).netloc in ROBOTS_ORIGINS):
+                excluded.append(
+                    (url, "parent of separately collected anchored calls"))
+                continue
+            canonical = ALIASES.get(url, url)
+            if url in card_links and url.endswith("/obwieszczenie-o-konkursie"):
+                category = "grants"
+                title = one(
+                    [
+                        label for label, targets, _ in catalogues
+                        if url in targets
+                    ],
+                    "publishing call catalogue title",
+                )
+            if (category == "competitions" and not is_news
+                    and not competition_evidence(content, title)):
+                excluded.append((url, "no current application evidence"))
+                continue
+            record = record_from_content(canonical, title, content, category,
+                                         directory=url in directories)
+            if is_news and record["application_dates"]:
+                dates = sorted({item["date"] for item in record["application_dates"]})
+                print("News application dates:", urllib.parse.urlsplit(url).path[:120],
+                      dates[:5], file=sys.stderr)
+            if record["id"] in records:
+                prior = records[record["id"]]
+                prior["details"].setdefault("aliases", []).append({
+                    "url": url,
+                    "details": record["details"]
+                })
+            else:
+                records[record["id"]] = record
+        except Exception as error:
+            layouts.append(f"{urllib.parse.urlsplit(url).path}: {error}")
+    for record in records.values():
+        try:
+            if record.get("application_closed"):
+                verified.append(record)
+                continue
+            url = record["url"].split("#", 1)[0]
+            linked = set(supporting.get(url, set())) - {url}
+            linked.update(contest_support(
+                record, catalogues, documents, prior_records.get(record["id"], {})))
+            record["details"]["supporting"] = []
+            for link in sorted(linked):
+                if link not in documents:
+                    if link in supporting.get(url, ()):
+                        raise AdapterError("Missing supporting detail")
+                    continue
                 if link in directories:
                     content = programme_content(documents[link], link)
                 else:
                     content = detail_content(documents[link], link, supporting=True)
-            except AdapterError as error:
-                layouts.append(str(error))
-                continue
-            record["details"]["supporting"].append({
-                "url": link, **factual_material(content, link)})
-        if record.get("source_conflicts"):
-            index = "https://erasmusplus.org.pl/dokumenty"
-            guides = [
-                link for link in material_links(documents[index], index)
-                if re.search(r"programme-guide-20\d{2}.*\.pdf$", link, re.I)
-            ]
-            if not guides:
-                raise AdapterError(
-                    "Current governing programme-guide links missing")
-            year = max(
-                re.search(r"programme-guide-(20\d{2})", link, re.I)[1]
-                for link in guides)
-            current = [
-                link for link in guides
-                if "programme-guide-" + year in link.lower()
-            ]
-            record["source_conflicts"][0]["governing_documents"] = [
-                index
-            ] + sorted(current)
-            record["classification"]["evidence"].extend([index] +
-                                                        sorted(current))
+                record["details"]["supporting"].append({
+                    "url": link, **factual_material(content, link)})
+            if record.get("source_conflicts"):
+                index = "https://erasmusplus.org.pl/dokumenty"
+                guides = [
+                    link for link in material_links(documents[index], index)
+                    if re.search(r"programme-guide-20\d{2}.*\.pdf$", link, re.I)
+                ]
+                if not guides:
+                    raise AdapterError(
+                        "Current governing programme-guide links missing")
+                year = max(
+                    re.search(r"programme-guide-(20\d{2})", link, re.I)[1]
+                    for link in guides)
+                current = [
+                    link for link in guides
+                    if "programme-guide-" + year in link.lower()
+                ]
+                record["source_conflicts"][0]["governing_documents"] = [
+                    index
+                ] + sorted(current)
+                record["classification"]["evidence"].extend([index] +
+                                                            sorted(current))
+            verified.append(record)
+        except Exception as error:
+            layouts.append(f"{urllib.parse.urlsplit(record['url']).path}: {error}")
     if layouts:
         raise AdapterError("Unresolved layouts: " + ", ".join(layouts[:5]))
-    result = list(records.values())
     print(
         json.dumps(
             {
                 "detail_pages": len(candidates),
-                "records": len(result),
+                "records": len(verified),
                 "excluded": excluded,
             },
             ensure_ascii=False,
         ),
         file=sys.stderr,
     )
-    return result
+    return verified
 
 
-
-def get_data(publisher, previous):
+def get_data(publisher, previous, verified):
+    """Format downloaded details after collection, even on interruption."""
+    inventory = ({}, {}, [], {}, {})
     token = _session.set(publisher)
     try:
         publisher.robots(SOURCE_URL.rstrip("/"))
-        return parse_inventory(read_pages(previous), previous)
+        read_pages(previous, inventory)
+    except Exception:
+        try:
+            parse_inventory(inventory, previous, verified)
+        except Exception as error:
+            print("Incomplete detail parsing:", error, file=sys.stderr)
+        raise
     finally:
         _session.reset(token)
+    return parse_inventory(inventory, previous, verified)
