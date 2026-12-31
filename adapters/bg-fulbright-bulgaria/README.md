@@ -6,8 +6,11 @@ from its [research grants directory](https://www.fulbright.bg/en/research-grants
 The [production workflow](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-bg-fulbright-bulgaria.yml)
 runs daily at 02:56 UTC, on relevant pushes to main and by manual dispatch.
 The publisher queue serializes runs. Collection starts after a 60-second
-delay. Publisher requests use a 30-second socket timeout. Waits beyond the
-GitHub-hosted job window are deferred using the next permitted request time.
+delay. Publisher requests use a 30-second socket timeout. The shared
+five-hour window includes startup, access, pacing, retries and collection.
+A request reserves its socket timeout before starting. If the
+remaining budget is insufficient, the collector hands off completed tracks
+and the strongest next permitted request time. Publication runs separately.
 The Windows host check uses the same collection and formatting functions.
 From the repository root, set PYTHONPATH to that root and run
 `python -B adapters/bg-fulbright-bulgaria/main.py verify` without credentials.
@@ -35,12 +38,21 @@ This mode keeps the snapshot and formatted records in memory.
    General announcements, grantee stories, reports,
    orientation and advising services without a structured programme are
    outside scope. The historical research covered 39 tracks. Current results
-   come from the pages retrieved on each run.
-4. Format and publish the complete source pair in
+   come from the pages retrieved on each run. The archives expose article
+   order and the API lookup selects a single page by slug. Neither guarantees
+   descending application deadlines or where undated calls appear. Follow all
+   safe pages and apply deadline filtering locally.
+4. Format and publish the source pair in
    `YouthOpps/data-source/datas/bg-fulbright-bulgaria/`. The GitHub App
    write token is created after collection. The runner-local handoff is
-   removed after publication. A failed or blocked collection retains the
-   previous data and success time and updates only existing metadata.
+   removed after publication. Extract each track as its detail arrives and
+   validate formatted tracks independently. A complete scan replaces the
+   inventory. A partial scan overlays verified tracks, preserves unseen rows
+   and keeps the last full success time. An isolated failure leaves other
+   routes available. An origin refusal stops requests. Partial, failed and
+   blocked outcomes use status fail and leave the Action failed after
+   publication. A failed timing restore skips publisher access and retries
+   the snapshot read for expiry cleanup.
 
 The shared request budget includes robots, redirects and retries. Respect
 the strongest applicable delay and quota, a minimum 12.2 seconds between
@@ -57,10 +69,10 @@ listings and details. A malformed card or pager link leaves a coverage gap
 while valid links on the same page still enter the queue. Repeated links
 to the same programme share one detail request. A news or conference page
 with only previously seen programme links signals a coverage gap.
-A 404 or 410 removes an
-unlinked detail only if no scanned page links to it. Missing listings,
-unavailable linked details and
-other unresolved gaps leave the prior dataset intact.
+A complete scan can remove a detail returning 404 or 410 if no scanned
+page links to it. Missing listings, unavailable linked details and other
+unresolved gaps preserve unseen records. Conflicting tracks are
+omitted from the partial update. Missing links alone cannot close a track.
 
 ## Records
 
@@ -81,12 +93,13 @@ do not establish a passport whitelist.
 Only application closings become deadlines. A known closing instant retains
 its offset. A date without a documented timezone remains eligible through
 the end of that day at UTC−12. A missing or yearless deadline stays unknown.
-Closed calls and past editions leave the current inventory. On a complete
-refresh, the shared writer retains previously published calls as expired
-for six calendar months after their application deadline. For a confirmed
-early closure, use the current deadline or the previously verified deadline
-if the current notice omits it. A renewed call
-takes precedence. The published count includes retained expiries.
+The shared writer removes expired records immediately on every attempt,
+including failures with no new records. Newly discovered calls due today
+or within the next three local calendar days are excluded. Existing calls
+remain eligible until their deadline. On incomplete scans, a shorter or
+missing deadline cannot replace a known later closing. A closure needs
+matching track and period evidence, such as the same deadline, academic
+year or course edition. A renewed call takes precedence.
 Local course schedules use Europe/Sofia. A month-only course
 remains eligible through its stated month without inventing a day or
 application deadline. A complete inventory
@@ -105,7 +118,7 @@ unassessed. The current workflow starts a fresh timing history under
 known restrictions. Standard HTTP decoding handles a single chunked body.
 Ambiguous framing, incomplete bodies and failed response closure stop the
 scan. The production summary reports the result, page and record counts,
-exclusions, publication revision and any retained count.
+exclusions, publication revision and stored count.
 
 On 27 December 2026 the linked Bulgarian Leaders HTML page returned HTTP
 500. The advertised WordPress page lookup returned a single published
