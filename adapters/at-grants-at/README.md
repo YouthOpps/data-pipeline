@@ -15,12 +15,12 @@ search uses template 44, language 0 and entry type 4. GetMetadata supplies
 the categories. STIMAEntrySearchForTextParameters returns unpaginated arrays.
 Every refresh compares the combined search with the union of all individual
 category searches. Identical programme facts count once per category.
-The adapter finishes independent searches and reads the FH FAQ when any
-result identifies the programme. Missing searches or conflicting facts
-fail the scan. The full search includes older entries and detects edits
-and removals without a date cutoff. Explicit closures retain previously
-published calls as expired using the current FH deadline or the prior
-verified deadline for other programmes.
+The [ordinary Action](https://github.com/YouthOpps/data-pipeline/actions/runs/52928052940)
+verified this route against the published catalogue. The arrays have no
+documented application-deadline order or placement for undated programmes.
+The adapter checks every category and filters locally. A complete scan
+requires matching aggregate and category inventories with consistent facts.
+Only a complete scan can remove withdrawals by absence.
 
 The stable ID is `at-grants-at-<StipFoeID>-<HZGID>`. Categories sharing that
 pair become tags on one record. The original title, available institution and
@@ -31,11 +31,12 @@ A year in a title does not establish an application window.
 The [Ernst Mach FH FAQ](https://oead.at/en/study-research-teaching/overview-grants-and-scholarships/ernst-mach-grant/faq-ernst-mach-grant-fachhochschule)
 provides the exchange call's eligibility and closing instant. The adapter
 converts the stated CET or CEST time to UTC. The closing instant governs
-expiry. Vienna time applies to date-only deadlines.
-Previously published calls stay marked as expired for six calendar months
-after their deadline. A renewed call replaces the expired entry. Calls
-first encountered after their deadline are excluded.
-Standing programme information leaves application status unknown.
+expiry. Admission uses Vienna calendar days for both dates and instants.
+The adapter identifies the FH programme by its title or recorded FAQ
+evidence. It requires a consistent academic year, closing instant and
+eligibility. A shorter deadline cannot displace a known extension. An
+explicit closure must match the prior programme and any known closing
+period. Standing programme information leaves application status unknown.
 
 ## Refresh
 
@@ -48,7 +49,20 @@ publisher limits and active waits take precedence. The workflow restores
 timing from metadata and the previous main workflow's timing backup, then
 saves the new timing before requesting publication credentials.
 
-A complete scan atomically updates the source pair. Existing records keep
-their creation and first-seen dates. Only changed content advances updated_at.
-Failures preserve the data and last success time. With a previous successful
-pair, metadata records the failed or blocked state and the reason.
+One five-hour collection window covers access checks, requests and waits.
+The collector keeps formatted programmes as it reads each array. It continues
+independent searches after isolated errors and excludes conflicting IDs.
+A refusal stops requests immediately. If timing recovery fails, the adapter
+skips publisher access and leaves the previous timing backup intact.
+
+The shared writer atomically merges verified progress on incomplete runs.
+It keeps unseen valid programmes, original creation and first-seen dates
+and the last full success. A complete scan replaces the inventory. Every
+attempt removes confirmed closures and elapsed deadlines, even with no new
+records. A date-only deadline includes the full Vienna day. An existing
+programme stays until expiry, while a new programme due today or within the
+next three local days is excluded. Unknown deadlines remain eligible.
+
+Incomplete runs report status `fail` with state `partial` for verified
+progress, `failed` for zero progress or `blocked` for an access refusal.
+Publication runs before the Action reports the collection failure.

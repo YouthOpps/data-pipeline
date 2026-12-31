@@ -41,10 +41,11 @@ jobs:
         with:
           name: at-grants-at-timing
           path: ${{ runner.temp }}/timing.json
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 90
           overwrite: true
       - name: Authenticate data-source publication
+        if: ${{ !cancelled() }}
         id: token
         uses: actions/create-github-app-token@v2
         with:
@@ -54,6 +55,7 @@ jobs:
           repositories: data-source
           permission-contents: write
       - name: Publish grants.at
+        if: ${{ !cancelled() && steps.token.outcome == 'success' }}
         run: python -B adapters/at-grants-at/main.py publish
         env:
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
