@@ -596,15 +596,19 @@ def application_variants(variants, now):
     return opened, active
 
 
-def _extends(previous, current, now):
-    """Compare only valid, active deadlines from complete position groups."""
+def _reopens_or_extends(previous, current, now):
+    """Accept a verified reopening or a later active deadline."""
     try:
         _, active = application_variants(current.values(), now)
+        if not active:
+            return False
         newer = closing(deadline(active))
+        _, prior = application_variants(previous.values(), now)
+        if not prior:
+            return True
         if newer is None:
             return False
-        _, active = application_variants(previous.values(), now)
-        older = closing(deadline(active))
+        older = closing(deadline(prior))
         return older is None or newer > older
     except (ValueError, TypeError, OverflowError):
         return False
@@ -618,7 +622,7 @@ def _merge_progress(result, current):
     for position, group in current["rows"].items():
         if position not in protected or (
             position in verified
-            and _extends(result["rows"][position], group, now)
+            and _reopens_or_extends(result["rows"][position], group, now)
         ):
             result["rows"][position] = group
     result["complete"].extend(
