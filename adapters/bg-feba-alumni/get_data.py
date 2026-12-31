@@ -3,7 +3,6 @@
 import gzip
 from http.client import HTTPException
 import json
-import os
 import re
 import ssl
 import time
@@ -11,9 +10,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request
 import zlib
 
-from common.http_access import Client, USER_AGENT
-from common.rate_limit import RateLimit
-from common.robots import Blocked
+from common import http_access, rate_limit, robots
 
 WEBSITE = "https://febalumni.org/"
 API = WEBSITE + "wp-json/wp/v2/posts"
@@ -28,29 +25,20 @@ _CHALLENGE = re.compile(
 )
 
 
-class PublisherLimit(RateLimit):
+class PublisherLimit(rate_limit.RateLimit):
     """Keep the publisher floors even when explicit quota headers apply."""
 
     physical_gap = 12.2
     inventory_gap = 30
     inventory_at = 0
 
-    def __init__(self):
-        super().__init__()
-        self.collect_until = float("inf")
-        if os.getenv("GITHUB_ACTIONS") == "true":
-            start = float(os.environ["FEBA_STARTED"])
-            remaining = start + 6 * 3600 - time.time()
-            self.collect_until = time.monotonic() + remaining
-
-    def wait(self, inventory):
+    def wait(self, inventory, timeout=90):
         self.robots_delay = max(self.robots_delay, self.physical_gap)
         if inventory:
             self.retry_at = max(
                 self.retry_at, self.inventory_at + self.inventory_gap
             )
-        self.collect_until = min(self.collect_until, time.monotonic() + 21600)
-        super().wait(inventory)
+        super().wait(inventory, timeout=timeout)
 
     def complete(self, inventory, transport_error=False):
         super().complete(inventory, transport_error)
@@ -73,7 +61,7 @@ class PublisherLimit(RateLimit):
         self.inventory_gap = max(self.inventory_gap, gap)
 
 
-class Publisher(Client):
+class Publisher(http_access.Client):
     """Inspect error bodies before retrying and never replay a failed read."""
 
     def __init__(self):
@@ -81,9 +69,9 @@ class Publisher(Client):
         self.limiter = PublisherLimit()
 
     def _request(self, url, inventory):
-        request = Request(url, headers={"User-Agent": USER_AGENT})
+        request = Request(url, headers={"User-Agent": http_access.USER_AGENT})
         for attempt in range(2):
-            self.limiter.wait(inventory)
+            self.limiter.wait(inventory, timeout=90)
             print(f"GET {request.selector} (attempt {attempt + 1})", flush=True)
             try:
                 try:
@@ -107,17 +95,17 @@ class Publisher(Client):
                 with response:
                     self.limiter.observe(status, headers)
                     if refusal:
-                        raise Blocked(refusal)
+                        raise robots.Blocked(refusal)
                     body = response.read()
                     if body.startswith(b"\x1f\x8b"):
                         body = gzip.decompress(body)
                     if status != 200 or body.lstrip().startswith(b"<"):
                         if _CHALLENGE.search(body):
                             refusal = challenge
-                            raise Blocked(refusal)
+                            raise robots.Blocked(refusal)
             except (OSError, HTTPException, EOFError, zlib.error) as error:
                 if refusal:
-                    raise Blocked(refusal) from error
+                    raise robots.Blocked(refusal) from error
                 if status == 429:
                     self.limiter.learn_gap()
                     raise RuntimeError(
@@ -163,50 +151,73 @@ def read_page(client, page):
         items = json.loads(body)
     except (ValueError, RecursionError):
         items = None
-    if isinstance(items, list):
-        for post in items:
-            if isinstance(post, dict) and isinstance(post.get("content"), dict):
-                if post["content"].get("protected"):
-                    raise Blocked(f"Protected post on page {page}")
     try:
         total = int(headers["X-WP-Total"])
         pages = int(headers["X-WP-TotalPages"])
-    except (ValueError, TypeError, KeyError) as error:
-        raise PageError("Invalid WordPress pagination headers") from error
+    except (ValueError, TypeError, KeyError):
+        return items, None, None
     if total < 0 or pages != (total + 99) // 100:
-        raise PageError("Invalid WordPress pagination headers")
+        return items, None, None
     return items, total, pages
 
 
-def get_data(client):
+def get_data(client, posts=None, window=None):
     """Require a consistent WordPress total and unique posts on every page."""
-    posts = {}
+    if posts is None:
+        posts = {}
+    conflicts = set()
     failures = []
     page = 1
     expected = None
     pages = 1
     while page <= pages:
+        if window is not None:
+            window.check()
         try:
             items, total, reported_pages = read_page(client, page)
-            if expected is None:
+            if total is None:
+                failures.append(f"API page {page}: invalid pagination")
+            elif expected is None:
                 expected = total
                 pages = reported_pages
+            elif total != expected:
+                failures.append(f"API page {page}: inconsistent total")
             if not isinstance(items, list):
                 raise PageError("Unreadable API response")
-            if total != expected:
-                raise PageError("Inconsistent WordPress inventory")
+            protected = False
             page_ids = set()
             for post in items:
-                key = post.get("id") if isinstance(post, dict) else None
-                if (type(key) is not int
-                        or not isinstance(post.get("content"), dict)):
+                if not isinstance(post, dict):
                     failures.append(f"API page {page}: invalid post")
+                    continue
+                key = post.get("id")
+                content = post.get("content")
+                if isinstance(content, dict) and content.get("protected"):
+                    protected = True
+                    if type(key) is int:
+                        posts.pop(key, None)
+                        conflicts.add(key)
+                    continue
+                if type(key) is not int or key <= 0:
+                    failures.append(f"API page {page}: invalid post")
+                elif not isinstance(content, dict):
+                    posts.pop(key, None)
+                    conflicts.add(key)
+                    failures.append(f"API page {page}: invalid post")
+                elif key in conflicts:
+                    continue
                 elif key in posts and posts[key] != post:
+                    conflicts.add(key)
+                    del posts[key]
                     failures.append(f"API page {page}: conflicting post {key}")
                 else:
                     page_ids.add(key)
                     posts[key] = post
-            if len(page_ids) != min(100, total - 100 * (page - 1)):
+            if protected:
+                raise robots.Blocked(f"Protected post on page {page}")
+            if total is not None and len(page_ids) != min(
+                100, total - 100 * (page - 1)
+            ):
                 failures.append(f"API page {page}: incomplete page")
             print(f"Page {page}/{pages}: {len(items)} posts, {expected} total")
         except PageError as error:
