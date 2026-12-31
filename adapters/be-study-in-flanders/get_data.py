@@ -11,7 +11,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import Request
 
 from common.http_access import Client, USER_AGENT
-from common.rate_limit import _retry_delay
+from common.rate_limit import CollectionStopped, _retry_delay
 from common.robots import Blocked
 
 WEBSITE = "https://www.studyinflanders.be/"
@@ -27,6 +27,10 @@ POLICIES = (
 )
 
 
+class CoverageGap(ValueError):
+    """The available pages do not establish complete coverage."""
+
+
 class Publisher(Client):
     """Retain the publisher's completion gaps even under explicit quotas."""
 
@@ -35,8 +39,6 @@ class Publisher(Client):
         self.limiter.physical_gap = 12.2
         self.limiter.inventory_gap = 30
         self.limiter.inventory_at = 0
-        # Leave time for the timing upload and the publication steps.
-        self.limiter.collect_until = time.monotonic() + 6 * 3600 - 300
 
     def check_robots(self, response):
         super().check_robots(response)
@@ -54,7 +56,7 @@ class Publisher(Client):
         for attempt in range(4):
             if inventory:
                 limit.retry_at = max(limit.retry_at, limit.inventory_at)
-            limit.wait(inventory)
+            limit.wait(inventory, timeout=60)
             print(f"GET {path} (attempt {attempt + 1})", flush=True)
             status = None
             reason = None
@@ -228,10 +230,10 @@ class Article(HTMLParser):
             yield heading, parts, links
 
 
-def get_data(client):
+def get_data(client, window, articles):
     """Read the directory and its linked programme and policy pages."""
-    articles = {}
     failures = []
+    execution_error = False
     failed_urls = set()
     pending = [HUB, *POLICIES]
     while pending:
@@ -239,6 +241,7 @@ def get_data(client):
         if url in articles:
             continue
         try:
+            window.check()
             inventory = url == HUB or url.rsplit("/", 1)[0] == HUB
             strikes = client.limiter.strikes
             body, headers = client.get(url, inventory)
@@ -250,26 +253,38 @@ def get_data(client):
             article = Article(url, body)
         except Blocked:
             raise
-        except (RuntimeError, ValueError) as error:
+        except CollectionStopped as error:
+            if execution_error:
+                raise RuntimeError(f"{error}; " + ", ".join(failures)) from error
+            raise
+        except (RuntimeError, ValueError, LookupError) as error:
             reason = str(error) if isinstance(error, RuntimeError) else (
                 type(error).__name__
             )
-            failures.append(f"{urlsplit(url).path}: {reason}")
+            if not reason.startswith(("HTTP 404 at ", "HTTP 410 at ")):
+                execution_error = True
+            path = urlsplit(url).path
+            reason = reason.removeprefix(f"{path}: ")
+            failures.append(f"{path}: {reason}")
             failed_urls.add(url)
-            if (client.limiter.strikes > strikes
-                    or client.limiter.retry_at >= time.time() + (
-                        client.limiter.collect_until - time.monotonic() - 90
-                    )):
+            if client.limiter.strikes > strikes:
                 raise
             continue
-        articles[url] = article
         if article.incomplete:
             failures.append(f"{urlsplit(url).path}: incomplete article")
+            failed_urls.add(url)
+        else:
+            articles[url] = article
         print(f"Read {urlsplit(url).path}, {len(article.links)} links")
+        if article.canonical != url:
+            continue
         for target, _ in article.links:
             if (target.startswith(HUB + "/") and target not in articles
                     and target not in pending and target not in failed_urls):
                 pending.append(target)
     if failures:
-        raise RuntimeError("Incomplete collection: " + ", ".join(failures))
-    return articles
+        message = "Incomplete collection: " + ", ".join(failures)
+        if execution_error:
+            raise RuntimeError(message)
+        raise CoverageGap(message)
+    window.check()

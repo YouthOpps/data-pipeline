@@ -1,11 +1,14 @@
 """Format linked scholarship programmes for the YouthOpps source pair."""
 
+from collections import Counter
 from datetime import date, datetime, timezone
 import re
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from .get_data import APPLY, HOSTS, HUB, MASTER, POLICIES, US, WEBSITE
+from .get_data import (
+    APPLY, HOSTS, HUB, MASTER, POLICIES, US, WEBSITE, CoverageGap,
+)
 
 SOURCE = "be-study-in-flanders"
 DATE_ZONE = ZoneInfo("Europe/Brussels")
@@ -54,15 +57,6 @@ def closing(text):
     if len(dates) > 1:
         raise ValueError("Ambiguous programme deadline")
     return next(iter(dates), None)
-
-
-def expired(deadline, now):
-    if not deadline:
-        return False
-    if "T" in deadline:
-        return now > datetime.fromisoformat(deadline)
-    day = date.fromisoformat(deadline)
-    return now.astimezone(DATE_ZONE).date() > day
 
 
 def award(key, title, url, summary, evidence, *, countries=(),
@@ -124,7 +118,7 @@ def master_mind(articles):
         rf"\b{year_pair}\b", text, re.I,
     )
     if not editions or int(editions[0][1]) != int(editions[0][0]) + 1:
-        raise ValueError("Missing Master Mind academic year")
+        raise CoverageGap("Missing Master Mind academic year")
     year = "–".join(editions[0])
     key = "master-mind-" + "-".join(editions[0])
     notice = closed(text, qualifier=year_pair)
@@ -151,13 +145,13 @@ def master_mind(articles):
     if not all(word in text.lower() for word in (
         "master mind", "tuition", "host institution",
     )):
-        raise ValueError("Incomplete Master Mind eligibility or tuition")
+        raise CoverageGap("Incomplete Master Mind eligibility or tuition")
     if not all(url in articles for url in (HOSTS, APPLY)):
-        raise ValueError("Missing Master Mind host or application page")
+        raise CoverageGap("Missing Master Mind host or application page")
     hosts = articles[HOSTS].text.lower()
     apply = articles[APPLY].text.lower()
     if "institution" not in hosts or "application" not in apply:
-        raise ValueError("Incomplete Master Mind instructions")
+        raise CoverageGap("Incomplete Master Mind instructions")
     status = "open" if notice or re.search(
         r"\b(?:call|applications?)\b[^.]{0,80}\b"
         rf"(?:is|are)\s+(?:now\s+)?{OPEN_STATUS}", text, re.I,
@@ -237,9 +231,8 @@ def master_deadlines(articles, year_pair, current):
     return dates
 
 
-def us_tracks(article, previous):
+def us_tracks(article, previous, errors):
     """Match each award section to its own provider and application links."""
-    seen = set()
     sections = set()
     for heading, parts, links in article.sections():
         section = (heading, tuple(parts), tuple(links))
@@ -250,23 +243,22 @@ def us_tracks(article, previous):
         providers = [(url, index) for url, index in links
                      if urlsplit(url).scheme in ("https", "http")
                      and urlsplit(url).netloc != urlsplit(US).netloc]
-        if re.search(r"Belgian American Education Foundation|"
-                     r"\bB\.?A\.?E\.?F\.?", heading, re.I):
-            awards = baef_awards(text, providers)
-        elif "fulbright" in heading.lower():
-            awards = fulbright_awards(parts, providers, previous)
-        elif providers or re.search(
-            r"\b(?:fellowships?|programs?|scholarships?|awards?)\b",
-            heading, re.I,
-        ):
-            raise ValueError("Unmapped US funding section")
-        else:
-            continue
-        for record in awards:
-            if record["id"] in seen:
-                raise ValueError("Duplicate US award section")
-            seen.add(record["id"])
-            yield record
+        try:
+            if re.search(r"Belgian American Education Foundation|"
+                         r"\bB\.?A\.?E\.?F\.?", heading, re.I):
+                awards = baef_awards(text, providers)
+            elif "fulbright" in heading.lower():
+                awards = fulbright_awards(parts, providers, previous, errors)
+            elif providers or re.search(
+                r"\b(?:fellowships?|programs?|scholarships?|awards?)\b",
+                heading, re.I,
+            ):
+                raise CoverageGap("Unmapped US funding section")
+            else:
+                continue
+            yield from awards
+        except (ValueError, OverflowError) as error:
+            errors.append(error)
 
 
 def baef_awards(baef, providers):
@@ -274,7 +266,7 @@ def baef_awards(baef, providers):
         yield closure(SOURCE + "-baef-fellowships", US, closing(baef))
         return
     if not providers:
-        raise ValueError("Missing BAEF provider link")
+        raise CoverageGap("Missing BAEF provider link")
     if not re.search(r"citizens or permanent residents", baef, re.I):
         raise ValueError("Unclear BAEF eligibility")
     summary = (
@@ -300,7 +292,12 @@ def baef_awards(baef, providers):
         "provider link.", category="fellowships", deadline=closing(baef),
     )
 
-def fulbright_awards(parts, providers, previous):
+
+def fulbright_key(track):
+    return "fulbright-us-" + track.lower().replace(" ", "-")
+
+
+def fulbright_awards(parts, providers, previous, errors):
     fulbright = " ".join(parts)
     joint_closed = closed(fulbright, joint=True)
     if not joint_closed and "American citizens" not in fulbright:
@@ -317,7 +314,7 @@ def fulbright_awards(parts, providers, previous):
             r"\b(?:student|scholar|track|individual|only|except|unless|"
             r"some|certain|specific)\b", fulbright, re.I,
         ):
-            raise ValueError("Missing or ambiguous Fulbright programmes")
+            raise CoverageGap("Missing or ambiguous Fulbright programmes")
         deadline = closing(fulbright)
         for row in previous:
             if row["url"] == US and row["id"].startswith(
@@ -325,7 +322,11 @@ def fulbright_awards(parts, providers, previous):
             ):
                 yield closure(row["id"], US, deadline)
         return
-    targets = set()
+    tracks = Counter(
+        fulbright_key(match[1].title()) for match in names
+        if not match[0].lower().endswith("programs")
+    )
+    applications = {}
     named = set()
     resolved = set()
     expected = set()
@@ -340,36 +341,51 @@ def fulbright_awards(parts, providers, previous):
             expected.update(re.split(r"\s+and\s+", track, flags=re.I))
             continue
         named.add(track)
-        title = f"Fulbright U.S. {track} Program"
-        key = "fulbright-us-" + track.lower().replace(" ", "-")
-        track_closed = closed(
-            match[0] + section, qualifier=re.escape(match[0]),
-        )
-        reopened = re.match(
-            r"\s+(?:has |have |is |are )?(?:now )?reopened\b", section, re.I,
-        )
-        if joint_closed and not reopened and RENEWAL.search(section):
-            raise ValueError("Conflicting Fulbright track status")
-        if reopened and "American citizens" not in fulbright:
-            raise ValueError("Unclear reopened Fulbright eligibility")
-        if track_closed or (joint_closed and not reopened):
-            yield closure(SOURCE + "-" + key, US,
-                          closing(section) or closing(common))
-            resolved.add(track)
+        key = fulbright_key(track)
+        if tracks[key] > 1:
             continue
-        links = []
+        title = f"Fulbright U.S. {track} Program"
+        try:
+            track_closed = closed(
+                match[0] + section, qualifier=re.escape(match[0]),
+            )
+            reopened = re.match(
+                r"\s+(?:has |have |is |are )?(?:now )?reopened\b", section, re.I,
+            )
+            if joint_closed and not reopened and RENEWAL.search(section):
+                raise ValueError("Conflicting Fulbright track status")
+            if reopened and "American citizens" not in fulbright:
+                raise ValueError("Unclear reopened Fulbright eligibility")
+            if track_closed or (joint_closed and not reopened):
+                yield closure(SOURCE + "-" + key, US,
+                              closing(section) or closing(common))
+                resolved.add(track)
+                continue
+        except (ValueError, OverflowError) as error:
+            errors.append(error)
+            continue
         for url, index in providers:
             # Include the separator before the anchor in the joined text.
             position = sum(len(part) + 1 for part in parts[:index])
             if match.start() <= position < end and not re.search(
                 r"[.!?]", fulbright[match.end():position]
             ):
-                links.append(url)
-        if not links:
+                applications.setdefault(url, []).append(
+                    (key, track, title, section, common)
+                )
+                break
+
+    for candidates in applications.values():
+        if len(candidates) != 1:
             continue
-        if links[0] in targets or track in resolved:
-            raise ValueError(f"Missing distinct application link for {title}")
-        targets.add(links[0])
+        key, track, title, section, common = candidates[0]
+        try:
+            deadline = closing(section) or (
+                None if joint_closed else closing(common)
+            )
+        except (ValueError, OverflowError) as error:
+            errors.append(error)
+            continue
         resolved.add(track)
         summary = (
             f"Study in Flanders lists the {title} for American citizens. "
@@ -392,26 +408,29 @@ def fulbright_awards(parts, providers, previous):
             title, US, summary,
             "Study in Flanders US funding overview and separate "
             f"{track} application link.", countries=["US"],
-            deadline=closing(section) or (
-                None if joint_closed else closing(common)
-            ),
+            deadline=deadline,
         )
+    if any(len(group) > 1 for group in applications.values()):
+        raise CoverageGap("Shared Fulbright application link")
+    if any(count > 1 for count in tracks.values()):
+        raise CoverageGap("Conflicting Fulbright track entries")
     if joint_closed:
         if named - resolved:
-            raise ValueError("Unresolved reopened Fulbright track")
+            raise CoverageGap("Unresolved reopened Fulbright track")
         for track in expected - named:
-            key = "fulbright-us-" + track.lower().replace(" ", "-")
+            key = fulbright_key(track)
             yield closure(SOURCE + "-" + key, US, closing(common))
         return
     if expected - named or named - resolved:
-        raise ValueError("Unresolved track in joint Fulbright overview")
+        raise CoverageGap("Unresolved track in joint Fulbright overview")
 
 
-def format_records(articles, previous, attempt, checked):
-    """Refresh timestamps after reconciling all linked programmes."""
+def check_directory(articles, records):
+    if HUB not in articles:
+        raise CoverageGap("Missing scholarship directory")
     hub = articles[HUB]
     if not hub.headings or "scholarship" not in hub.headings[0].lower():
-        raise ValueError("Missing scholarship directory")
+        raise CoverageGap("Missing scholarship directory")
     for heading, _, links in hub.sections():
         if not re.search(
             r"\b(?:funding|scholarships?|fellowships?|awards?)\b", heading, re.I
@@ -420,19 +439,15 @@ def format_records(articles, previous, attempt, checked):
         for target, _ in links:
             if (urlsplit(target).hostname == urlsplit(HUB).hostname
                     and target not in articles and target != WEBSITE):
-                raise ValueError("Unresolved local funding link")
+                raise CoverageGap("Unresolved local funding link")
         if (heading != hub.headings[0] and not links
                 and re.search(r"\b(?:scholarships?|fellowships?|awards?)\b",
                               heading, re.I)):
-            raise ValueError("Unlinked funding section")
-    records = []
+            raise CoverageGap("Unlinked funding section")
     for url in articles:
-        if url == MASTER:
-            records.extend(master_mind(articles))
-        elif url == US:
-            records.extend(us_tracks(articles[url], previous))
-        elif url not in (HUB, HOSTS, APPLY, *POLICIES):
-            raise ValueError(f"Unmapped scholarship article at {url}")
+        if url not in (HUB, MASTER, US, HOSTS, APPLY, *POLICIES):
+            path = urlsplit(url).path
+            raise CoverageGap(f"Unmapped scholarship article at {path}")
     if not records and MASTER not in articles and US not in articles:
         if not re.search(
             r"\bno (?:current |available )?(?:scholarships|funding|calls)\b",
@@ -441,37 +456,57 @@ def format_records(articles, previous, attempt, checked):
             urlsplit(target).hostname not in (None, urlsplit(HUB).hostname)
             for target, _ in hub.links
         ):
-            raise ValueError("No verified inventory or explicit empty notice")
+            raise CoverageGap("No verified inventory or explicit empty notice")
     if US in articles and not any(
         row["url"] == US for row in records
     ) and not re.search(
         r"\b(?:closed|cancelled|suspended|no (?:current )?funding)\b",
         articles[US].text, re.I,
     ):
-        raise ValueError("Missing US funding programmes")
+        raise CoverageGap("Missing US funding programmes")
+
+
+def format_records(articles, previous, attempt, checked, result):
+    """Keep independent awards even when coverage checks fail."""
+    errors = []
+    seen = set()
     old = {row["id"]: row for row in previous}
-    now = datetime.fromisoformat(checked)
-    result = []
-    for record in sorted(records, key=lambda row: row["id"]):
-        prior = old.get(record["id"], {})
-        if record["status"] == "expired":
-            deadline = record["deadline"] or prior.get("deadline")
-            if prior.get("url") != record["url"] or not deadline:
-                continue
-            record = dict(prior, status="expired", deadline=deadline)
-        elif expired(record["deadline"], now):
-            if not prior:
-                continue
-            record["status"] = "expired"
-        same = all(prior.get(k) == v for k, v in record.items()
-                   if k not in ("last_seen_at", "last_checked_at"))
-        record.update(
-            created_at=prior.get("created_at", attempt),
-            first_seen_at=prior.get("first_seen_at", attempt),
-            updated_at=prior["updated_at"] if same else attempt,
-            last_seen_at=attempt, last_checked_at=checked,
-        )
-        result.append(record)
-    print(f"Read {len(records)} awards, skipped {len(records) - len(result)} "
-          "unpublished expiries or undated closures")
-    return result
+    for url in (MASTER, US):
+        if url not in articles:
+            continue
+        awards = (master_mind(articles) if url == MASTER else
+                  us_tracks(articles[url], previous, errors))
+        try:
+            for record in awards:
+                key = record["id"]
+                if key in seen:
+                    result.pop(key, None)
+                    errors.append(CoverageGap("Duplicate award ID"))
+                    continue
+                seen.add(key)
+                prior = old.get(key, {})
+                if record["status"] == "expired":
+                    if prior.get("url") != record["url"]:
+                        continue
+                    record = dict(
+                        prior, status="expired",
+                        deadline=record["deadline"] or prior.get("deadline"),
+                    )
+                same = all(prior.get(k) == v for k, v in record.items()
+                           if k not in ("last_seen_at", "last_checked_at"))
+                record.update(
+                    created_at=prior.get("created_at", attempt),
+                    first_seen_at=prior.get("first_seen_at", attempt),
+                    updated_at=(prior.get("updated_at", attempt) if same
+                                else attempt),
+                    last_seen_at=attempt, last_checked_at=checked,
+                )
+                result[key] = record
+        except (ValueError, OverflowError) as error:
+            errors.append(error)
+    if errors:
+        reason = "; ".join(map(str, errors))
+        if all(isinstance(error, CoverageGap) for error in errors):
+            raise CoverageGap(reason)
+        raise ValueError(reason)
+    check_directory(articles, result.values())
