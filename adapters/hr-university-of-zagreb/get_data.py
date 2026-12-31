@@ -1751,28 +1751,41 @@ def bilateral_changes(group, label, text):
         r"razdoblje mobilnosti|produzeno je razdoblje|"
         r"produljenje roka|produzetak roka)\b"
     )
-    # Join standalone scope labels only across PDF line breaks.
-    names = "|".join(
-        re.escape(offer["title"].rsplit(" - ", 1)[-1])
+    # Match boundaries on folded text, but retain the original PDF wording.
+    normalized = folded(text)
+    names = {
+        folded(offer["title"].rsplit(" - ", 1)[-1])
         for offer in group.values()
-    )
-    text = re.sub(
-        rf"((?:^|(?<=[!?;])\s+|(?<!\d)\.\s+)[ \t]*(?:za|for)\s+(?:{names})"
-        r"[ \t]*:?[ \t]*)\n+",
-        r"\1 ", text, flags=re.I | re.M,
-    )
-    # A completed date followed by a new decision separates clauses.
+    }
     action = rf"(?:{timing}|{CLOSURE})"
     decision = r"(?:(?:za|for)\s+[^.!?;\n]+?[ \t]+)?" + action
     line_decision = r"(?:(?:za|for)\s+[^.!?;\n]+?\s+)?" + action
-    clauses = re.split(
+    boundaries = re.finditer(
         r"(?<=[!?;])\s+|(?<!\d)\.\s+|"
         r"(?<=\d{4})\.?\s+(?=" + decision + r")|"
         r"\n+\s*(?=" + line_decision + r")",
-        text, flags=re.I,
+        normalized,
     )
-    for clause in clauses:
-        clause = " ".join(clause.split())
+    clauses = []
+    start = 0
+    for boundary in boundaries:
+        scope = re.fullmatch(
+            r"(?:za|for)\s+(.+?)\s*:?", normalized[start:boundary.start()].strip()
+        )
+        if "\n" in boundary[0] and scope and scope[1] in names:
+            continue
+        clauses.append((start, boundary.start()))
+        start = boundary.end()
+    clauses.append((start, len(normalized)))
+    # Decomposed accents can change character offsets during folding.
+    if len(normalized) != len(text):
+        offsets = [
+            index for index, character in enumerate(text)
+            for _ in folded(character)
+        ] + [len(text)]
+        clauses = [(offsets[a], offsets[b]) for a, b in clauses]
+    for start, end in clauses:
+        clause = " ".join(text[start:end].split())
         normalized = folded(clause)
         deadline = application_deadline(clause)
         mobility = mobility_end(clause)
