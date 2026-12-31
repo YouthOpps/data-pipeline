@@ -1,12 +1,15 @@
-"""Format current Mercedes-Benz facts and publish a complete source pair."""
+"""Format Mercedes-Benz facts and publish the verified source outcome."""
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
 import json
 import re
 
 from common import data_source
-from get_data import material, SOURCE_ID, SOURCE_URL
+import get_data
+
+SOURCE_ID = get_data.SOURCE_ID
+SOURCE_URL = get_data.SOURCE_URL
 
 WEBSITE_URL = "https://jobs.mercedes-benz.com/"
 LANGUAGE = "multi"
@@ -32,30 +35,10 @@ def utc_now():
 def material_hash(descriptor):
     return hashlib.sha256(
         json.dumps(
-            material(descriptor), ensure_ascii=False, sort_keys=True,
+            get_data.material(descriptor), ensure_ascii=False, sort_keys=True,
             separators=(",", ":")
         ).encode()
     ).hexdigest()
-
-
-def _deadline(variants):
-    """Use only an explicit application deadline, never a publication date."""
-    deadlines = set()
-    for row in variants:
-        value = row.get("ApplicationDeadline")
-        if value is None or value == "":
-            continue
-        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-            deadlines.add(date.fromisoformat(value).isoformat())
-            continue
-        instant = datetime.fromisoformat(value)
-        if instant.tzinfo is None:
-            raise ValueError("Ambiguous application closing instant")
-        canonical = instant.astimezone(timezone.utc).isoformat()
-        deadlines.add(canonical.replace("+00:00", "Z"))
-    if len(deadlines) > 1:
-        raise ValueError("Conflicting application deadlines")
-    return next(iter(deadlines), None)
 
 
 def _position_id(position):
@@ -161,7 +144,7 @@ def _record(variants):
         )
         evidence.extend(
             "Additional publisher entry conditions: " + url
-            for url in material(descriptor)["criteria"]
+            for url in get_data.material(descriptor)["criteria"]
         )
     return {
         "id": _position_id(position),
@@ -174,7 +157,7 @@ def _record(variants):
         "summary_language": "en",
         "tags": levels,
         "location": ", ".join(locations) or None,
-        "deadline": _deadline(variants),
+        "deadline": get_data.deadline(variants),
         "language": None,
         "category": categories[0],
         "categories": categories,
@@ -191,17 +174,6 @@ def _record(variants):
     }
 
 
-def _expired(deadline, now):
-    if not deadline:
-        return False
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", deadline):
-        # The global portal does not specify a timezone for date-only deadlines.
-        return date.fromisoformat(deadline) < now.astimezone(
-            timezone(timedelta(hours=-12))
-        ).date()
-    return datetime.fromisoformat(deadline) < now
-
-
 def _previous(baseline, metadata):
     """Validate the last-good snapshot before any publication."""
     if not baseline["files"]:
@@ -209,7 +181,8 @@ def _previous(baseline, metadata):
     previous = data_source.read(SOURCE_ID, baseline, "data.json", [])
     if (metadata.get("source") != SOURCE_ID
             or metadata.get("source_url") != SOURCE_URL
-            or not metadata.get("last_success_at")
+            or (metadata.get("status") == "success"
+                and not metadata.get("last_success_at"))
             or metadata.get("status") not in {"success", "fail"}
             or not isinstance(previous, list)
             or metadata.get("record_count") != len(previous)):
@@ -225,75 +198,101 @@ def _previous(baseline, metadata):
     return records
 
 
+def _position(variants, old, now, complete, partial):
+    """Only complete variant evidence can establish a position closure."""
+    opened, active = get_data.application_variants(variants, now)
+    if not active and (not old or not complete):
+        return None
+    record = _record(active or opened or variants)
+    if not active:
+        record["status"] = "expired" if opened else "closed"
+    if partial and old:
+        if not active and old.get("url") not in {
+            row["PositionURI"] for row in variants
+        }:
+            return None
+        prior = get_data.closing(old.get("deadline"))
+        current = get_data.closing(record["deadline"])
+        if prior and prior > now and (not current or current < prior):
+            if not active:
+                return None
+            record["deadline"] = old["deadline"]
+        if not complete and current and not prior:
+            return None
+    return record
+
+
 def _records(outcome, previous, checked):
-    """Filter closed positions and preserve first sightings and freshness."""
+    """Isolate bad positions and keep independently formatted vacancies."""
     now = datetime.fromisoformat(checked)
-    records = {}
-    for variants in outcome["rows"]:
-        open_variants = [
-            row for row in variants
-            if row.get("ApplicationClosed") is not True
-            and str(row.get("ApplicationStatus", "")).casefold() != "closed"
-        ]
-        active = [
-            row for row in open_variants
-            if not _expired(_deadline([row]), now)
-        ]
-        identity = _position_id(variants[0]["PositionID"])
+    records = []
+    complete = set(outcome["complete"])
+    conflicts = set(outcome["conflicts"])
+    partial = outcome["state"] != "success"
+    errors = []
+    for position, group in sorted(outcome["rows"].items()):
+        identity = _position_id(position)
         old = previous.get(identity, {})
-        if active:
-            record = _record(active)
-        else:
-            # Only transfer an established position deadline to the shared
-            # retention path. A closure alone supplies no date.
-            if not old:
+        try:
+            if position in conflicts:
+                raise ValueError("Conflicting variants")
+            variants = [group[key] for key in sorted(group)]
+            record = _position(
+                variants, old, now, position in complete, partial
+            )
+            if record is None:
                 continue
-            deadline = _deadline(variants)
-            if not open_variants and old.get("deadline"):
-                deadline = old["deadline"]
-            elif not _expired(deadline, now):
-                continue
-            record = _record(variants)
-            record["deadline"] = deadline
-            record["status"] = "expired"
-        if identity in records:
-            raise ValueError("Duplicate Mercedes-Benz position")
-        if re.search(r"<[^>]+>|[\x00-\x1f\x7f]", record["summary"]):
-            raise ValueError("Invalid factual summary")
-        before = {key: value for key, value in old.items() if key not in TIMES}
-        updated = old.get("updated_at") if before == record else checked
-        record.update(
-            created_at=old.get("created_at") or outcome["attempt"],
-            first_seen_at=old.get("first_seen_at") or outcome["attempt"],
-            updated_at=updated or checked,
-            last_seen_at=outcome["attempt"],
-            last_checked_at=checked,
+            if re.search(r"<[^>]+>|[\x00-\x1f\x7f]", record["summary"]):
+                raise ValueError("Invalid factual summary")
+            before = {
+                key: value for key, value in old.items() if key not in TIMES
+            }
+            updated = old.get("updated_at") if before == record else checked
+            record.update(
+                created_at=old.get("created_at") or outcome["attempt"],
+                first_seen_at=old.get("first_seen_at") or outcome["attempt"],
+                updated_at=updated or checked,
+                last_seen_at=outcome["attempt"],
+                last_checked_at=checked,
+            )
+            json.dumps(record, ensure_ascii=False).encode()
+            records.append(record)
+        except (ValueError, TypeError, LookupError, OverflowError,
+                AttributeError, RecursionError) as error:
+            errors.append(f"{identity}: {type(error).__name__}")
+    if errors and not partial:
+        outcome.update(
+            state="failed", stage="format",
+            error=f"{len(errors)} invalid positions, first {errors[0]}",
         )
-        records[identity] = record
+        # A formatting gap also requires the partial deadline safeguards.
+        return _records(outcome, previous, checked)
     outcome["stats"]["excluded"] = len(outcome["rows"]) - sum(
-        record["status"] != "expired" for record in records.values()
+        record["status"] == "unknown" for record in records
     )
-    return [records[key] for key in sorted(records)]
+    return sorted(records, key=lambda row: row["id"])
 
 
 def publish(outcome):
-    """Write a full replacement or failure metadata for a last-good pair."""
-    baseline = outcome["baseline"]
-    old = outcome["previous"]
+    """Recover a missing snapshot before cleanup, preserving its timing."""
+    baseline = outcome.get("baseline") or data_source.snapshot(SOURCE_ID)
+    old = outcome.get("previous")
+    if old is None:
+        old = data_source.read(SOURCE_ID, baseline, "metadata.json", {})
     previous = _previous(baseline, old)
     checked = utc_now()
-    files = {}
-    if outcome["state"] == "success":
-        try:
-            files["data.json"] = _records(outcome, previous, checked)
-        except (ValueError, TypeError, LookupError, OverflowError) as error:
-            outcome.update(
-                state="failed", stage="format", error=type(error).__name__
-            )
+    files = {"data.json": _records(outcome, previous, checked)}
     success = outcome["state"] == "success"
-    if not success and not baseline["files"]:
-        return
-    count = len(files["data.json"]) if success else len(previous)
+    if not success and files["data.json"] and outcome["state"] != "blocked":
+        outcome["state"] = "partial"
+    count = len(files["data.json"])
+    pacing = outcome.get("pacing")
+    if pacing is None:
+        pacing = {
+            key: old[key] for key in (
+                "retry_at", "rate_limit_strikes", "interval", "page_interval"
+            ) if key in old
+        }
     metadata = {
         "display_name": "Mercedes-Benz",
         "source": SOURCE_ID,
@@ -308,27 +307,30 @@ def publish(outcome):
         "status": "success" if success else "fail",
         "last_attempt_at": outcome["attempt"],
         "last_success_at": (
-            outcome["attempt"] if success else old["last_success_at"]
+            outcome["attempt"] if success else old.get("last_success_at")
         ),
         "last_checked_at": checked if success else old.get("last_checked_at"),
         "record_count": count,
         "message": (
             "Mercedes-Benz vacancy inventory refreshed" if success
-            else "Last good Mercedes-Benz records retained"
+            else "Incomplete Mercedes-Benz refresh: " + outcome["error"]
         ),
         "error": outcome.get("error"),
-        **outcome["pacing"],
+        **pacing,
     }
     if outcome.get("group_restriction"):
         metadata["group_restriction"] = outcome["group_restriction"]
     if not success:
-        outcome["stats"]["retained"] = count
         metadata["failure_stage"] = outcome["stage"]
-        if outcome.get("publisher_refusal"):
-            metadata["publisher_refusal"] = outcome["publisher_refusal"]
+        refusal = outcome.get("publisher_refusal")
+        if not refusal and not outcome["stats"]["publisher_requests"]:
+            refusal = old.get("publisher_refusal")
+        if refusal:
+            metadata["publisher_refusal"] = refusal
     files["metadata.json"] = metadata
     outcome["revision"] = data_source.commit(
-        SOURCE_ID, baseline, files, date_zone=data_source.LATEST_DAY
+        SOURCE_ID, baseline, files, date_zone=data_source.LATEST_DAY,
+        partial=not success,
     )
-    if success:
+    if outcome["revision"]:
         outcome["stats"]["published"] = metadata["record_count"]
