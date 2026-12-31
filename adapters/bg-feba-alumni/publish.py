@@ -1,11 +1,11 @@
-"""Format FEBA Alumni opportunities and publish a complete source pair."""
+"""Format FEBA Alumni opportunities and publish verified source results."""
 
 import datetime as dt
 import hashlib
 import html
 import re
-from urllib.parse import urlsplit
-from zoneinfo import ZoneInfo
+import urllib.parse
+import zoneinfo
 
 from common import data_source
 
@@ -16,7 +16,7 @@ LANGUAGE = "bg/en"
 PUBLISHER_COUNTRY = "BG"
 PUBLISHER_TYPE = "unknown"
 ATTRIBUTION = "FEBA Alumni"
-CLOSING_ZONE = ZoneInfo("Europe/Sofia")
+CLOSING_ZONE = zoneinfo.ZoneInfo("Europe/Sofia")
 
 _RELEVANT = re.compile(
     r"стипенд|scholarship|академи|обучени|certificate|"
@@ -60,7 +60,7 @@ def post_application_deadlines(title, body):
         "декември": 12,
     }
     day = r"([0-9](?:\s*[0-9])?)"
-    year = r"([0-9](?:\s*[0-9]){3})(?!\s*[0-9])"
+    year = r"([0-9](?:\s*[0-9]){3})(?![0-9]|\s+[0-9](?![0-9]?[:.][0-9]{2}))"
     date = (
         day
         + r"\s*\.\s*"
@@ -79,6 +79,7 @@ def post_application_deadlines(title, body):
         r"регистрация|записване)\s*)?"
     )
     markers = re.compile(
+        r"(?:application )?deadline(?! (?:has been |is )?extended)\b|"
         r"кра(?:ен|йният|йния) срок\b|Срок и начин на кандидатстване\b|"
         r"Срокове за кандидатстване\b|Срокове Кандидатстване\b|"
         r"важни срокове:\s*(?=\d+\.\d+\.\d{4}\s*[-–]\s*"
@@ -95,7 +96,9 @@ def post_application_deadlines(title, body):
             suffix = text[marker.end() :]
             label = marker.group(0).lower()
             extension = "удълж" in label or "extended" in label
-            if label.startswith("кра"):
+            if label.endswith("deadline"):
+                prefix = r"\s*[:–-]?\s*(?:is\s+)?"
+            elif label.startswith("кра"):
                 prefix = (
                     rf"\s*(?:срок\s+)?{scope}[:–-]?\s*(?:е\s+)?(?:до\s*)?"
                 )
@@ -132,123 +135,191 @@ def post_application_deadlines(title, body):
             except ValueError:
                 unresolved_extension |= extension
                 continue
-            dates.add(closing.isoformat())
+            value = closing.isoformat()
+            clock = re.match(
+                r"\s*(?:г\.\s*)?(?:,\s*)?(?:в|до|at|–|-)?\s*"
+                r"(\d{1,2})[:.](\d{2})(?!\d)\s*(?:ч\.?|h\b)?"
+                r"\s*(?:(UTC|GMT)\s*)?(Z\b|[+-]\d{2}:?\d{2})?",
+                suffix[match.end():], re.I
+            )
+            if clock:
+                hour, minute, prefix, offset = clock.groups()
+                zone = CLOSING_ZONE
+                if prefix or offset:
+                    zone = dt.timezone.utc
+                if offset and offset[0] in "+-":
+                    zone = dt.datetime.fromisoformat(
+                        f"{value}T00:00{offset}"
+                    ).tzinfo
+                value = dt.datetime.combine(
+                    closing, dt.time(int(hour), int(minute)), zone
+                ).isoformat()
+            dates.add(value)
             if extension:
-                extensions.add(closing.isoformat())
+                extensions.add(value)
     if unresolved_extension:
         return None
-    if extensions and max(extensions) >= max(dates):
-        return (max(extensions),)
-    return tuple(sorted(dates)) if dates else None
+    # A clock refines a repeated calendar date within the same notice.
+    timed_days = {value[:10] for value in dates if "T" in value}
+    dates.difference_update(timed_days)
+    extensions.difference_update(timed_days)
+    if extensions:
+        latest = max(extensions, key=closing_time)
+        if closing_time(latest) >= max(map(closing_time, dates)):
+            return (latest,)
+    return tuple(sorted(dates, key=closing_time)) if dates else None
 
 
 def plain(value):
     return " ".join(html.unescape(re.sub(r"<[^>]*>", " ", value)).split())
 
 
-def format_records(posts, previous, checked):
-    """Keep unknown deadlines and preserve the original URL-derived IDs."""
-    today = checked.astimezone(CLOSING_ZONE).date().isoformat()
+def closing_time(value):
+    """Compare a Sofia calendar day with an explicit closing instant."""
+    stamp = dt.datetime.fromisoformat(value)
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=CLOSING_ZONE) + dt.timedelta(days=1)
+    return stamp.astimezone(dt.timezone.utc)
+
+
+def format_post(post, old, now):
+    title = plain(post["title"]["rendered"])
+    if not title:
+        raise ValueError(f"Missing title for post {post['id']}")
+    if not _RELEVANT.search(title):
+        return None
+    url = post["link"]
+    key = hashlib.sha256(f"{SOURCE_ID}|{url}".encode()).hexdigest()[:24]
+    prior = old.get(key, {})
+    if not prior and (not _CALL.search(title) or _EXCLUDE.search(title)):
+        return None
+    body = plain(post["content"]["rendered"])
+    if not body:
+        raise ValueError(f"Missing call body for post {post['id']}")
+    text = f"{title} {body}"
+    changes = re.finditer(
+        r"(?P<closed>(?:приемът|кандидатстването|регистрацията) приключи|"
+        r"applications? (?:are|is) closed|no longer accepting applications)|"
+        r"възобновен|отново отворен|reopen(?:ed|ing)?|"
+        r"удължен|удължаваме|deadline (?:has been |is )?extended",
+        text, re.I
+    )
+    latest = None
+    for change in changes:
+        latest = change
+    closed = latest is not None and latest.lastgroup == "closed"
+    if latest is None and (
+        not _CALL.search(title) or _EXCLUDE.search(title)
+    ):
+        return None
+    editorial = re.search(r"(?:разговор с|интервю с)\s", body, re.I)
+    if editorial and not re.search(
+        r"обявяват? стипенд|кандидатств|прием на кандидат|записван|"
+        r"краен срок|applications? open|apply now|open call", title, re.I
+    ):
+        return None
+    dates = post_application_deadlines(title, body)
+    deadline = dates[-1] if dates else None
+    earlier = prior.get("deadline")
+    if (
+        earlier and deadline and earlier != deadline[:10]
+        and closing_time(earlier) > closing_time(deadline)
+    ):
+        raise ValueError("Earlier deadline conflicts with prior extension")
+    if closed:
+        if not prior:
+            return None
+        if earlier and not deadline:
+            raise ValueError("Closure lacks a matching application period")
+        return {"id": key, "status": "closed"}
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme != "https" or parts.netloc not in (
+        "febalumni.org", "www.febalumni.org"
+    ):
+        raise ValueError(f"Invalid notice link for post {post['id']}")
+    category = next(
+        name for name, pattern in _CATEGORIES
+        if re.search(pattern, title, re.I)
+    )
+    published = post.get("date_gmt")
+    if published:
+        stamp = dt.datetime.fromisoformat(published)
+        published = stamp.replace(tzinfo=dt.timezone.utc).isoformat(
+            timespec="milliseconds"
+        ).replace("+00:00", "Z")
+    record = {
+        "id": key,
+        "title": title,
+        "url": url,
+        "source": SOURCE_ID,
+        "source_url": SOURCE_URL,
+        "published_at": published,
+        "summary": "",
+        "tags": [category],
+        "location": None,
+        "deadline": deadline,
+        "language": LANGUAGE,
+        "category": category,
+        "categories": [category],
+        "kind": "opportunity",
+        "host_countries": ["BG"],
+        "eligible_countries": [],
+        "publisher_country": PUBLISHER_COUNTRY,
+        "status": "unknown",
+        "classification": {
+            "method": "feba-publisher-api",
+            "status": "classified",
+            "evidence": [url],
+        },
+    }
+    unchanged = all(prior.get(k) == v for k, v in record.items())
+    record.update(
+        created_at=prior.get("created_at", now),
+        first_seen_at=prior.get("first_seen_at", now),
+        updated_at=prior.get("updated_at", now) if unchanged else now,
+        last_seen_at=now,
+        last_checked_at=now,
+    )
+    return record
+
+
+def format_records(posts, previous, checked, records=None, failures=None):
+    """Keep independently verified calls when another notice is unreadable."""
     now = checked.isoformat(timespec="milliseconds").replace("+00:00", "Z")
     old = {item["id"]: item for item in previous}
-    records = {}
-    expired = 0
+    if records is None:
+        records = {}
+    errors = [] if failures is None else failures
+    conflicts = set()
+    count = 0
     for post in posts:
-        title = plain(post["title"]["rendered"])
-        if not title:
-            raise ValueError(f"Missing title for post {post['id']}")
-        if not _RELEVANT.search(title) or not _CALL.search(title):
+        count += 1
+        try:
+            record = format_post(post, old, now)
+        except (ValueError, KeyError, TypeError, OverflowError) as error:
+            errors.append(f"Post {post['id']}: {type(error).__name__}")
             continue
-        if _EXCLUDE.search(title):
+        if record is None:
             continue
-        body = plain(post["content"]["rendered"])
-        if not body:
-            raise ValueError(f"Missing call body for post {post['id']}")
-        closed = re.search(
-            r"(?:приемът|кандидатстването|регистрацията) приключи|"
-            r"applications? (?:are|is) closed|no longer accepting applications",
-            body, re.I
-        )
-        editorial = re.search(r"(?:разговор с|интервю с)\s", body, re.I)
-        if editorial and not re.search(
-            r"обявяват? стипенд|кандидатств|прием на кандидат|записван|"
-            r"краен срок|applications? open|apply now|open call", title, re.I
-        ):
+        key = record["id"]
+        if key in conflicts:
             continue
-        dates = post_application_deadlines(title, body)
-        elapsed = bool(dates and dates[-1] < today)
-        url = post["link"]
-        key = hashlib.sha256(f"{SOURCE_ID}|{url}".encode()).hexdigest()[:24]
-        prior = old.get(key, {})
-        if (closed or elapsed) and not prior:
-            expired += 1
-            continue
-        if closed or elapsed:
-            deadline = dates[-1] if dates else prior.get("deadline")
-        else:
-            deadline = dates[0] if dates and len(dates) == 1 else None
-        parts = urlsplit(url)
-        if parts.scheme != "https" or parts.netloc not in (
-            "febalumni.org", "www.febalumni.org"
-        ):
-            raise ValueError(f"Invalid notice link for post {post['id']}")
-        category = next(
-            name for name, pattern in _CATEGORIES
-            if re.search(pattern, title, re.I)
-        )
         if key in records:
-            raise ValueError("Duplicate FEBA notice URL")
-        published = post.get("date_gmt")
-        if published:
-            stamp = dt.datetime.fromisoformat(published)
-            published = stamp.replace(tzinfo=dt.timezone.utc).isoformat(
-                timespec="milliseconds"
-            ).replace("+00:00", "Z")
-        record = {
-            "id": key,
-            "title": title,
-            "url": url,
-            "source": SOURCE_ID,
-            "source_url": SOURCE_URL,
-            "published_at": published,
-            "summary": "",
-            "tags": [category],
-            "location": None,
-            "deadline": deadline,
-            "language": LANGUAGE,
-            "category": category,
-            "categories": [category],
-            "kind": "opportunity",
-            "host_countries": ["BG"],
-            "eligible_countries": [],
-            "publisher_country": PUBLISHER_COUNTRY,
-            "status": "expired" if closed or elapsed else "unknown",
-            "classification": {
-                "method": "feba-publisher-api",
-                "status": "classified",
-                "evidence": [url],
-            },
-        }
-        unchanged = all(prior.get(k) == v for k, v in record.items())
-        record.update(
-            created_at=prior.get("created_at", now),
-            first_seen_at=prior.get("first_seen_at", now),
-            updated_at=prior.get("updated_at", now) if unchanged else now,
-            last_seen_at=now,
-            last_checked_at=now,
-        )
+            del records[key]
+            conflicts.add(key)
+            errors.append(f"Duplicate FEBA notice URL for post {post['id']}")
+            continue
         records[key] = record
-    excluded = len(posts) - expired - len(records)
-    print(f"Read {len(posts)}, unseen expired {expired}, "
-          f"other exclusions {excluded}, submitted {len(records)}")
+    print(f"Read {count}, excluded {count - len(records)}, "
+          f"submitted {len(records)}")
+    if failures is None and errors:
+        raise RuntimeError("; ".join(errors))
     return list(records.values())
 
 
 def publish(baseline, records, metadata, state, message, timing):
-    """Keep the previous pair on a failed or blocked collection."""
+    """Submit verified calls and let the shared writer clean every attempt."""
     success = state == "success"
-    if not success and not metadata.get("last_success_at"):
-        return
     now = dt.datetime.now(dt.timezone.utc).isoformat(
         timespec="milliseconds"
     ).replace("+00:00", "Z")
@@ -269,12 +340,15 @@ def publish(baseline, records, metadata, state, message, timing):
         record_count=len(records),
         timing=timing,
     )
-    files = {"metadata.json": metadata}
+    files = {"metadata.json": metadata, "data.json": records}
     if success:
         metadata.update(last_success_at=now, last_checked_at=now)
-        files["data.json"] = records
     revision = data_source.commit(
-        SOURCE_ID, baseline, files, date_zone=CLOSING_ZONE if success else None
+        SOURCE_ID, baseline, files, date_zone=CLOSING_ZONE,
+        partial=not success,
     )
+    if revision is None:
+        print("No prior snapshot or eligible records")
+        return
     print(f"Published {state} at {revision}, "
           f"stored {files['metadata.json']['record_count']} records")
