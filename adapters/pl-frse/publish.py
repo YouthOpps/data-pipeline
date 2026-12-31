@@ -57,6 +57,9 @@ def event_alias(item, other):
 def event_records(records, prior, today):
     """Reconcile news and calendar versions by their shared registration."""
     events = {}
+    # A directly observed notice owns its ID even if its registration link
+    # changed and another notice still matches the previous link.
+    reserved = {item["id"] for item in records}
     for item in records:
         key = event_key(item)
         if key is None:
@@ -114,8 +117,9 @@ def event_records(records, prior, today):
             if item["id"] not in prior:
                 matches = [old for old in prior.values()
                            if event_key(old) == key and event_alias(item, old)]
-                if len(matches) == 1:
+                if len(matches) == 1 and matches[0]["id"] not in reserved:
                     old = matches[0]
+                    reserved.add(old["id"])
                     item["classification"]["evidence"].append(item["url"])
                     item.update(id=old["id"], url=old["url"])
             if deadline is None and item["application_closed"]:
