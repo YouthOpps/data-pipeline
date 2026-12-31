@@ -166,36 +166,29 @@ def publisher_date(value, *, deadline=False):
             if not deadline or parsed.time() == time.min:
                 return parsed.date().isoformat()
             parsed = parsed.replace(tzinfo=STOCKHOLM)
+        if deadline:
+            return parsed.isoformat().replace("+00:00", "Z")
         return parsed.astimezone(timezone.utc).isoformat().replace(
             "+00:00", "Z")
     except ValueError as error:
         raise ValueError("Invalid JobSearch calendar date") from error
 
 
-def deadline_time(value):
-    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", value):
-        return datetime.combine(
-            datetime.fromisoformat(value), time.max,
-            STOCKHOLM
-        )
-    parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    if parsed.utcoffset() is None:
-        raise ValueError("Deadline timestamp has no supported timezone")
-    return parsed
-
-
 def normalize_ad(item, now, old):
     ad = item["facts"]
+    if ad.get("removed") is True:
+        marker = {"id": old["id"], "status": "closed"} if old else None
+        return marker, "removed"
     deadline = publisher_date(ad.get("application_deadline"), deadline=True)
-    removed = ad.get("removed") is True
-    if removed and deadline is None:
-        deadline = old.get("deadline")
-    if deadline and (removed or deadline_time(deadline) <= now):
-        if old:
-            return dict(old, deadline=deadline, status="expired"), "expired"
-        return None, "expired"
-    if removed:
-        return None, "removed"
+    if deadline:
+        closing = datetime.fromisoformat(deadline)
+        if closing.tzinfo is None:
+            elapsed = closing.date() < now.astimezone(STOCKHOLM).date()
+        else:
+            elapsed = closing <= now
+        if elapsed:
+            marker = {"id": old["id"], "status": "expired"} if old else None
+            return marker, "expired"
     decision = role_decision(ad)
     kind = decision["kind"]
     if not kind:
@@ -220,7 +213,7 @@ def normalize_ad(item, now, old):
         f"{label} {provider} in {location}. See the official advertisement "
         "for education, experience and programme eligibility."
     )
-    if len(summary.encode("utf-16-le")) > 1200:
+    if len(summary.encode("utf-16-le")) > 600:
         raise ValueError("Summary exceeds the website limit")
     experience = ad.get("experience_required")
     if experience is not None and type(experience) is not bool:
@@ -248,29 +241,44 @@ def normalize_ad(item, now, old):
     }, kind
 
 
-def format_records(inventory, previous, checked):
+def format_records(inventory, previous, checked, records=None):
     now = datetime.fromisoformat(checked)
     prior = {record["id"]: record for record in previous}
     counts = Counter()
-    records = []
+    if records is None:
+        records = []
+    failures = []
     for native_id, item in inventory.items():
         old = prior.get(SOURCE_ID + "-" + native_id, {})
-        record, reason = normalize_ad(item, now, old)
-        counts[reason] += 1
-        if record is None:
-            continue
-        changed = any(old.get(key) != value for key, value in record.items())
-        record.update(
-            created_at=old.get("created_at", checked),
-            first_seen_at=old.get("first_seen_at", checked),
-            updated_at=checked if changed else old.get("updated_at", checked),
-            last_seen_at=checked,
-            last_checked_at=checked,
-        )
-        records.append(record)
+        try:
+            record, reason = normalize_ad(item, now, old)
+            counts[reason] += 1
+            if record is None:
+                continue
+            if record["status"] in ("closed", "expired"):
+                records.append(record)
+                continue
+            changed = any(
+                old.get(key) != value for key, value in record.items()
+            )
+            record.update(
+                created_at=old.get("created_at", checked),
+                first_seen_at=old.get("first_seen_at", checked),
+                updated_at=(
+                    checked if changed else old.get("updated_at", checked)
+                ),
+                last_seen_at=checked,
+                last_checked_at=checked,
+            )
+            records.append(record)
+        except Exception as error:
+            failures.append(f"{native_id} ({type(error).__name__})")
+    records.sort(key=lambda record: record["id"])
     print(f"Read {len(inventory)}, excluded {len(inventory) - len(records)}, "
           f"submitted {len(records)}. {dict(counts)}")
-    return sorted(records, key=lambda record: record["id"])
+    if failures:
+        raise RuntimeError(f"{len(failures)} invalid ads, first {failures[0]}")
+    return records
 
 
 def metadata(previous, checked, count, state, message, timing):
@@ -287,34 +295,46 @@ def metadata(previous, checked, count, state, message, timing):
         "status": "success" if success else "fail",
         "state": state,
         "last_attempt_at": checked,
-        "last_success_at": checked if success else previous["last_success_at"],
-        "last_checked_at": checked if success else previous["last_checked_at"],
+        "last_success_at": (
+            checked if success else previous.get("last_success_at")
+        ),
+        "last_checked_at": (
+            checked if success else previous.get("last_checked_at")
+        ),
         "record_count": count,
         "message": message,
         "error": None if success else message,
         "timing": timing,
     }
 
+
 def publish(result):
-    """Keep the original data on failure and leave an absent pair absent."""
+    """Submit verified rows and let the shared writer reconcile the snapshot."""
     from common import data_source
 
-    previous = result["previous"]
     records = result["records"]
     state = result["state"]
-    if records is None and not previous:
-        raise SystemExit(result["message"])
     checked = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
-    count = len(records) if records is not None else previous["record_count"]
-    files = {"metadata.json": metadata(
-        previous, checked, count, state, result["message"], result["timing"]
-    )}
-    if records is not None:
-        files["data.json"] = records
+    previous = result["previous"]
+    timing = result["timing"]
+    if previous is None:
+        # Retry the pinned read before replacing any stored cooldown.
+        previous = data_source.read(
+            SOURCE_ID, result["baseline"], "metadata.json", {}
+        )
+        timing = previous.get("timing", {})
+
+    files = {
+        "data.json": records,
+        "metadata.json": metadata(
+            previous, checked, len(records), state, result["message"], timing
+        ),
+    }
     revision = data_source.commit(
-        SOURCE_ID, result["baseline"], files, date_zone=STOCKHOLM
+        SOURCE_ID, result["baseline"], files, date_zone=STOCKHOLM,
+        partial=state != "success"
     )
-    count = files["metadata.json"]["record_count"]
-    print(f"Published {revision} with {count} ads")
+    if revision:
+        print(f"Published {revision} with {len(files['data.json'])} ads")
     if state != "success":
         raise SystemExit(result["message"])
