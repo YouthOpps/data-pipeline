@@ -29,6 +29,8 @@ deadlines when the publisher supplies no unambiguous closing date.
 Read submission windows, funding deadlines and extensions in the relevant
 offer. An extension headline can introduce a dated application period in
 the body. Descriptions of a broader programme do not amend that period.
+Read the revised deadline when an annual application window is extended.
+Ignore repeated navigation headings before the publication date.
 Match separate award
 extensions by name, edition and explicit former day. Unresolved changes
 leave the deadline unknown. A dated short working-day window can establish

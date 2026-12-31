@@ -294,7 +294,19 @@ def application_dates(text, context_year=None, published=None, *, title=""):
     heading = folded(title).rstrip(".")
     value = re.sub(r"(?<=\d)\.(?=[ªº])", "", folded(text))
     if heading:
+        # Ignore repeated navigation headings before the dated article.
+        header, marker, body = value.partition("publicada a ")
+        if marker and re.search(AMENDMENT, heading):
+            header = re.sub(
+                r"(?<!\w)" + re.escape(heading) + r"(?!\w)", ". ", header
+            )
+            value = header + marker + body
         value = heading + ". " + value
+    value = re.sub(
+        r"\bpublicada a (?:\d{1,2} (?:de )?[a-z]+ (?:de )?20\d{2}"
+        r"|\d{1,2}/\d{1,2}/20\d{2})\b[.:]?",
+        "", value,
+    )
     start = 0
     for reopening in re.finditer(rf"\b(?:{REOPENING})\b", value):
         start = reopening.start()
@@ -342,9 +354,13 @@ def application_dates(text, context_year=None, published=None, *, title=""):
     )
     # Keep project schedules outside application qualifiers.
     qualifier = (
-        r"(?:(?!\b(?:que|execucao|decorrem|decorre|decorrera)\b)"
+        r"(?:(?!\b(?:que|execucao|decorrem|decorre|decorrera|"
+        r"calendario|realizacao|duracao)\b|"
+        r"(?:,\s*|\bcom\s+)(?:com\s+)?(?:atividades?|acoes|sessoes?)\b)"
         r"[^.!?;]){0,180}?"
     )
+    # A numbered device or programme label may contain a decimal point.
+    label = qualifier + r'(?:\d+\.\d+(?: (?:«[^»]+»|"[^"]+"))?)?'
     for expression in (
         r"\bprorrogado (?:o )?prazo para apresentacao de candidaturas"
         r"[^.!?;]{0,100}?\s+" + until,
@@ -387,13 +403,16 @@ def application_dates(text, context_year=None, published=None, *, title=""):
         r"candidaturas ao programa [^.!?;]{1,100},? encontram-se abertas) "
         + until,
         r"\bprorroga (?:o prazo (?:de|das) |(?:a )?fase de |as )?"
-        r"candidaturas(?: (?:para|por) " + qualifier + r",?)? " + extension_date,
+        r"candidaturas(?: (?:para|por) " + label + r",?)? " + extension_date,
         r"\bprorrogado (?:o )?prazo de candidaturas (?:para|a) "
         + qualifier + r",? " + extension_date,
         r"\bprorrogacao (?:do prazo (?:de|para)|das) candidaturas"
         r"(?: " + qualifier + r",)? " + extension_date,
         r"\bprazo para (?:entidades )?promotor[ae]s "
         + qualifier + r" alargado " + until,
+        r"\bcandidaturas para entidades (?:promotoras|organizadoras) " + until,
+        r"\bentidades (?:promotoras|organizadoras) podem apresentar "
+        r"a (?:sua )?candidatura " + until,
         r"\bcandidaturas para entidades organizadoras decorrem "
         r"\d{1,2} de [a-z]+ a " + date_end,
         r"\bcandidate [^.!?;]{1,100} a estes premios,\s+" + until,
@@ -411,6 +430,18 @@ def application_dates(text, context_year=None, published=None, *, title=""):
         until + r", [^.!?;]{0,150}\bpodem apresentar a candidatura\b",
     ):
         matches.extend(re.finditer(expression, value))
+    # The usual annual window can intervene between the application period
+    # and its extension. Only use the revised date for that same intake.
+    annual = (
+        r", que decorre anualmente entre " + date_start + r" e "
+        + date_start + r", foi prorrogado " + until
+    )
+    matches.extend(
+        re.finditer(
+            r"\b(?:periodo|prazo)(?: anual)? de candidaturas" + qualifier + annual,
+            value,
+        )
+    )
     matches.extend(
         re.finditer(
             r"(?:candidaturas|inscricoes)"
@@ -477,6 +508,23 @@ def application_dates(text, context_year=None, published=None, *, title=""):
             years = explicit_years.get((int(day), number), set())
             if not year and len(years) == 1:
                 year = next(iter(years))
+                if match.end() <= len(heading):
+                    # A dated body can establish a cross-year intake. Reject
+                    # a different edition or a year outside that intake.
+                    if context_year and int(context_year) != int(year):
+                        # The intake may close before the advertised edition
+                        # when the same application window names that edition.
+                        if int(context_year) != int(year) + 1 or not any(
+                            other.start() > len(heading)
+                            and other.groups() == (day, month, year)
+                            and re.search(
+                                rf"\bedicao (?:de )?{context_year}\b", other[0]
+                            )
+                            for other in matches
+                        ):
+                            return set()
+                    if published and int(year) - int(published[:4]) not in (0, 1):
+                        return set()
             if not year and context_year and published:
                 # An edition may follow its intake. A dated application
                 # reference can settle the conflict, an edition alone cannot.
@@ -755,11 +803,7 @@ def parse_detail(root, url, published=None):
     body = " ".join(
         block.text(exclude=("h1", "nav")) for block in blocks
     )
-    body = re.sub(
-        r"\bpublicada a (?:\d{1,2} (?:de )?[a-z]+ (?:de )?20\d{2}"
-        r"|\d{1,2}/\d{1,2}/20\d{2})\b[.:]?",
-        "", folded(body),
-    ).strip()
+    body = folded(body).strip()
     notice = title.rstrip(".") + ". " + body
     record["deadline"] = application_deadline(body, year, published, title=title)
     if not programme and re.search(AMENDMENT, folded(title)):
