@@ -139,9 +139,11 @@ deadline retains unknown availability.
 Multiple deadlines without a single applicable date require separate review.
 A labelled calendar deadline stays a date through
 the end of its day in UTC−12 when no publisher zone is known. Recognized
-UTC, GMT and US Eastern closing times produce UTC timestamps. An explicit
-extension supersedes an earlier date. If several deadlines apply, keep the
-call until all have elapsed, without assigning one date to all applicants.
+UTC, GMT and US Eastern closing times retain their stated offset so the
+three-day admission rule uses the local calendar. Expiry uses the exact
+instant. An explicit extension supersedes an earlier date. If several
+deadlines apply, keep the call until all have elapsed, without assigning
+one date to all applicants.
 Dates covered by the website's existing Opportunity Desk review rule retain
 the reported value and receive unknown status until verified. The website
 keeps these references out of active applications. No year is inferred.

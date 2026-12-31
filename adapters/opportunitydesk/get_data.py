@@ -595,7 +595,7 @@ def _instant(day, match):
             return None
         if zone.upper() in ("EST", "EDT") and local.tzname() != zone.upper():
             return None
-        return local.astimezone(timezone.utc)
+        return local
     except ValueError:
         return None
 
@@ -606,17 +606,24 @@ def _historical(line, start):
                      before, re.I)
 
 
+def _application_states(line):
+    for match in APPLICATION_STATE.finditer(line):
+        if not _historical(line, match.start()):
+            yield match
+
+
 def _current_period(blocks):
     """Separate the reopening announcement from the current period."""
     for index in range(len(blocks) - 1, -1, -1):
-        openings = list(REOPENED.finditer(blocks[index]))
+        openings = [match for match in _application_states(blocks[index])
+                    if REOPENED.fullmatch(match[0])]
         if not openings:
             continue
         opening = openings[-1]
         after = [blocks[index][opening.end():], *blocks[index + 1:]]
         before = [*blocks[:index], blocks[index][:opening.start()]]
         for pos in range(index, -1, -1):
-            states = list(APPLICATION_STATE.finditer(before[pos]))
+            states = list(_application_states(before[pos]))
             if states:
                 before = [before[pos][states[-1].end():], *before[pos + 1:]]
                 break
@@ -1135,9 +1142,7 @@ def _event_roundup(title, blocks):
 def _closed(title, blocks, extended):
     closed = bool(re.match(r"^\s*[\[(]?closed\b", title, re.I))
     for line in blocks:
-        for match in APPLICATION_STATE.finditer(line):
-            if _historical(line, match.start()):
-                continue
+        for match in _application_states(line):
             if extended and re.search(r"passed|expired", match[0], re.I):
                 continue
             closed = not REOPENED.fullmatch(match[0])
@@ -1347,7 +1352,8 @@ def get_data(client, robots_text, records, rows, window):
                 print(gaps[identity], flush=True)
                 continue
             text = " ".join(blocks)
-            reopened = bool(REOPENED.search(text))
+            reopened = any(REOPENED.fullmatch(match[0])
+                           for line in blocks for match in _application_states(line))
             invitation = reopened or bool(INVITATION.search(text))
             application = invitation or NO_FIXED_DEADLINE.search(text) or re.search(
                 r"\b(?:eligibility|eligible|applications?|apply|applicants?"
