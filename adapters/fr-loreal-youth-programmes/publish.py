@@ -1,15 +1,16 @@
-"""Format standing programmes and publish a complete source snapshot."""
+"""Format standing programmes and publish verified source results."""
 
+from datetime import datetime, timezone
 from hashlib import sha256
 from html.parser import HTMLParser
 import json
 import os
 import re
-from urllib.parse import urljoin
+from urllib.parse import urljoin, urlsplit
 
-from common import data_source, timing
+from common import data_source
 from common.robots import Blocked
-from .get_data import Careers, SITE
+from .get_data import SITE
 
 SOURCE = 'fr-loreal-youth-programmes'
 NAME = 'L’Oréal youth programme overviews'
@@ -133,9 +134,13 @@ def summary(page, category):
             raise ValueError('Missing SeedZ programme identity')
     subject = (r'seedz(?: management trainee)?' if category == 'jobs'
                else r'internships? and apprenticeships?')
-    if re.search(r'\b' + subject + r' (?:programmes? )?(?:has ended|'
-                 r'was withdrawn|is no longer offered|has been discontinued)',
-                 text):
+    withdrawn = re.search(
+        r'\b' + subject + r' (?:programmes? )?(?:has ended|was withdrawn|'
+        r'(?:is|are) no longer offered|has been discontinued)\b', text)
+    if withdrawn:
+        if re.search(r'\b(?:reopened|relaunched|resumed|extended|'
+                     r'applications (?:are )?(?:now |again )?open)\b', text):
+            raise ValueError('Conflicting programme status')
         return None
     if re.search(r'application deadline|apply by \d|applications (?:are '
                  r'closed|close on|open until)', text):
@@ -165,98 +170,142 @@ def summary(page, category):
         'eligibility depend on the individual role.')
 
 
-def format_records(pages, previous, stamp):
-    """Match canonical URLs first, then a unique moved programme."""
-    records = []
+class CoverageError(ValueError):
+    """A programme could not be resolved independently."""
+
+
+def format_record(url, category, response, old, source_url):
+    html, headers = response
+    page = Overview()
+    page.feed(html)
+    page.close()
+    check_indexing(page, headers)
+    title = ' '.join(' '.join(page.title).split())
+    if not (page.complete and title and page.canonical
+            and urljoin(url, page.canonical) == url):
+        raise ValueError('Incomplete or ambiguous programme identity')
+    if old and old['category'] != category:
+        raise ValueError('Conflicting programme category')
+    description = summary(page, category)
+    if description is None:
+        if old and old['url'] != url:
+            raise ValueError('Withdrawal at a different programme URL')
+        if old and old.get('deadline'):
+            raise ValueError('Withdrawal conflicts with a dated period')
+        if old:
+            return {'id': old['id'], 'status': 'closed'}
+        return None
+    if old and old.get('deadline'):
+        raise ValueError('Unresolved prior application period')
+    stamp = datetime.now(timezone.utc).isoformat().replace('+00:00', 'Z')
+    record = {
+        'id': old['id'] if old else (
+            SOURCE + '-' + sha256(url.encode()).hexdigest()[:24]),
+        'title': title, 'url': url, 'source': SOURCE,
+        'source_url': source_url, 'published_at': None,
+        'summary': description, 'tags': TAGS[category],
+        'location': None, 'deadline': None, 'language': 'en',
+        'category': category, 'categories': [category],
+        'kind': 'programme', 'host_countries': [],
+        'eligible_countries': [], 'publisher_country': 'FR',
+        'status': 'unknown',
+        'classification': {'method': 'official-programme-overview',
+                           'status': 'unknown', 'evidence': [url]},
+    }
+    old = old or {}
+    changed = any(old.get(key) != value for key, value in record.items())
+    updated = stamp if changed else old.get('updated_at', stamp)
+    record.update(created_at=old.get('created_at', stamp),
+                  first_seen_at=old.get('first_seen_at', stamp),
+                  updated_at=updated,
+                  last_seen_at=stamp, last_checked_at=stamp)
+    return record
+
+
+def format_records(pages, previous, result):
+    """Resolve moves only with complete coverage of the affected track."""
     prior = {row['url']: row for row in previous}
-    for row in previous:
-        if row['url'] in pages:
-            continue
-        replacements = [url for url, (track, _) in pages.items()
-                        if track == row['category'] and url not in prior]
-        if len(replacements) != 1:
-            raise ValueError('Unresolved prior programme coverage')
-        prior[replacements[0]] = row
-    source_url = next(url for url, (category, _) in pages.items()
-                      if category == 'internships')
-    for url, (category, (html, headers)) in pages.items():
-        page = Overview()
-        page.feed(html)
-        page.close()
-        check_indexing(page, headers)
-        title = ' '.join(' '.join(page.title).split())
-        if not (page.complete and title and page.canonical
-                and urljoin(url, page.canonical) == url):
-            raise ValueError('Incomplete or ambiguous programme identity')
-        description = summary(page, category)
-        if description is None:
-            print(f'Withdrawn programme {url}')
-            continue
+    source_url = next((url for url, (category, _) in pages.items()
+                       if category == 'internships'),
+                      result['previous'].get('source_url') or SITE)
+    failures = []
+    blocked = False
+    for url, (category, response) in pages.items():
         old = prior.get(url)
-        record = {
-            'id': old['id'] if old else (
-                SOURCE + '-' + sha256(url.encode()).hexdigest()[:24]),
-            'title': title, 'url': url, 'source': SOURCE,
-            'source_url': source_url, 'published_at': None,
-            'summary': description, 'tags': TAGS[category],
-            'location': None, 'deadline': None, 'language': 'en',
-            'category': category, 'categories': [category],
-            'kind': 'programme', 'host_countries': [],
-            'eligible_countries': [], 'publisher_country': 'FR',
-            'status': 'unknown',
-            'classification': {'method': 'official-programme-overview',
-                               'status': 'unknown', 'evidence': [url]},
-        }
-        old = old or {}
-        changed = any(old.get(key) != value for key, value in record.items())
-        record.update(created_at=old.get('created_at', stamp),
-                      first_seen_at=old.get('first_seen_at', stamp),
-                      updated_at=stamp if changed else old['updated_at'],
-                      last_seen_at=stamp, last_checked_at=stamp)
-        records.append(record)
-    return records
+        if not old:
+            missing = [row for row in previous
+                       if row['category'] == category
+                       and row['url'] not in pages]
+            candidates = [key for key, (track, _) in pages.items()
+                          if track == category and key not in prior]
+            if missing:
+                if ('state' in result or len(missing) != 1
+                        or len(candidates) != 1):
+                    failures.append(f'Unresolved {category} identity')
+                    continue
+                old = missing[0]
+        try:
+            row = format_record(url, category, response, old, source_url)
+            if row:
+                result['records'].append(row)
+        except Blocked as error:
+            blocked = True
+            failures.append(f'{urlsplit(url).path}: {error}')
+        except Exception as error:
+            detail = str(error) if isinstance(error, ValueError) else (
+                type(error).__name__)
+            failures.append(f'{urlsplit(url).path}: {detail}')
+
+    for old in previous:
+        if old['url'] not in pages and not any(
+                row['id'] == old['id'] for row in result['records']):
+            failures.append(f"Unresolved {old['category']} coverage")
+    if blocked:
+        raise Blocked(' | '.join(failures))
+    if failures:
+        raise CoverageError(' | '.join(failures))
 
 
 def format_files(result):
-    """Keep the last successful data on incomplete runs."""
     previous = result['previous']
     state = result['state']
-    client = Careers()
-    timing.apply(client.limiter, previous.get('timing', {}), result['timing'])
-    metadata = dict(previous, state=state, last_attempt_at=result['attempt'],
-                    timing=timing.snapshot(client.limiter))
-    files = {'metadata.json': metadata}
+    records = result['records']
+    source_url = next((row['source_url'] for row in records
+                       if 'source_url' in row),
+                      previous.get('source_url') or SITE)
+    metadata = dict(
+        previous, display_name=NAME, source=SOURCE, website_url=SITE,
+        source_url=source_url, language='en', publisher_country='FR',
+        publisher_type='company', attribution=NAME, state=state,
+        last_attempt_at=result['attempt'], timing=result['timing'])
     if state == 'success':
-        records = result['records']
-        files['data.json'] = records
         metadata.update(
-            display_name=NAME, source=SOURCE, website_url=SITE,
-            source_url=next((r['source_url'] for r in records), SITE),
-            language='en', publisher_country='FR', publisher_type='company',
-            attribution=NAME, status='success', record_count=len(records),
-            last_checked_at=result['checked'],
+            status='success', last_checked_at=result['checked'],
             last_success_at=result['attempt'],
             message=f'Collected {len(records)} official programme overviews',
             failure_stage=None, error=None)
-    elif previous.get('last_success_at'):
+    else:
         metadata.update(status='fail', failure_stage=result['stage'],
                         error=result['reason'],
                         message=f"{state} at {result['stage']}")
-    else:
-        return {}
-    return files
+    return {'metadata.json': metadata, 'data.json': records}
 
 
 def publish(directory):
     if os.environ.get('GITHUB_ACTIONS') != 'true':
         raise RuntimeError('Publication requires GitHub Actions')
-    result = json.loads((directory / 'result.json').read_text(encoding='utf-8'))
+    payload = (directory / 'result.json').read_text(encoding='utf-8')
+    result = json.loads(payload)
+    if result['stage'] == 'snapshot':
+        # No publisher access occurred. Recover the baseline for cleanup.
+        baseline = data_source.snapshot(SOURCE)
+        prior = data_source.read(SOURCE, baseline, 'metadata.json', {})
+        result.update(baseline=baseline, previous=prior,
+                      timing=prior.get('timing', {}))
     files = format_files(result)
-    if 'data.json' in files:
-        revision = data_source.commit(
-            SOURCE, result['baseline'], files, date_zone=data_source.LATEST_DAY)
+    revision = data_source.commit(
+        SOURCE, result['baseline'], files, date_zone=data_source.LATEST_DAY,
+        partial=result['state'] != 'success')
+    if revision:
         count = files['metadata.json']['record_count']
         print(f'Committed {count} programme overviews at {revision}')
-    elif files:
-        revision = data_source.commit(SOURCE, result['baseline'], files)
-        print(f"Committed {result['state']} at {revision}")
