@@ -9,8 +9,7 @@ import re
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
-from adapters.cisco.get_data import canonical_job, ENTRY_URL, SOURCE_URL
-from adapters.cisco.get_data import WEBSITE_URL
+from adapters.cisco import get_data
 from common import data_source
 
 ATTRIBUTION = "Cisco official early-career job listings"
@@ -163,15 +162,6 @@ def excluded(card, deadline, reason):
     return None, reason
 
 
-def closed(card, deadline, reason):
-    """Keep a confirmed early closure through the original retention window."""
-    deadline = deadline or card["prior"].get("deadline")
-    record, reason = excluded(card, deadline, reason)
-    if record and deadline:
-        record["status"] = "expired"
-    return record, reason
-
-
 def us_locations(job):
     locations = job.get("jobLocation")
     locations = locations if isinstance(locations, list) else [locations]
@@ -228,7 +218,7 @@ def parse_detail(text, card, now):
         if card["pending"]:
             raise ValueError("Unresolved Cisco search location")
         if current.get("postingStatus") == "CLOSED":
-            return closed(card, None, "closed")
+            return excluded(card, None, "closed")
         raise ValueError(f"Missing JobPosting for {card['id']}")
     identifier = job.get("identifier")
     if (not isinstance(identifier, dict) or
@@ -237,7 +227,7 @@ def parse_detail(text, card, now):
         raise ValueError("Cisco job identifier differs from inventory")
     employer = job.get("hiringOrganization")
     if (not isinstance(employer, dict) or employer.get("name") != "Cisco" or
-            canonical_job(employer.get("url", "")) != card["id"]):
+            get_data.canonical_job(employer.get("url", "")) != card["id"]):
         raise ValueError(
             "Cisco structured employer or detail identity changed")
     title = job.get("title")
@@ -250,18 +240,20 @@ def parse_detail(text, card, now):
     if card["pending"]:
         card["locations"] = us_locations(job)
     deadline = timestamp(job.get("validThrough"), "closing date")
+    posted = timestamp(job.get("datePosted"), "posting date")
+    card["posted"] = posted
+    if current.get("postingStatus") == "CLOSED":
+        return excluded(card, deadline, "not-open-current-application")
     if expired(deadline, now):
         if card["prior"]:
             return dict(card["prior"], deadline=deadline,
                         status="expired"), "expired"
         return None, "expired"
-    if current.get("postingStatus") == "CLOSED":
-        return closed(card, deadline, "not-open-current-application")
     if current.get("postingStatus") != "OPEN":
         raise ValueError("Unassessed Cisco posting status")
-    if not card["entry"] and not is_youth_vacancy(
-            title, job.get("occupationalCategory")):
-        return excluded(card, deadline, "title-signal-not-confirmed-youth-role")
+    generic = not is_youth_vacancy(title, job.get("occupationalCategory"))
+    if generic and not card["entry"] and not card["prior"]:
+        return None, "title-signal-not-confirmed-youth-role"
     description = job.get("description")
     if not isinstance(description, str) or not description.strip():
         raise ValueError("Cisco eligibility description missing")
@@ -290,13 +282,21 @@ def parse_detail(text, card, now):
     locations = card["locations"] if card["pending"] else us_locations(job)
     if not locations:
         return excluded(card, deadline, "outside-united-states")
-    posted = timestamp(job.get("datePosted"), "posting date")
+    if generic and not card["entry"]:
+        prior = card["prior"]
+        # Preserve prior eligibility while the entry search is inconclusive.
+        extension = None
+        if (posted and posted == prior.get("published_at") and deadline and
+                prior.get("deadline") and
+                closing_time(deadline) > closing_time(prior["deadline"])):
+            extension = dict(prior, deadline=deadline, status="open")
+        return extension, "unresolved-entry-level-evidence"
     category = "internships" if re.search(r"\b(intern|internship|co[ -]op)\b",
                                           title, re.I) else "training"
     record = {
         "id": "cisco-" + card["id"],
         "source": "cisco",
-        "source_url": SOURCE_URL,
+        "source_url": get_data.SOURCE_URL,
         "title": title,
         "url": card["url"],
         "category": category,
@@ -317,10 +317,10 @@ def parse_detail(text, card, now):
         "source_documents": [card["url"]],
     }
     if card["sitemap"]:
-        record["source_documents"].insert(0, SOURCE_URL)
+        record["source_documents"].insert(0, get_data.SOURCE_URL)
     if card["entry"]:
-        record["source_documents"].append(ENTRY_URL)
-        if not is_youth_vacancy(title, job.get("occupationalCategory")):
+        record["source_documents"].append(get_data.ENTRY_URL)
+        if generic:
             record["category"] = "jobs"
             record["summary"] = (
                 "Cisco lists this US role under entry-level jobs. "
@@ -340,17 +340,18 @@ def utc_now():
         timespec="milliseconds").replace("+00:00", "Z")
 
 
-def expired(value, now):
-    if not value:
-        return False
+def closing_time(value):
     cutoff = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if cutoff.tzinfo is None:
-        cutoff = datetime.combine(
-            cutoff.date(), time.max, DATE_ZONE)
-    return cutoff < now
+        cutoff = datetime.combine(cutoff.date(), time.max, DATE_ZONE)
+    return cutoff
 
 
-def format_records(inventory, previous):
+def expired(value, now):
+    return bool(value) and closing_time(value) <= now
+
+
+def format_records(inventory, previous, records=None, periods=None):
     """Use one cutoff and keep original discovery and content change times."""
     details, pending, missing_us = inventory
     recovered = set()
@@ -358,7 +359,10 @@ def format_records(inventory, previous):
     now = datetime.fromisoformat(checked.replace("Z", "+00:00"))
     old = {row["id"]: row for row in previous}
     counts = Counter()
-    records = []
+    if records is None:
+        records = []
+    if periods is None:
+        periods = {}
     errors = []
     for key, (url, text, entry, sitemap) in sorted(details.items()):
         prior = old.get("cisco-" + key, {})
@@ -366,13 +370,16 @@ def format_records(inventory, previous):
                 "sitemap": sitemap, "pending": key in pending}
         try:
             record, reason = parse_detail(text, card, now)
-        except (ValueError, KeyError, TypeError, AttributeError) as error:
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError,
+                RecursionError, AssertionError) as error:
             print("Cisco classification", key, type(error).__name__, flush=True)
             errors.append(key)
             continue
         if key in pending and card["locations"]:
             recovered.add(key)
         counts[reason] += 1
+        if reason == "unresolved-entry-level-evidence":
+            errors.append(key)
         if not record:
             continue
         same = all(prior.get(k) == v for k, v in record.items())
@@ -383,49 +390,90 @@ def format_records(inventory, previous):
             last_seen_at=checked,
             last_checked_at=checked,
         )
+        periods[record["id"]] = card.get("posted")
         records.append(record)
     print("Classified", len(details), dict(counts), "retained", len(records))
     if errors:
         raise ValueError(f"Unresolved Cisco classifications: {len(errors)}")
-    if len(recovered) != missing_us:
-        print("Cisco US location checks", sorted(recovered), "expected", missing_us)
+    if missing_us is not None and len(recovered) != missing_us:
+        print("Cisco US location checks", sorted(recovered),
+              "expected", missing_us)
         raise ValueError("Unreconciled Cisco US location coverage")
     return records
 
 
+def newer_posting(posted, previous):
+    """Require a strictly later posting before accepting a new period."""
+    if not posted or not previous:
+        return False
+    try:
+        current = datetime.fromisoformat(posted)
+        prior = datetime.fromisoformat(previous)
+        if current.tzinfo is None or prior.tzinfo is None:
+            return current.date() > prior.date()
+        return current > prior
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def verified_subset(records, previous, periods):
+    """Require matching period evidence before removing a prior posting."""
+    old = {row["id"]: row for row in previous}
+    verified = []
+    for row in records:
+        prior = old.get(row["id"])
+        if prior:
+            posted = periods[row["id"]]
+            deadline = prior.get("deadline")
+            if row["status"] != "open":
+                if (not posted or posted != prior.get("published_at") or
+                        deadline != row.get("deadline")):
+                    continue
+            elif (deadline and row.get("deadline") != deadline and
+                  not newer_posting(posted, prior.get("published_at"))):
+                # A stale alias can still advertise the original deadline.
+                try:
+                    if not row.get("deadline") or expired(
+                            row["deadline"], closing_time(deadline)):
+                        continue
+                except (TypeError, ValueError, OverflowError):
+                    print("Unresolved prior Cisco deadline", row["id"])
+                    continue
+        verified.append(row)
+    return verified
+
+
 def publish(result):
-    """Commit the pair on success, or preserve the last successful data."""
+    """Submit verified progress and report incomplete coverage to Actions."""
     previous = result["previous"]
     state = result["state"]
     success = state == "success"
     checked = result["checked"]
     message = result["message"]
     records = result["records"]
-    if not success and not previous.get("last_success_at"):
-        raise RuntimeError(message)
     metadata = {
         "source": "cisco",
         "display_name": "Cisco US early-career vacancies",
-        "source_url": SOURCE_URL,
-        "website_url": WEBSITE_URL,
+        "source_url": get_data.SOURCE_URL,
+        "website_url": get_data.WEBSITE_URL,
         "publisher_country": "US",
         "attribution": ATTRIBUTION,
         "status": "success" if success else "fail",
         "state": state,
         "last_attempt_at": checked,
-        "last_success_at": checked if success else previous["last_success_at"],
+        "last_success_at": checked if success else previous.get(
+            "last_success_at"),
         "last_checked_at": checked,
-        "record_count": len(records) if success else previous["record_count"],
+        "record_count": len(records),
         "message": message,
         "error": None if success else message,
         "timing": result["timing"],
     }
-    files = {"metadata.json": metadata}
-    if success:
-        files["data.json"] = records
+    files = {"metadata.json": metadata, "data.json": records}
     revision = data_source.commit(
-        "cisco", result["baseline"], files, date_zone=DATE_ZONE)
+        "cisco", result["baseline"], files, date_zone=DATE_ZONE,
+        partial=not success)
     print("Cisco data-source revision", revision)
     if not success:
-        raise RuntimeError(message)
+        raise RuntimeError(f"{state}: {message}")
     print("Cisco published records", files["metadata.json"]["record_count"])

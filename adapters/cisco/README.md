@@ -46,8 +46,15 @@ data requires a detail location check before accepting the US count.
 [Run 52517789389](https://github.com/YouthOpps/data-pipeline/actions/runs/52517789389)
 showed repeated international rows and an unresolved US detail. Missing
 required details fail the refresh. Previously published
-IDs still in the sitemap are also checked. The
-separate French Canadian index is outside the scope.
+IDs missing from both inventories require a check of their prior official
+URL. An unresolved detail leaves coverage incomplete. A prior generic title
+without current entry-level evidence remains unresolved even in the sitemap.
+A verified extension for the same posting updates its deadline while the
+prior eligibility evidence is preserved. The separate French Canadian
+index is outside the scope. Neither the sitemap
+nor the rotating search pages guarantee descending application deadlines
+or placement of undated jobs. The collector follows all advertised pages
+and applies deadline rules locally.
 
 ## Eligibility
 
@@ -62,12 +69,9 @@ official Cisco link. Citizenship and work authorization remain unspecified.
 
 Explicit `validThrough` instants retain their offsets. Calendar dates
 remain open through the end of the day in Cisco's home timezone
-(America/Los_Angeles). Missing deadlines remain unknown. For a previously
-published role with a newly confirmed elapsed deadline, the collector passes
-the corrected date and expired status to shared publication. Confirmed early
-closures use the current deadline or the prior date when omitted. Shared
-retention keeps expired records for six calendar months after their deadline using
-the same timezone for calendar dates. The native number determines
+(America/Los_Angeles). Missing deadlines remain unknown. The shared writer removes expired and confirmed closed vacancies
+on every attempt. It excludes new IDs due through local day three and
+retains existing near-due roles until closure or expiry. The native number determines
 `cisco-<id>`. Refreshes preserve first discovery and creation times,
 update the content timestamp only on changes and advance both
 observation times.
@@ -81,7 +85,16 @@ gaps are 12.2 seconds after requests and 30 seconds between inventory pages.
 The workflow restores timing from the latest trusted main backup and source
 metadata. It saves timing before requesting publication credentials.
 
-A complete scan can publish an empty list. Success writes the source pair
-atomically. Incomplete or blocked runs preserve the previous records and
-success time and report failure in Actions. The first failure leaves a
-missing source pair absent.
+One five-hour collection window covers access, robots, inventory, details
+and retries. A request must fit with its wait and 90-second timeout.
+The workflow saves the strongest next inventory time. Failed timing
+recovery stops collection without replacing the trusted backup.
+
+A complete scan can publish an empty list. On interrupted coverage the
+formatter uses completed details and the shared writer merges verified
+records with unseen valid vacancies. A partial removal requires matching
+posting date and deadline. An older alias cannot shorten a known extension.
+A confirmed newer posting can reopen with an unknown deadline.
+Incomplete runs preserve the last full success and report partial, failed
+or blocked outcomes in Actions. Even zero progress triggers expiry cleanup.
+An empty first failure creates no source pair.
