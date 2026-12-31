@@ -26,11 +26,8 @@ any outstanding cooldown.
    on refusal. Record the limitation and retain only supported vacancy facts.
    A genuine challenge, login requirement or applicable collection prohibition
    stops the run. Retain continuing restrictions in existing source metadata.
-   Before first publication, failure creates no folder or saved metadata.
-   The coordinator must use the Action outcome to honor active restrictions
-   and cooldowns before another dispatch. A historical HTTP status alone
-   does not establish a continuing ban. After a Group document exhausts its
-   connection, timeout or server-error retry, log the gap and check remaining
+   After a Group document exhausts its connection, timeout or server-error
+   retry, log the gap and check remaining
    permitted documents and the independent API. Fail the refresh if the gap
    remains.
 2. Check API robots independently. Query the official EN inventory for career
@@ -40,11 +37,15 @@ any outstanding cooldown.
    once and log the offset and validation error. Continue known windows after
    a gap, using the last reported total if the first window fails. Count
    all returned rows outside the overlap, keeping identical variants once
-   and rejecting conflicting facts for the same ID. Discard
-   incomplete passes and allow up to four traversals to obtain
-   two consecutive complete inventories with matching facts and criteria links,
+   and isolating conflicting facts for the same ID. Keep verified variants
+   as each window is parsed, including usable records beside a malformed
+   descriptor. Allow up to four traversals to obtain two consecutive complete
+   inventories with matching facts and criteria links,
    including for a zero total. Unresolved gaps prevent replacement.
-   Include older open roles and reconcile removals each run.
+   The portal search provides PositionID order. No official guarantee covers
+   descending application deadlines, undated vacancies or amendments. Scan
+   all reachable windows and filter locally. Reconcile withdrawals only on
+   complete coverage.
    [Run 52434826067](https://github.com/YouthOpps/data-pipeline/actions/runs/52434826067)
    failed validation on the first HTTP 200 search response. The log cannot
    distinguish malformed data from a descriptor change. Missing city, employer,
@@ -67,16 +68,24 @@ before selecting a title and combining locations. Retain a position while it has
 a current variant. Use explicit application deadlines only. Date-only deadlines
 without a documented timezone remain inclusive through the end of the day in
 UTC−12. Publication and employment dates are provenance only. Missing
-application deadlines stay unknown. For a previously published position with
-no active variant and a confirmed elapsed application deadline, send the
-expired record to shared publication. For confirmed early closure of all
-variants, keep the original published deadline. Retain expired records for
-six calendar months from the deadline, including after disappearance.
-Conflicting deadlines require review. Closure alone supplies no deadline.
+application deadlines stay unknown. Keep timed deadlines with the stated
+offset. Shared publication removes elapsed records immediately, including
+older rows on a failed run. Exclude new positions due today or in the next
+three local calendar days. Existing near-due positions stay until expiry.
+
+An incomplete scan can establish closure only with complete variant evidence,
+a matching prior vacancy link and no conflicting deadline. A position group
+bounded by distinct IDs or the inventory edges establishes variant coverage.
+Keep an existing later deadline when a partial observation is shorter or
+undated. A verified reopening replaces a closed status. A conflicting position
+or formatting error leaves the other positions eligible for publication.
 
 ## Budget and publication
 
-One budget covers both origins, robots, redirects and retries. Wait at least
+One five-hour collection window covers both origins, robots, redirects and
+retries. Reserve the 60-second request timeout before starting each request.
+Hand off verified progress and the strongest remaining wait when the next
+request cannot fit. Publication runs separately. Wait at least
 60 seconds before the first request, 12.2 seconds after each response and
 30 seconds between inventory requests, including across passes. Permit at most
 five starts per rolling minute. Respect stronger retained and publisher timing.
@@ -87,12 +96,19 @@ after at least 30 seconds. Retry missing Group documents once and continue
 other permitted documents after an isolated 404, 410 or robots exclusion.
 An interrupted or short HTTP 200 response leaves a document or window gap.
 Continue independent requests without reopening that response. An unreadable
-Group document prevents replacement even if the API inventory is complete.
+Group document makes the refresh incomplete even with a complete API scan.
 Never retry a challenge.
 
 The collection step uses a read-only snapshot. Only the separate publication
 step receives the write credential. A complete refresh atomically replaces
-`datas/de-mercedes-benz/{data,metadata}.json`. A failed or blocked refresh
-preserves the prior records and success time and updates only metadata for
-an existing valid pair. A first failure creates no source folder. The Action
-reports the outcome and retained timing, including any pending retry.
+`datas/de-mercedes-benz/{data,metadata}.json`. On incomplete coverage the
+shared writer merges verified positions and preserves unseen unexpired rows,
+original timestamps and the last full success. A first partial with useful
+records can have a null success time. An empty first failure creates no pair.
+If the collection snapshot or timing restore fails, publication recovers the
+snapshot for cleanup and preserves its timing and refusal information.
+
+The Action reports partial progress, failure or blocked access with status
+`fail` and exits unsuccessfully after publication. The ordinary
+[run after #1090](https://github.com/YouthOpps/data-pipeline/actions/runs/52872675838)
+confirmed matching traversals and publication through the official API.
