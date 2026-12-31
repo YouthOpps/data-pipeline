@@ -41,16 +41,29 @@ retries unresolved details still listed under the same URLs after that pass.
 HTTP 404 alone leaves a detail unresolved. On either error, a header or
 HTML noindex directive takes precedence over withdrawal. The final job
 URL must identify the requested requisition before any page state applies.
-A malformed entry, unavailable
-partition, other candidate change or unresolved advertised ID fails the
-scan before publication. Publisher refusals and
-challenges stop collection.
-A complete scan replaces the source pair atomically. The shared writer
-retains previously published calls as expired for six calendar months
-after their application deadline. A renewed opening takes precedence.
-An explicit early closure uses the current application deadline or the
-previously verified deadline if ABB no longer displays one.
-An explicit noindex directive removes the posting from publication and history.
-A failed or blocked scan preserves the latest successful data and reports
-failure in metadata when a previous success exists. Only a content change
-advances updated_at.
+A malformed entry, unavailable partition, changed candidate or
+unresolved advertised ID makes the scan incomplete. Publisher refusals and challenges stop
+collection.
+For prior IDs absent from both passes, the collector checks the stored
+canonical URL under the same access and pacing rules. An unresolved ID
+makes coverage incomplete. Confirmed closure takes precedence over
+conflicting deadline mentions.
+
+The sitemap provides no application deadline ordering or placement for
+undated jobs. Both passes cover all permitted partitions and deadlines
+are evaluated locally. A requisition's current canonical page supplies
+its application terms. Conflicting explicit deadlines leave that ID
+unresolved. A visible closure, confirmed withdrawal or noindex removes
+the matching record. A changed set of aliases during collection leaves
+that ID for rechecking.
+
+One cooperative five-hour window covers access and both passes. ABB
+keeps the strongest outstanding wait for the next run. Failed timing
+recovery stops access and leaves the prior artifact available. Formatting
+and publication follow collection. A complete scan replaces the source
+pair. An interrupted scan publishes verified records with failure status
+and preserves unseen valid records and the last full success. A refusal
+reports blocked. Every attempt removes expired rows, including after zero
+progress. The shared writer excludes new opportunities due through local
+day three and retains existing ones until expiry. Undated openings remain
+eligible. Original creation and first-seen dates survive updates.
