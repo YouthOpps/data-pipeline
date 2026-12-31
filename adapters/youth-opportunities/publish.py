@@ -322,9 +322,12 @@ def exclusion(row, title, now, today, deadline, evidence, named):
     closed = list(CLOSED.finditer(body))
     if closed:
         later = body[closed[-1].end():]
-        if not (REOPENED.search(later)
-                or APPLICATION_EXTENSION.search(later)
-                or APPLICATION_OPEN.search(later)):
+        current_round = any(
+            int(match["year"]) >= today.year
+            for pattern in (APPLICATION_OPEN, APPLICATION_EXTENSION)
+            for match in pattern.finditer(later)
+        )
+        if not (REOPENED.search(later) or current_round):
             return "explicitly closed"
     if deadline and _end(deadline) <= now:
         return "elapsed application deadline"
