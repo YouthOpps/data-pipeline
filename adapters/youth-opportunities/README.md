@@ -76,6 +76,11 @@ saves only operational timing before creating publication credentials.
 The [writer](../../common/data_source.py) replaces only the source pair
 under `datas/youth-opportunities/` in one commit. It retains previously
 published calls as expired for six calendar months after their deadline.
+After retention, the writer checks the [last publication before the archive
+transition](https://github.com/YouthOpps/data-source/commit/1921514f379e85f97c997886d15a3359da952348)
+for earlier creation and first-seen timestamps. Only surviving records with
+matching source, ID, URL and title qualify. This evidence supplies timestamps
+alone and cannot restore absent calls or change deadlines.
 Explicit early closures use the current deadline or the previously verified
 deadline if the article omits it. Closures without either date are excluded.
 Date-only deadlines use UTC−12 when the publisher timezone is unknown.

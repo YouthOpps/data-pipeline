@@ -7,6 +7,9 @@ import re
 from common import data_source
 from get_data import API, POSTS, SOURCE, WEBSITE, closing, text
 
+# Last publication before the archive transition temporarily omitted calls.
+PROVENANCE_REVISION = "1921514f379e85f97c997886d15a3359da952348"
+
 TAXONOMY = {
     "Scholarships": "scholarships", "Masters/Post Graduate": "scholarships",
     "PhD/Post Doctoral": "scholarships", "Undergraduate": "scholarships",
@@ -498,7 +501,8 @@ def publish(outcome):
     files["metadata.json"] = metadata
     if success:
         revision = data_source.commit(
-            SOURCE, baseline, files, date_zone=data_source.LATEST_DAY
+            SOURCE, baseline, files, date_zone=data_source.LATEST_DAY,
+            history_revision=PROVENANCE_REVISION,
         )
         count = files["metadata.json"]["record_count"]
         outcome["record_count"] = count
