@@ -288,6 +288,11 @@ AMENDMENT = (
     r"novo prazo|prazo revisto)\b"
 )
 
+QUALIFIED_OPENING = (
+    r"(?:candidaturas|inscricoes) (?:ao programa|para) "
+    r"[^.!?;]{1,100}?,? (?:encontram-se|estao) abertas"
+)
+
 
 def application_dates(
     text, context_year=None, published=None, *, title="", diagnostics=None
@@ -442,9 +447,9 @@ def application_dates(
         until + r" (?:foi possivel submeter candidaturas|podem candidatar-se|"
         r"decorre o periodo de candidaturas|podem ser remetidos ao ipdj)\b",
         r"\b(?:prorroga processo de candidaturas"
-        r" [^.!?;]{1,100}|prorrogado prazo para concorrer [^.!?;]{1,100}|"
-        r"candidaturas ao programa [^.!?;]{1,100},? encontram-se abertas) "
+        r" [^.!?;]{1,100}|prorrogado prazo para concorrer [^.!?;]{1,100}) "
         + until,
+        rf"\b{QUALIFIED_OPENING} " + until,
         r"\bprorroga (?:o prazo (?:de|das) |(?:a )?fase de |as )?"
         r"candidaturas(?: (?:para|por) " + label + r",?)? " + extension_date,
         r"\bprorrogado (?:o )?prazo de candidaturas (?:para|a) "
@@ -823,8 +828,8 @@ def concluded_report(record, title, body, year, published):
     heading = folded(title)
     report = re.search(
         r"\b(?:resultados(?: definitivos)? (?:das candidaturas|da [\d.ª ]*edicao)"
-        r"|resultados (?:de )?20\d{2}|vencedores? (?:na|da|dos|do|das)"
-        r"|projetos vencedores|(?:eleicao|eleita) da mesa|mesa eleita"
+        r"|resultados (?:de )?20\d{2}|vencedor(?:es)? (?:na|da|dos|do|das)"
+        r"|projetos vencedores|eleicao da mesa|eleita a mesa|mesa eleita"
         r"|acolheu a cerimonia de entrega|promoveu,? [^.!?;]{0,80}acao de formacao)\b",
         heading,
     ) or re.search(
@@ -840,7 +845,7 @@ def concluded_report(record, title, body, year, published):
     # Background eligibility, totals and previous winners are not invitations.
     notice = heading + ". " + body
     invitations = list(re.finditer(
-        rf"\b(?:(?P<opening>{REOPENING}|(?:candidaturas|inscricoes) "
+        rf"\b(?:(?P<opening>{REOPENING}|{QUALIFIED_OPENING}|(?:candidaturas|inscricoes) "
         r"(?:abertas|ate|decorrem|(?:estao|encontram-se) abertas|a decorrer)"
         r"|(?:prazo|periodo) de candidaturas (?:foi |e )?(?:prorrogado|alargado)"
         r"|(?:candidaturas|inscricoes) (?:foram )?(?:prorrogadas|alargadas)"
@@ -853,22 +858,17 @@ def concluded_report(record, title, body, year, published):
     ))
     if not invitations:
         return True
-    # Keep a headline deadline unless a later opening starts a new intake.
-    openings = [
-        match for match in invitations
-        if match["opening"] and match.start() > len(heading)
-    ]
-    if openings:
-        intake = notice[openings[-1].start():]
-        deadline = application_deadline(intake, year, published)
-        # A repeated opening or an audience description can elaborate on
-        # the same intake. Only a separate round supersedes its date.
-        if deadline or re.search(
-            rf"\b(?:{REOPENING}|novo prazo|(?:nov[oa]|proxim[oa]) "
-            r"(?:edicao|ciclo|fase|periodo|ronda))\b",
-            intake,
+    # Keep the whole parser's decision for a single intake, including
+    # conflicting dates and inline amendments. Only isolate a new round.
+    for match in invitations:
+        if not match["opening"] or match.start() <= len(heading):
+            continue
+        intake = notice[match.start():]
+        if re.search(
+            r"^[^.!?;]*\b(?:nov[oa]|proxim[oa]) "
+            r"(?:edicao|ciclo|fase|periodo|ronda)\b", intake
         ):
-            record["deadline"] = deadline
+            record["deadline"] = application_deadline(intake, year, published)
     return False
 
 
