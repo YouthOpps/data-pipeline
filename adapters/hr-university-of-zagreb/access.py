@@ -20,7 +20,7 @@ class Unavailable(RuntimeError):
 
 
 class Interrupted(Unavailable):
-    """A transient transport failure exhausted the immediate retry."""
+    """A transient service or transport failure exhausted the retry."""
 
 
 class Missing(Unavailable):
@@ -31,6 +31,7 @@ class Budget(RateLimit):
     physical_gap = 12.2
     inventory_gap = 30
     inventory_at = 0
+    service_failures = 0
 
     def observe(self, status, headers):
         now = time.time()
@@ -40,6 +41,12 @@ class Budget(RateLimit):
         self.quota_interval = None
         self.quota_until = 0
         super().observe(status, {"Retry-After": headers.get("Retry-After")})
+        if status == 503:
+            self.service_failures += 1
+            pause = min(900, 30 * 2 ** min(self.service_failures - 1, 5))
+            self.retry_at = max(self.retry_at, now + pause)
+        else:
+            self.service_failures = 0
         for key in ("RateLimit-Policy", "RateLimit-Limit"):
             for value in headers.get(key, "").split(","):
                 if ";w=" in value.replace(" ", ""):
@@ -199,6 +206,8 @@ class University(Client):
                     continue
                 if status in (404, 410) and self.rules is not None:
                     raise Missing(f"HTTP {status} at {path}")
+                if status == 503:
+                    raise Interrupted(f"HTTP {status} at {path}")
                 if status >= 400 and status not in (404, 410, 429):
                     raise Unavailable(f"HTTP {status} at {path}")
                 return status, headers, body

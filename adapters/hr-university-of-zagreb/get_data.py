@@ -548,6 +548,12 @@ def material_facts(text):
     return facts
 
 
+CLOSURE = (
+    r"\b(?:natjecaj (?:je )?zatvoren|online prijava je zatvorena|"
+    r"prijave su zatvorene)\b"
+)
+
+
 def live_record(title, url, category, text, key=None, kind="opportunity"):
     record = make_record(
         title,
@@ -568,10 +574,7 @@ def live_record(title, url, category, text, key=None, kind="opportunity"):
         summary[:480].rsplit(" ", 1)[0] if len(summary) > 480 else summary
     )
     record["deadline"] = application_deadline(text)
-    if re.search(
-        r"natjecaj (?:je )?zatvoren|online prijava je zatvorena|"
-        r"prijave su zatvorene", folded(text)
-    ):
+    if re.search(CLOSURE, folded(text)):
         record["status"] = "expired"
         record["_closed_by_publisher"] = True
     return record
@@ -1685,11 +1688,133 @@ def read_documents(client, queue):
     return seen, failures
 
 
+def bilateral_scope(group, label, clause, scope_only=False):
+    """Require scope in the same clause as the change."""
+    label = folded(label).replace("_", " ")
+    terms = folded(clause)
+    shared = (
+        r"\b(?:za sva sveucilista|za sve partnerske ustanove|"
+        r"for all (?:universities|partner institutions))\b"
+    )
+    link_matches = []
+    names = {}
+    for offer in group.values():
+        name = folded(offer["title"].rsplit(" - ", 1)[-1])
+        if not name or name in names:
+            return []
+        names[name] = offer
+        if name and name in label:
+            link_matches.append(offer)
+    if re.search(shared, terms):
+        if scope_only and not re.fullmatch(shared, terms.rstrip(" :")):
+            return []
+        if link_matches or any(name in terms for name in names):
+            return []
+        return list(group.values())
+    if not names or re.search(shared, label):
+        return []
+    choices = "|".join(re.escape(name) for name in sorted(
+        names, key=len, reverse=True
+    ))
+    first = re.search(
+        rf"(?:^|\b(?:za|for)\s+)({choices})\b", terms
+    )
+    if not first:
+        return []
+    matches = [names[first[1]]]
+    tail = terms[first.end():]
+    while separator := re.match(r"\s*(?:,\s*)?(?:and|i|te)\s+|\s*,\s*", tail):
+        tail = tail[separator.end():]
+        following = re.match(rf"({choices})\b", tail)
+        if not following or names[following[1]] in matches:
+            return []
+        matches.append(names[following[1]])
+        tail = tail[following.end():]
+    if scope_only and (first.start() or tail.strip(" :")):
+        return []
+    if link_matches and set(r["id"] for r in link_matches) != {
+        r["id"] for r in matches
+    }:
+        return []
+    return matches
+
+
+def bilateral_changes(group, label, text):
+    """Keep distinct decisions separate and fail closed on ambiguous terms."""
+    if re.search(
+        r"\b(?:except\w*|exclud\w*|other than|apart from|"
+        r"osim|izuzev\w*|iskljucuj\w*|iznim\w*|ne odnosi se)\b",
+        folded(text + " " + label),
+    ):
+        return None
+    changes = []
+    timing = (
+        r"\b(?:application deadlines?|applications (?:close|are due)|"
+        r"rok(?:a|ovi)? za (?:podnosenje |predaju |slanje )?prijav\w*|"
+        r"prijave (?:traju|su otvorene)|zavrsetak mobilnosti|"
+        r"razdoblje mobilnosti|produzeno je razdoblje|"
+        r"produljenje roka|produzetak roka)\b"
+    )
+    # Match boundaries on folded text, but retain the original PDF wording.
+    normalized = folded(text)
+    action = rf"(?:{timing}|{CLOSURE})".replace(" ", r"\s+")
+    decision = r"(?:(?:za|for)\s+[^.!?;\n]+?[ \t]+)?" + action
+    dated_sentence = r"(?:(?:za|for)\s+[^.!?;]+?\s+)?" + action
+    line_decision = r"(?:(?:za|for)\s+[^.!?;\n]+?\s+)?" + action
+    boundaries = re.finditer(
+        r"(?<=[!?;])\s+|(?<!\d)\.\s+|"
+        r"(?<=\d{4}\.)\s+(?=" + dated_sentence + r")|"
+        r"(?<=\d{4})[ \t]+(?=" + decision + r")|"
+        r"\n+\s*(?=" + line_decision + r")",
+        normalized,
+    )
+    clauses = []
+    start = 0
+    for boundary in boundaries:
+        prefix = " ".join(normalized[start:boundary.start()].split())
+        if (re.search(timing, prefix)
+                and re.match(r"(?:za|for)\b", normalized[boundary.end():])
+                and not bilateral_scope(group, label, prefix)):
+            continue
+        if "\n" in boundary[0] and bilateral_scope(
+            group, label, prefix, scope_only=True
+        ):
+            continue
+        clauses.append((start, boundary.start()))
+        start = boundary.end()
+    clauses.append((start, len(normalized)))
+    # Decomposed accents can change character offsets during folding.
+    if len(normalized) != len(text):
+        offsets = [
+            index for index, character in enumerate(text)
+            for _ in folded(character)
+        ] + [len(text)]
+        clauses = [(offsets[a], offsets[b]) for a, b in clauses]
+    for start, end in clauses:
+        clause = " ".join(text[start:end].split())
+        normalized = folded(clause)
+        deadline = application_deadline(clause)
+        mobility = mobility_end(clause)
+        closed = re.search(CLOSURE, normalized)
+        signals = re.findall(timing, normalized)
+        if (len(signals) > 1 or (signals and not (deadline or mobility))
+                or (closed and (deadline or mobility))):
+            return None
+        if not (deadline or mobility or closed):
+            continue
+        offers = bilateral_scope(group, label, clause)
+        if not offers:
+            return None
+        changes.extend((offer, clause) for offer in offers)
+    return changes
+
+
 def document_terms(client, records, queue):
     separate = {}
     amendments = {}
     schedules = {}
     mobility_dates = {}
+    unmatched = {}
     queue = sorted(queue, key=lambda item: (item[2], item[0], item[1]))
     seen, failures = read_documents(client, queue)
     records = parse_inventory(records)
@@ -1700,6 +1825,8 @@ def document_terms(client, records, queue):
             continue
         text = seen[target]
         deadline = application_deadline(text)
+        mobility = mobility_end(text) if amendment else None
+        scoped = None
         if len(offers) == 1 and "/bilaterala/" in target.lower():
             original = offers[0]
             if "studentsku razmjenu" in folded(original["title"]):
@@ -1728,56 +1855,74 @@ def document_terms(client, records, queue):
                     by_id[offer["id"]] = offer
                     offers = [offer]
                 elif key in separate:
-                    offers = [
-                        offer for offer in separate[key].values()
-                        if folded(offer["title"].rsplit(" - ", 1)[-1])
-                        in label.replace("_", " ")
-                    ]
-                    if not offers and (deadline or mobility_end(text)):
-                        raise AdapterError(
-                            "Unmatched bilateral timing amendment"
-                        )
-        for record in offers:
-            if len(offers) > 1 and record["url"] != SOURCE_URL:
+                    scoped = bilateral_changes(separate[key], label, text)
+                    if scoped is None or (not scoped and (deadline or mobility)):
+                        unmatched[target] = (key, deadline, mobility)
+                        scoped = []
+        issued = amendment_date(text) if amendment else None
+        if scoped is None:
+            scoped = [(offer, text) for offer in offers]
+        for record, clause in scoped:
+            if clause != text:
+                deadline = application_deadline(clause)
+                mobility = mobility_end(clause)
+            elif len(offers) > 1 and record["url"] != SOURCE_URL:
                 name = folded(record["title"].rsplit(" - ", 1)[-1])
                 if (name not in label and name not in folded(text)
                         and not document_track(record, label, text)):
                     continue
-            if re.search(
-                r"natjecaj (?:je )?zatvoren|prijave su zatvorene",
-                folded(text),
-            ):
+            if re.search(CLOSURE, folded(clause)):
                 record["status"] = "expired"
                 record["_closed_by_publisher"] = True
             if deadline and amendment:
                 changes = amendments.setdefault(record["id"], [])
-                changes.append((amendment_date(text), deadline))
+                changes.append((issued, deadline, target))
             elif deadline and not record["deadline"]:
                 record["deadline"] = deadline
-            mobility = mobility_end(text) if amendment else None
             if mobility:
                 mobility_dates.setdefault(record["id"], []).append(
-                    (amendment_date(text), mobility)
+                    (issued, mobility, target)
                 )
             elif amendment and (
                 "_course_end" in record or "_edition_ended" in record
             ):
-                end = course_end(text)
+                end = course_end(clause)
                 if end:
                     schedules.setdefault(record["id"], []).append(
-                        (amendment_date(text), end.isoformat())
+                        (issued, end.isoformat(), target)
                     )
             if deadline or amendment or record["status"] == "expired":
                 evidence = record["classification"]["evidence"]
                 reference = "Official terms: " + target
                 if reference not in evidence:
                     evidence.append(reference)
-                    evidence.extend(material_facts(text))
+                    evidence.extend(material_facts(clause))
     now = datetime.now(ZAGREB)
     today = now.date().isoformat()
-    for key, changes in mobility_dates.items():
-        by_id[key]["_mobility_end"] = amended_deadline(changes)
     unresolved = set()
+    conflicts = set()
+    for field, decisions in (
+        ("deadline", amendments), ("_mobility_end", mobility_dates),
+        ("_course_end", schedules),
+    ):
+        for key, changes in decisions.items():
+            try:
+                by_id[key][field] = amended_deadline(
+                    [(issued, value) for issued, value, _ in changes]
+                )
+            except AdapterError:
+                conflicts.add(key)
+                for issued, value, target in changes:
+                    unresolved.add(target)
+                    print("Conflicting amendment",
+                          urllib.parse.urlsplit(target).path, "record", key,
+                          field, value, "issued", issued)
+    for target, (key, deadline, mobility) in unmatched.items():
+        path = urllib.parse.urlsplit(target).path
+        parent = urllib.parse.urlsplit(by_id[key]["url"]).path
+        print("Unmatched bilateral timing amendment", path, "record", key,
+              "parent", parent, "deadline", deadline, "mobility end", mobility)
+        unresolved.add(target)
     for target, _, amendment, ids in queue:
         if target not in failures:
             continue
@@ -1786,12 +1931,11 @@ def document_terms(client, records, queue):
         for key in ids:
             record = by_id[key]
             deadline = record.get("deadline")
-            if key in amendments:
-                deadline = amended_deadline(amendments[key])
             end = record.get("_mobility_end")
             closed = record.get("_closed_by_publisher")
             historical = (
                 isinstance(error, access.Missing)
+                and key not in conflicts
                 and key not in separate
                 and (not end or end < today)
                 and (closed or (end and not record.get("_shared_mobility")))
@@ -1814,7 +1958,7 @@ def document_terms(client, records, queue):
             )
     if unresolved:
         path = urllib.parse.urlsplit(min(unresolved)).path
-        raise AdapterError(f"{len(unresolved)} incomplete documents: {path}")
+        raise AdapterError(f"{len(unresolved)} unresolved documents: {path}")
     if separate:
         records = [r for r in records if r["id"] not in separate]
         for group in separate.values():
@@ -1826,18 +1970,12 @@ def document_terms(client, records, queue):
         mobility = record.pop("_mobility_end", None)
         end = record.pop("_course_end", None)
         edition_ended = record.pop("_edition_ended", False)
-        if record["id"] in schedules:
-            end = amended_deadline(schedules[record["id"]])
-            edition_ended = False
-        if record["id"] in mobility_dates:
+        if record["id"] in schedules or record["id"] in mobility_dates:
             edition_ended = False
         if edition_ended or (end and end < today) or (
             mobility and mobility < today
         ):
             record["status"] = "expired"
-        if record["id"] in amendments:
-            # A deadline change alone cannot reopen a closed call or edition.
-            record["deadline"] = amended_deadline(amendments[record["id"]])
     return parse_inventory(records)
 
 
