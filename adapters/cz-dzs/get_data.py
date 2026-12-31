@@ -458,21 +458,26 @@ def get_data(client, window, records, gaps):
         resolved.add(url)
         if record:
             events[url] = record
-            if url not in linked:
+            if url not in linked or record["status"] == "closed":
                 add_record(records, record, gaps)
 
     for url, owner in sorted(delegated_urls.items()):
+        parent = events.get(owner)
+        closed = parent is not None and parent["status"] == "closed"
         root = read_html(url)
         if root is None:
-            if owner in events:
-                records[events[owner]["id"]] = None
+            if parent and not closed:
+                records[parent["id"]] = None
             continue
         training_count += 1
         window.check()
         try:
             record = delegated_record(url, root, owner)
-            if owner in events:
-                record = enrich(events[owner], record, url)
+            if parent:
+                record = enrich(parent, record, url)
+                if closed:
+                    # The DZS closure was already verified before this request.
+                    continue
             elif owner in linked and owner not in resolved:
                 continue
             add_record(records, record, gaps)
@@ -481,8 +486,8 @@ def get_data(client, window, records, gaps):
             reason = (str(error) if isinstance(error, AdapterError)
                       else type(error).__name__)
             gaps.append(f"Training {path}: {reason}")
-            if owner in events:
-                records[events[owner]["id"]] = None
+            if parent and not closed:
+                records[parent["id"]] = None
     print(
         f"Discovery: {len(hubs)} programme/call pages; "
         f"{event_count} DZS event details; "
