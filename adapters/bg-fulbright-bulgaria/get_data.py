@@ -825,11 +825,11 @@ def latest_notice(text, today=None):
 
 def closed_programme(root, text, deadline, now):
     """Only close the currently identified programme, not an earlier round."""
-    if expired(deadline, now):
-        return "deadline"
     leading = " ".join(item.text() for item in modules(root)[:5])
     today = now.astimezone(SOFIA).date()
-    return "closed" if currently_closed(leading or text[:650], text, today) else None
+    if currently_closed(leading or text[:650], text, today):
+        return "closed"
+    return "deadline" if expired(deadline, now) else None
 
 
 def currently_closed(banner, text, today=None):
@@ -2023,14 +2023,15 @@ def applicant_row(profile, url, root, text, shared, scopes, common_deadline,
         reason_for_track = None
         if not own_deadline and expired(deadline, now):
             deadline = None
-    if expired(deadline, now):
-        return {"track": track, "excluded": "deadline", "deadline": deadline,
-                "period": programme_year(own or shared)}
-    if reason_for_track or currently_closed(own, own, today):
+    if currently_closed(own, own, today):
+        reason_for_track = "track closure"
+    elif expired(deadline, now):
+        reason_for_track = "deadline"
+    if reason_for_track:
         return {"track": track,
-               "excluded": reason_for_track or "track closure",
-               "deadline": deadline,
-               "period": programme_year(own or shared)}
+                "excluded": reason_for_track,
+                "deadline": deadline,
+                "period": programme_year(own or shared)}
     if not label and own:
         summary = "An applicant track offered by Fulbright Bulgaria."
         if key == "alumni":
