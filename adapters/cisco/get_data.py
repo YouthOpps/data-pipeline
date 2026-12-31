@@ -4,7 +4,6 @@ import gzip
 from html.parser import HTMLParser
 from http.client import HTTPException
 import json
-import os
 import re
 import ssl
 import time
@@ -14,9 +13,9 @@ from urllib.request import Request
 from xml.etree import ElementTree
 import zlib
 
-from common.http_access import Client, USER_AGENT
-from common.rate_limit import RateLimit
-from common.robots import Blocked
+from common import http_access
+from common import rate_limit
+from common import robots
 
 SOURCE_URL = "https://careers.cisco.com/global/en/sitemap_index.xml"
 WEBSITE_URL = "https://careers.cisco.com/global/en/entry-level-careers"
@@ -28,28 +27,20 @@ class PublisherDeferred(RuntimeError):
     """The shared publisher budget prevents further requests this run."""
 
 
-class Pacing(RateLimit):
+class Pacing(rate_limit.RateLimit):
     """Keep Cisco's floors even when a short explicit wait is supplied."""
 
     physical_gap = 12.2
     inventory_gap = 30
     inventory_at = 0
 
-    def __init__(self):
-        super().__init__()
-        self.collect_until = float("inf")
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            self.collect_until = time.monotonic() + 6 * 3600
-
-    def wait(self, inventory):
+    def wait(self, inventory, timeout=90):
         if inventory:
             self.retry_at = max(self.retry_at, self.inventory_at +
                                 self.inventory_gap)
-        if self.retry_at - time.time() >= 6 * 3600:
-            raise PublisherDeferred(f"Publisher deferred until {self.retry_at}")
         try:
-            super().wait(inventory)
-        except RuntimeError as error:
+            super().wait(inventory, timeout=timeout)
+        except rate_limit.CollectionStopped as error:
             raise PublisherDeferred(str(error)) from error
 
     def complete(self, inventory, transport_error=False):
@@ -70,18 +61,20 @@ class Pacing(RateLimit):
         self.inventory_gap = max(self.inventory_gap, self.physical_gap)
 
 
-class Cisco(Client):
+class Cisco(http_access.Client):
     """Inspect responses for challenges before any paced retry."""
 
-    def __init__(self):
+    def __init__(self, window):
+        window.check()
         super().__init__(WEBSITE_URL)
+        self.window = window
         self.limiter = Pacing()
 
     def _request(self, url, inventory):
-        request = Request(url, headers={"User-Agent": USER_AGENT})
+        request = Request(url, headers={"User-Agent": http_access.USER_AGENT})
         path = urlsplit(url).path
         for attempt in range(2):
-            self.limiter.wait(inventory)
+            self.limiter.wait(inventory, timeout=90)
             print("GET", path, "attempt", attempt + 1, flush=True)
             status = None
             try:
@@ -102,7 +95,7 @@ class Cisco(Client):
                     self.limiter.observe(status, headers)
                     if status in (401, 403, 451) or headers.get(
                             "cf-mitigated") == "challenge":
-                        raise Blocked(f"HTTP {status} refusal at {path}")
+                        raise robots.Blocked(f"HTTP {status} refusal at {path}")
                     if status == 429:
                         self.limiter.physical_gap = max(
                             self.limiter.physical_gap, 30)
@@ -121,16 +114,16 @@ class Cisco(Client):
                     rb"enable cookies to continue|sign in|log in)|"
                     rb"/cdn-cgi/challenge-platform/", body, re.I
                 ):
-                    raise Blocked(f"Publisher challenge at {path}")
+                    raise robots.Blocked(f"Publisher challenge at {path}")
                 if status in (429, 503) and re.search(
                         rb"access denied|verify (?:that )?you are human|"
                         rb"request blocked|checking your browser|captcha",
                         body, re.I):
-                    raise Blocked(f"Publisher challenge at {path}")
+                    raise robots.Blocked(f"Publisher challenge at {path}")
                 missing = status == 404 and path != "/robots.txt"
                 if attempt and status == 429:
                     raise PublisherDeferred(
-                        f"HTTP 429 at {path} — publisher cooldown")
+                        f"HTTP 429 at {path} â€” publisher cooldown")
                 if attempt or not (
                         missing or status == 429 or 500 <= status < 600):
                     return status, headers, body
@@ -140,7 +133,7 @@ class Cisco(Client):
                 self.limiter.backoff()
                 if status == 429:
                     raise PublisherDeferred(
-                        f"HTTP 429 at {path} — publisher cooldown") from error
+                        f"HTTP 429 at {path} â€” publisher cooldown") from error
                 raise RuntimeError(
                     f"{path} response: {type(error).__name__}"
                 ) from error
@@ -182,27 +175,30 @@ def locations(client, url, kind):
     entries = []
     valid = root.tag == namespace + kind
     for item in root:
+        client.window.check()
         nodes = item.findall(namespace + "loc")
         if (item.tag != child or len(nodes) != 1 or
                 not (nodes[0].text or "").strip()):
             valid = False
             continue
         entries.append(nodes[0].text.strip())
-    print(url, len(entries), flush=True)
+    print(urlsplit(url).path, len(entries), flush=True)
     return list(dict.fromkeys(entries)), valid and bool(entries)
 
 
 def catalog(client):
     try:
         partitions, valid = locations(client, SOURCE_URL, "sitemapindex")
-    except (Blocked, PublisherDeferred):
+    except (robots.Blocked, PublisherDeferred):
         raise
-    except (RuntimeError, ValueError, ElementTree.ParseError) as error:
+    except (RuntimeError, ValueError, LookupError,
+            ElementTree.ParseError) as error:
         print("Cisco sitemap index", type(error).__name__)
         return {}, False
     jobs = {}
     errors = int(not valid)
     for partition in partitions:
+        client.window.check()
         if not re.fullmatch(
                 r"https://careers\.cisco\.com/global/en/sitemap\d+\.xml",
                 partition):
@@ -212,13 +208,15 @@ def catalog(client):
         try:
             urls, valid = locations(client, partition, "urlset")
             errors += int(not valid)
-        except (Blocked, PublisherDeferred):
+        except (robots.Blocked, PublisherDeferred):
             raise
-        except (RuntimeError, ValueError, ElementTree.ParseError) as error:
+        except (RuntimeError, ValueError, LookupError,
+                ElementTree.ParseError) as error:
             print("Partition", urlsplit(partition).path, type(error).__name__)
             errors += 1
             continue
         for url in urls:
+            client.window.check()
             if "/global/en/job/" not in url:
                 continue
             try:
@@ -297,17 +295,23 @@ def entry_pass(client):
     counts = None
     changed = False
     while pending:
+        client.window.check()
         url = pending.pop()
         visited.add(url)
         try:
             text, _ = client.get(url, inventory=True)
-        except (Blocked, PublisherDeferred):
+        except (robots.Blocked, PublisherDeferred):
             raise
-        except (RuntimeError, ValueError) as error:
+        except (RuntimeError, ValueError, LookupError) as error:
             print("Cisco search page", len(visited), type(error).__name__)
             changed = True
             continue
-        page = Pagination(text, url)
+        try:
+            page = Pagination(text, url)
+        except (ValueError, AssertionError, RecursionError) as error:
+            print("Cisco pagination", len(visited), type(error).__name__)
+            changed = True
+            continue
         for key, urls in page.jobs.items():
             links.setdefault(key, set()).update(urls)
         changed |= (page.invalid or len(page.next) > 1 or
@@ -315,7 +319,7 @@ def entry_pass(client):
         pending.update(page.next - visited)
         try:
             items, current, complete = search_page(text)
-        except (ValueError, KeyError, TypeError) as error:
+        except (ValueError, KeyError, TypeError, RecursionError) as error:
             print("Cisco search data", len(visited), type(error).__name__)
             changed = True
             continue
@@ -324,6 +328,7 @@ def entry_pass(client):
         counts = current
         rows += len(items)
         for item in items:
+            client.window.check()
             if not isinstance(item, dict):
                 changed = True
                 continue
@@ -379,9 +384,12 @@ def candidates(jobs, entry, known):
     }
 
 
-def fetch_candidates(client, jobs, links, known, required, details, attempted):
+def fetch_candidates(client, jobs, links, known, required, details, attempted,
+                     entry, unknown):
     """Try advertised aliases independently, retaining successful details."""
+    missing = set()
     for key in sorted(required):
+        client.window.check()
         primary = jobs.get(key, set())
         alternatives = links.get(key, set()).copy()
         if key in known:
@@ -396,28 +404,35 @@ def fetch_candidates(client, jobs, links, known, required, details, attempted):
                 f"https://{HOST}/global/en/job/CISCISGLOBAL{key}EXTERNALENGLOBAL")
         if key in details:
             if details[key][0] in routes:
+                details[key] = (*details[key][:2], key in entry,
+                                key in jobs, key in unknown)
                 continue
-            del details[key]
         for url in routes:
             if url in attempted:
                 continue
             attempted.add(url)
             try:
-                details[key] = (url, client.get(url)[0])
+                details[key] = (url, client.get(url)[0], key in entry,
+                                key in jobs, key in unknown)
                 break
-            except (Blocked, PublisherDeferred):
+            except (robots.Blocked, PublisherDeferred):
                 raise
-            except (RuntimeError, ValueError, OSError, HTTPException) as error:
+            except (RuntimeError, ValueError, LookupError, OSError,
+                    HTTPException) as error:
                 print("Cisco detail", key, type(error).__name__, flush=True)
+        else:
+            missing.add(key)
+    return missing
 
 
-def get_data(client, previous=()):
+def get_data(client, previous=(), progress=None):
     """Reconcile rotating search pages and the latest complete sitemap."""
     jobs, catalog_complete = catalog(client)
     known = {row["id"].removeprefix("cisco-"): row["url"] for row in previous}
-    details = {}
+    details = {} if progress is None else progress
     attempted = set()
     for attempt in range(1, 5):
+        client.window.check()
         selected, seen, links, expected = entry_pass(client)
         extra = seen.keys() - jobs.keys()
         unknown = {key for key, country in seen.items() if not country}
@@ -427,12 +442,13 @@ def get_data(client, previous=()):
         entry = selected | unknown
         for key in entry | (extra - foreign):
             links.setdefault(key, set())
+        # Absence from both inventories cannot establish withdrawal.
         required = candidates(jobs, entry, known) | (extra - foreign)
+        required.update(known)
         if expected is None:
             required.update(links.keys() - seen.keys())
-        fetch_candidates(client, jobs, links, known, required, details,
-                         attempted)
-        missing = required - details.keys()
+        missing = fetch_candidates(client, jobs, links, known, required,
+                                   details, attempted, entry, unknown)
         covered = (expected is not None and
                    len(selected) <= expected <= len(entry))
         print("Search pass", attempt, "search-only IDs", sorted(extra),
@@ -444,7 +460,7 @@ def get_data(client, previous=()):
             # Only a complete inventory can supersede a cached URL.
             partial = candidates(closing, entry, known) - details.keys()
             fetch_candidates(client, closing, links, known, partial, details,
-                             attempted)
+                             attempted, entry, unknown)
             catalog_complete = False
             continue
         if catalog_complete and closing == jobs and covered and not missing:
@@ -456,12 +472,15 @@ def get_data(client, previous=()):
         jobs = closing
         catalog_complete = True
         fetch_candidates(client, jobs, links, known,
-                         candidates(jobs, set(), known), details, attempted)
+                         candidates(jobs, set(), known), details, attempted,
+                         entry, unknown)
     else:
-        raise ValueError("Unreconciled Cisco search or sitemap coverage")
+        raise ValueError(
+            f"Unreconciled Cisco coverage: sitemap={catalog_complete}, "
+            f"search={covered}, missing details={len(missing)}")
 
     print("Search US IDs", len(selected), "expected", expected,
           "pending location checks", sorted(unknown))
-    result = {key: (url, body, key in entry, key in jobs)
-              for key, (url, body) in details.items() if key in required}
+    client.window.check()
+    result = {key: details[key][:4] for key in required}
     return result, unknown, expected - len(selected)

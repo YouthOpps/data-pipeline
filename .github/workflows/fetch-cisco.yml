@@ -42,6 +42,7 @@ jobs:
           retention-days: 90
       - name: Authenticate source-only publication
         id: token
+        if: always() && steps.collect.outcome != 'skipped'
         uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ vars.WEBSITE_APP_ID }}
@@ -50,6 +51,7 @@ jobs:
           repositories: data-source
           permission-contents: write
       - name: Publish Cisco source pair
+        if: always() && steps.token.outcome == 'success'
         run: python3 -B -m adapters.cisco.main publish
         env:
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
