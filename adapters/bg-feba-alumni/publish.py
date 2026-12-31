@@ -139,18 +139,18 @@ def post_application_deadlines(title, body):
             clock = re.match(
                 r"\s*(?:г\.\s*)?(?:,\s*)?(?:в|до|at|–|-)?\s*"
                 r"(\d{1,2})[:.](\d{2})(?!\d)\s*(?:ч\.?|h\b)?"
-                r"\s*(Z\b|[+-]\d{2}:?\d{2}|UTC|GMT)?",
+                r"\s*(?:(UTC|GMT)\s*)?(Z\b|[+-]\d{2}:?\d{2})?",
                 suffix[match.end():], re.I
             )
             if clock:
-                hour, minute, offset = clock.groups()
+                hour, minute, prefix, offset = clock.groups()
                 zone = CLOSING_ZONE
-                if offset:
+                if prefix or offset:
                     zone = dt.timezone.utc
-                    if offset[0] in "+-":
-                        zone = dt.datetime.fromisoformat(
-                            f"{value}T00:00{offset}"
-                        ).tzinfo
+                if offset and offset[0] in "+-":
+                    zone = dt.datetime.fromisoformat(
+                        f"{value}T00:00{offset}"
+                    ).tzinfo
                 value = dt.datetime.combine(
                     closing, dt.time(int(hour), int(minute)), zone
                 ).isoformat()
@@ -159,6 +159,10 @@ def post_application_deadlines(title, body):
                 extensions.add(value)
     if unresolved_extension:
         return None
+    # A clock refines a repeated calendar date within the same notice.
+    timed_days = {value[:10] for value in dates if "T" in value}
+    dates.difference_update(timed_days)
+    extensions.difference_update(timed_days)
     if extensions:
         latest = max(extensions, key=closing_time)
         if closing_time(latest) >= max(map(closing_time, dates)):
@@ -217,7 +221,10 @@ def format_post(post, old, now):
     dates = post_application_deadlines(title, body)
     deadline = dates[-1] if dates else None
     earlier = prior.get("deadline")
-    if earlier and deadline and closing_time(earlier) > closing_time(deadline):
+    if (
+        earlier and deadline and earlier != deadline[:10]
+        and closing_time(earlier) > closing_time(deadline)
+    ):
         raise ValueError("Earlier deadline conflicts with prior extension")
     if closed:
         if not prior:
