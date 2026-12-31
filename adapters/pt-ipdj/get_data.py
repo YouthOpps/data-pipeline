@@ -321,6 +321,20 @@ def application_dates(
     value = value[start:]
     if start:
         heading = ""
+    # Record the signal before date parsing can reject an invalid window.
+    # Project execution and geographic scope do not amend applications.
+    changes = [
+        change for change in re.finditer(AMENDMENT, value)
+        if not re.match(
+            r"(?:prorrogado o prazo (?:de|para a) execucao dos projetos|"
+            r"prorrogacao do prazo de execucao|"
+            r"alargad[oa]s? (?:a |ao |para )?(?:todo o )?"
+            r"(?:territorio|pais|ambito geografico))\b",
+            value[change.start():],
+        )
+    ]
+    if diagnostics is not None:
+        diagnostics["application_changes"] = len(changes)
     closings = set()
     pattern = (
         r"(?:(?:candidaturas|inscricoes)\s+"
@@ -591,13 +605,6 @@ def application_dates(
             if not year:
                 return set()
             closing = datetime(int(year), number, int(day)).date()
-            if announced and (
-                (published and closing < datetime.fromisoformat(published).date())
-                or (context_year and closing.year != int(context_year))
-            ):
-                if diagnostics is not None:
-                    diagnostics["reason"] = "extension outside intake"
-                return set()
             opening = re.search(
                 r"\ba partir do dia " + date_end + r" e ate\b", match[0]
             )
@@ -625,6 +632,16 @@ def application_dates(
             if not replacement or replacement < closing:
                 return set()
             closing = replacement
+        # Check the effective date, since an inline extension may repeat
+        # an already elapsed original deadline. An intake may precede its
+        # advertised edition by one year.
+        if announced and (
+            (published and closing < datetime.fromisoformat(published).date())
+            or (context_year and int(context_year) - closing.year not in (0, 1))
+        ):
+            if diagnostics is not None:
+                diagnostics["reason"] = "extension outside intake"
+            return set()
         active_extension = match[0].startswith("prorroga ")
         if active_extension and match.end() <= len(heading):
             dated_extension_heading = True
@@ -655,7 +672,7 @@ def application_dates(
             r"^(?:as )?(candidaturas|inscricoes) "
             r"(?:foram )?(prorrogadas|alargadas)\.\s+", value
         )
-        for change in re.finditer(AMENDMENT, value):
+        for change in changes:
             if not any(a <= change.start() < b for a, b in resolved_changes):
                 # An undated restatement of the headline's application
                 # extension does not supersede its explicit closing date.
@@ -668,18 +685,6 @@ def application_dates(
                         r"(?:[.!?;]|$)",
                         value[change.start():],
                     )
-                ):
-                    continue
-                if change[0].startswith("alargad") and re.match(
-                    r"alargad[oa]s? (?:a |ao |para )?(?:todo o )?"
-                    r"(?:territorio|pais|ambito geografico)\b",
-                    value[change.start():],
-                ):
-                    continue
-                if re.match(
-                    r"(?:prorrogado o prazo para a execucao dos projetos|"
-                    r"prorrogacao do prazo de execucao)\b",
-                    value[change.start():],
                 ):
                     continue
                 if (
@@ -1281,9 +1286,7 @@ def split_offers(root, record):
             track_change = diagnostics.get("amendments", 0)
             # Only an undated track may inherit the introduction outright.
             # A rejected track window must remain unresolved.
-            inherit = not diagnostics["matches"] and not re.search(
-                AMENDMENT, folded(facts)
-            )
+            inherit = not diagnostics["matches"] and not diagnostics["application_changes"]
             if inherit or closings:
                 shared_details = {}
                 shared_dates = application_dates(
@@ -1293,9 +1296,10 @@ def split_offers(root, record):
                 if inherit:
                     closings = shared_dates
                     diagnostics = shared_details
-                elif (
-                    shared_details.get("amendments") and shared_dates != closings
-                ):
+                elif shared_details["application_changes"] and not shared_dates:
+                    closings = set()
+                    diagnostics = shared_details
+                elif shared_details.get("amendments") and shared_dates != closings:
                     diagnostics = shared_details
                     if (
                         len(shared_dates) == len(closings) == 1
