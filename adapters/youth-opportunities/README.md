@@ -17,16 +17,20 @@ root on PYTHONPATH.
 3. [Collection](get_data.py) walks the [official posts archive](https://www.youthop.com/wp-json/wp/v2/posts)
    at 100 posts per page. Page counts, entry totals and response sizes
    must agree. Identical entries share one native ID. Conflicting entries
-   and repeated pages prevent publication. These rules also apply to categories.
+   and repeated pages prevent full success. These rules also apply to categories.
    An elapsed active Unix closing instant skips the article request.
-   The archive timestamp updates the deadline for previously stored IDs.
+   A conflicting later stored deadline prevents removal on that evidence.
    Missing or disabled flags leave residual epochs inactive. All other posts
    require public per-ID details, including canonical links, status, content,
    publication date, locations and category IDs. The category endpoint
-   resolves all assigned labels. A direct HTTP 410 marks a removed post.
+   resolves all assigned labels. A direct HTTP 410 confirms removal of
+   that post even when another article fails.
    After an isolated HTTP, transport or validation failure, collection
-   continues with known pages and readable articles. Any unresolved gap or conflicting
-   deadline prevents replacement of the last good snapshot.
+   continues with known pages and readable articles. Unresolved gaps and
+   conflicting deadlines make the scan incomplete. Conflicting IDs are isolated.
+   Category labels are resolved before article requests so each complete
+   article can be handed off independently. A missing label affects only
+   articles that require it.
 4. [Formatting](publish.py) checks article evidence for closed applications,
    elapsed windows and invitations. Explicit application cycles, academic
    years and dated seasonal or monthly placements can identify completed
@@ -53,7 +57,12 @@ for each candidate. The earlier inventory is comparison evidence only.
 The [earlier investigation](https://github.com/YouthOpps/data-pipeline/issues/155)
 confirmed that a residual epoch can accompany an ongoing call. The archive
 covers older invitations that a recent feed could miss. No equivalent
-complete feed has been verified.
+complete feed has been verified. WordPress returns posts in publication
+order. The archive offers no verified application-deadline ordering or
+placement of undated entries. All accessible pages are needed for older
+calls, extensions and reopenings. Deadline filtering happens locally.
+The [December 31 production run](https://github.com/YouthOpps/data-pipeline/actions/runs/52887328365)
+confirmed the archive route and restored earlier timestamps for one record.
 
 ## Publisher timing and output
 
@@ -67,26 +76,35 @@ A failed body read or challenge ends the request. The client
 uses 90-second request timeouts. A 429 without Retry-After starts a
 30-minute fallback that doubles with each strike. Stronger learned gaps
 and active quota windows survive refreshes. Long waits that cannot fit
-within the remaining Actions window carry forward.
+within the five-hour collection window carry forward. The shared window
+includes runner setup, access checks, retries, waits and collection.
+Publication runs separately after the handoff.
 
 [Timing recovery](../../common/timing.py) combines published metadata
 with the latest trusted main workflow timing backup before access. The job
 saves only operational timing before creating publication credentials.
+Failed recovery stops access and leaves the earlier backup available.
+Publication still attempts expiry cleanup.
 
-The [writer](../../common/data_source.py) replaces only the source pair
-under `datas/youth-opportunities/` in one commit. It retains previously
-published calls as expired for six calendar months after their deadline.
-After retention, the writer checks the [last publication before the archive
-transition](https://github.com/YouthOpps/data-source/commit/1921514f379e85f97c997886d15a3359da952348)
-for earlier creation and first-seen timestamps. Only surviving records with
-matching source, ID, URL and title qualify. This evidence supplies timestamps
-alone and cannot restore absent calls or change deadlines.
-Explicit early closures use the current deadline or the previously verified
-deadline if the article omits it. Closures without either date are excluded.
-Date-only deadlines use UTC−12 when the publisher timezone is unknown.
-Renewals replace expired entries. The Actions summary reports the confirmed
-stored count including retained records. A complete inventory
-may yield zero invitations. An incomplete refresh retains the last good
-records, scope, source URL and success time. Failure metadata requires an
-existing successful pair. The [publisher policies](https://www.youthop.com/policies)
+The [writer](../../common/data_source.py) updates only the source pair
+under `datas/youth-opportunities/` in one commit. A complete scan replaces
+the inventory. A partial scan overlays verified offers and confirmed
+closures by ID, preserving unseen valid rows and the last full success.
+An older or missing closing date on a partial scan cannot override a
+later active deadline. Explicit current closures and direct post removals
+apply independently of that deadline. The writer removes expired records
+on every attempt, including zero progress. Date-only deadlines run through the whole UTC-12
+day when the publisher timezone is unknown. Active Unix timestamps are
+closing instants. Unknown dates remain eligible. Only new IDs due today
+or within the next three local days are excluded.
+
+The [last publication before the archive transition](https://github.com/YouthOpps/data-source/commit/1921514f379e85f97c997886d15a3359da952348)
+supplies earlier creation and first-seen timestamps for exact source, ID,
+URL and title matches. The Actions summary reports the stored count and
+the reason for incomplete coverage. Gaps or budget exhaustion with verified
+progress produce partial status. Terminal errors remain failed and refusals
+remain blocked, even when verified records are available. All incomplete
+attempts use a partial merge, publish failure metadata and fail the job. A first incomplete attempt
+without any eligible records creates no source pair.
+The [publisher policies](https://www.youthop.com/policies)
 and [bot information](https://youthopps.org/bot/) provide context.
