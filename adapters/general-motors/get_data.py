@@ -1,22 +1,22 @@
 """Collect the official GM featured vacancies and their structured details."""
 
-from collections import deque
-from dataclasses import dataclass, field
-from datetime import date, datetime
+import collections
+import dataclasses
+import datetime
 import gzip
-from html.parser import HTMLParser
-from http.client import HTTPException
+import html.parser
+import http.client
 import json
 import re
 import ssl
 import time
 import zlib
-from urllib.error import HTTPError
-from urllib.parse import urljoin, urlsplit
-from urllib.request import Request
+import urllib.error
+import urllib.parse
+import urllib.request
 
 from common import http_access, rate_limit
-from common.robots import Blocked
+from common import robots
 
 ORIGIN = 'https://search-careers.gm.com'
 NATIVE_ID = re.compile(r'jr-[0-9]+', re.I)
@@ -30,20 +30,22 @@ class RequestError(RuntimeError):
 class GMClient(http_access.Client):
     """Keep the GM floors even when a shorter publisher window applies."""
 
-    def __init__(self):
+    def __init__(self, window):
         super().__init__(ORIGIN)
+        self.window = window
         self.limiter.physical_gap = 12.2
         self.limiter.inventory_gap = 30
         self.limiter.inventory_at = 0
-        self.limiter.collect_until = time.monotonic() + 6 * 3600
 
     def _request(self, url, inventory):
         limiter = self.limiter
-        path = urlsplit(url).path
-        if path not in ('/robots.txt', urlsplit(FEATURED_URL).path) and not (
-                JOB_PATH.fullmatch(path)):
+        path = urllib.parse.urlsplit(url).path
+        hub = urllib.parse.urlsplit(FEATURED_URL).path
+        if path not in ('/robots.txt', hub) and not JOB_PATH.fullmatch(path):
             raise RequestError('Unexpected careers redirect path')
-        request = Request(url, headers={'User-Agent': http_access.USER_AGENT})
+        request = urllib.request.Request(
+            url, headers={'User-Agent': http_access.USER_AGENT})
+        timeout = 30
         previous = ''
         for attempt in range(2):
             if inventory:
@@ -51,19 +53,20 @@ class GMClient(http_access.Client):
                     limiter.retry_at, limiter.inventory_at +
                     limiter.inventory_gap)
             try:
-                limiter.wait(inventory)
-            except RuntimeError as error:
-                raise RequestError(
-                    f'{path}: {previous}deferred until {limiter.retry_at}'
+                limiter.wait(inventory, timeout=timeout)
+                self.window.check(timeout)
+            except rate_limit.CollectionStopped as error:
+                raise rate_limit.CollectionStopped(
+                    f'{path}: {previous}{error}'
                 ) from error
             print(f'GET {path} attempt {attempt + 1}', flush=True)
             status = None
             try:
                 try:
-                    response = self.opener.open(request, timeout=30)
-                except HTTPError as error:
+                    response = self.opener.open(request, timeout=timeout)
+                except urllib.error.HTTPError as error:
                     response = error
-                except (OSError, HTTPException) as error:
+                except (OSError, http.client.HTTPException) as error:
                     reason = getattr(error, 'reason', error)
                     limiter.physical_gap += 1
                     if inventory:
@@ -92,13 +95,28 @@ class GMClient(http_access.Client):
                             limiter.inventory_gap,
                             min(600, limiter.inventory_gap * 2))
                     if status in (401, 403, 451):
-                        raise Blocked(f'HTTP {status} at {path}')
+                        raise robots.Blocked(f'HTTP {status} at {path}')
                     if headers.get('cf-mitigated') == 'challenge':
-                        raise Blocked(f'Publisher challenge at {path}')
-                    body = response.read()
+                        raise robots.Blocked(f'Publisher challenge at {path}')
+                    # A socket timeout applies per read, even on a slow stream.
+                    chunks = bytearray()
+                    while True:
+                        self.window.check(timeout)
+                        chunk = response.read1(65536)
+                        if not chunk:
+                            break
+                        chunks.extend(chunk)
+                    self.window.check()
+                    body = bytes(chunks)
+                    if getattr(response, 'length', None):
+                        raise RequestError(f'{path}: incomplete HTTP body')
                     if body.startswith(b'\x1f\x8b'):
                         body = gzip.decompress(body)
-            except (OSError, HTTPException, EOFError, zlib.error) as error:
+            except rate_limit.CollectionStopped as error:
+                raise rate_limit.CollectionStopped(
+                    f'{path}: {error}') from error
+            except (OSError, http.client.HTTPException, EOFError,
+                    zlib.error) as error:
                 phase = f'HTTP {status} response' if status else 'connection'
                 raise RequestError(
                     f'{path}: {phase} {type(error).__name__}'
@@ -123,7 +141,7 @@ class GMClient(http_access.Client):
                 refusal = (rb'<(title|h1)\b[^>]*>\s*(?:' + refusal +
                            rb')\s*</\1>')
             if re.search(refusal, body, re.I):
-                raise Blocked(f'Publisher refusal at {path}')
+                raise robots.Blocked(f'Publisher refusal at {path}')
             if missing_policy:
                 return status, headers, body
             if status == 429 or 500 <= status < 600:
@@ -134,7 +152,8 @@ class GMClient(http_access.Client):
                     continue
                 raise RequestError(f'{path}: {reason}')
             if status in (301, 302, 303, 307, 308) and headers.get('Location'):
-                target = urlsplit(urljoin(url, headers['Location']))
+                redirect = urllib.parse.urljoin(url, headers['Location'])
+                target = urllib.parse.urlsplit(redirect)
                 if target.scheme != 'https' or target.netloc != self.host:
                     raise RequestError(f'{path}: HTTP {status} outside origin')
             if status >= 400:
@@ -156,17 +175,17 @@ class InventoryError(ValueError):
     pass
 
 
-@dataclass
+@dataclasses.dataclass
 class Card:
     invalid: bool = False
     identifier: str = ''
     href: str = ''
-    team: list[str] = field(default_factory=list)
-    title: list[str] = field(default_factory=list)
+    team: list[str] = dataclasses.field(default_factory=list)
+    title: list[str] = dataclasses.field(default_factory=list)
     team_markers: int = 0
 
 
-class VisibleMarkup(HTMLParser):
+class VisibleMarkup(html.parser.HTMLParser):
     """Skip hidden subtrees before reading visible publisher facts."""
 
     def __init__(self):
@@ -224,7 +243,7 @@ def visible_markup(body):
     return "".join(parser.parts)
 
 
-class InventoryParser(HTMLParser):
+class InventoryParser(html.parser.HTMLParser):
     """Bind a visible team and canonical link to the card's own native ID."""
 
     def __init__(self):
@@ -337,7 +356,7 @@ class FeaturedParser(InventoryParser):
         super().handle_data(value)
 
 
-def parse_featured_hub(body, cards, errors):
+def parse_featured_hub(body, cards, errors, conflicts):
     """Keep valid siblings and pagination even when a card is unreadable."""
     parser = FeaturedParser()
     parser.feed(visible_markup(body))
@@ -349,8 +368,9 @@ def parse_featured_hub(body, cards, errors):
     for card in parser.cards:
         title, team = text(card.title), text(card.team)
         try:
-            link = urlsplit(card.href)
+            link = urllib.parse.urlsplit(card.href)
         except ValueError:
+            conflicts.add(card.identifier)
             errors.append('Malformed featured requisition link')
             continue
         path = JOB_PATH.fullmatch(link.path)
@@ -360,6 +380,9 @@ def parse_featured_hub(body, cards, errors):
                 link.netloc not in ('', 'search-careers.gm.com') or
                 card.identifier != path[1].upper() or
                 not title or not team):
+            conflicts.add(card.identifier)
+            if path:
+                conflicts.add(path[1].upper())
             errors.append('Invalid featured requisition identity')
             continue
         row = {
@@ -368,6 +391,7 @@ def parse_featured_hub(body, cards, errors):
             'url': ORIGIN + link.path,
         }
         if cards.setdefault(card.identifier, row) != row:
+            conflicts.add(card.identifier)
             errors.append(f'Conflicting featured requisition {card.identifier}')
     if len(parser.next_links) > 1 or '' in parser.next_links:
         errors.append('Ambiguous featured pagination')
@@ -387,7 +411,7 @@ def normalized(parts):
     return ' '.join(''.join(parts).split())
 
 
-class DetailParser(HTMLParser):
+class DetailParser(html.parser.HTMLParser):
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
@@ -480,9 +504,9 @@ def gm_timestamp(value):
     if not isinstance(value, str):
         raise DetailError('Missing posting timestamp')
     if re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
-        date.fromisoformat(value)
+        datetime.date.fromisoformat(value)
     else:
-        parsed = datetime.fromisoformat(value.replace('Z', '+00:00'))
+        parsed = datetime.datetime.fromisoformat(value.replace('Z', '+00:00'))
         if parsed.tzinfo is None:
             raise DetailError('Ambiguous local timestamp')
     return value
@@ -490,7 +514,7 @@ def gm_timestamp(value):
 
 def detail_identity(body, url, identifier):
     """Check the native requisition against its visible and structured data."""
-    ref = urlsplit(url)
+    ref = urllib.parse.urlsplit(url)
     path = JOB_PATH.fullmatch(ref.path)
     if (not NATIVE_ID.fullmatch(identifier) or
             identifier != identifier.upper() or not path or
@@ -569,7 +593,7 @@ def us_locations(job):
 
 
 def validate_application_link(apply_url, identifier):
-    apply_ref = urlsplit(apply_url)
+    apply_ref = urllib.parse.urlsplit(apply_url)
     if (apply_ref.scheme != 'https' or
             apply_ref.netloc != 'generalmotors.wd5.myworkdayjobs.com' or
             not re.fullmatch(
@@ -579,12 +603,13 @@ def validate_application_link(apply_url, identifier):
             'Application link does not identify this official requisition')
 
 
-def inventory(client, cards):
+def inventory(client, cards, conflicts):
     """Keep validated cards as each featured page is read."""
-    pending = deque([FEATURED_URL])
+    pending = collections.deque([FEATURED_URL])
     visited = set()
     errors = []
     while pending:
+        client.window.check()
         url = pending.popleft()
         if url in visited:
             errors.append('Repeated featured page')
@@ -592,27 +617,30 @@ def inventory(client, cards):
         visited.add(url)
         try:
             body, _ = client.get(url, inventory=True)
-        except Blocked:
+            client.window.check()
+            count, links = parse_featured_hub(body, cards, errors, conflicts)
+        except (robots.Blocked, rate_limit.CollectionStopped):
             raise
         except RequestError as error:
             errors.append(str(error))
             continue
-        except (ValueError, RuntimeError, OSError, HTTPException) as error:
-            errors.append(f'{urlsplit(url).path}: {type(error).__name__}')
+        except Exception as error:
+            path = urllib.parse.urlsplit(url).path
+            errors.append(f'{path}: {type(error).__name__}')
             continue
-        count, links = parse_featured_hub(body, cards, errors)
         print(f'Featured page {len(visited)}: {count} cards')
         for href in sorted(links):
             if not href:
                 continue
             try:
-                target = urljoin(url, href)
-                parts = urlsplit(target)
+                target = urllib.parse.urljoin(url, href)
+                parts = urllib.parse.urlsplit(target)
             except ValueError:
                 errors.append('Malformed featured pagination link')
                 continue
             if (parts.scheme != 'https' or parts.netloc != client.host or
-                    parts.path != urlsplit(FEATURED_URL).path or parts.fragment):
+                    parts.path != urllib.parse.urlsplit(FEATURED_URL).path or
+                    parts.fragment):
                 errors.append('Unexpected featured pagination target')
                 continue
             pending.append(target)
@@ -620,40 +648,49 @@ def inventory(client, cards):
         raise InventoryError('; '.join(errors))
 
 
-def get_data(client):
+def get_data(client, accept, discard):
     cards = {}
-    details = {}
+    conflicts = set()
     errors = []
     try:
-        inventory(client, cards)
-    except (RequestError, InventoryError) as error:
+        inventory(client, cards, conflicts)
+    except InventoryError as error:
         errors.append(str(error))
     complete_inventory = not errors
     for identifier, card in cards.items():
+        client.window.check()
+        if identifier in conflicts:
+            continue
         try:
             body, _ = client.get(card['url'])
-            details[identifier] = detail_identity(
-                body, card['url'], identifier)
-        except Blocked:
+            client.window.check()
+            detail = detail_identity(body, card['url'], identifier)
+            accept(identifier, card, detail)
+        except (robots.Blocked, rate_limit.CollectionStopped):
             raise
-        except (ValueError, RuntimeError, OSError, HTTPException) as error:
-            if isinstance(error, RequestError):
+        except Exception as error:
+            reason = type(error).__name__
+            if isinstance(error, (RequestError, DetailError)):
                 reason = str(error)
-            else:
-                path = urlsplit(card['url']).path
-                cause = str(error) if isinstance(error, DetailError) else (
-                    type(error).__name__)
-                reason = f'{path}: {cause}'
-            print(f'{identifier}: {reason}')
-            errors.append(reason)
+            path = urllib.parse.urlsplit(card['url']).path
+            message = reason if isinstance(error, RequestError) else (
+                f'{path}: {reason}')
+            print(message)
+            errors.append(message)
     if complete_inventory:
         refreshed = {}
         try:
-            inventory(client, refreshed)
-            if refreshed != cards:
-                errors.append('Featured inventory changed during collection')
-        except (RequestError, InventoryError) as error:
+            inventory(client, refreshed, conflicts)
+        except InventoryError as error:
             errors.append(str(error))
+        finally:
+            for identifier, card in refreshed.items():
+                if cards.get(identifier) != card:
+                    conflicts.add(identifier)
+            for identifier in conflicts:
+                discard(identifier)
+        if refreshed != cards:
+            errors.append('Featured inventory changed during collection')
     if errors:
         raise InventoryError('Incomplete scan: ' + '; '.join(errors))
-    return cards, details
+    client.window.check()
