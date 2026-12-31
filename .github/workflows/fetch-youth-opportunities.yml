@@ -39,9 +39,10 @@ jobs:
         with:
           name: youth-opportunities-publisher-timing
           path: ${{ runner.temp }}/timing.json
-          if-no-files-found: error
+          if-no-files-found: ignore
           retention-days: 7
       - name: Create the data-source publication token
+        if: ${{ !cancelled() }}
         id: token
         uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1
         with:
@@ -51,6 +52,7 @@ jobs:
           repositories: data-source
           permission-contents: write
       - name: Format and publish the source outcome
+        if: ${{ !cancelled() && steps.token.outcome == 'success' }}
         env:
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
         run: python -B adapters/youth-opportunities/main.py publish

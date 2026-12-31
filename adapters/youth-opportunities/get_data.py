@@ -12,6 +12,10 @@ API = WEBSITE + "wp-json/wp/v2/"
 POSTS = API + "posts"
 
 
+class CoverageGap(RuntimeError):
+    """The scan finished with unresolved pages or articles."""
+
+
 class Unavailable(RuntimeError):
     """A single URL remains unavailable after any permitted retry."""
 
@@ -21,7 +25,8 @@ class Gone(RuntimeError):
 
 
 def text(value):
-    return " ".join(html.unescape(re.sub(r"<[^>]*>", " ", value or "")).split())
+    plain = re.sub(r"<[^>]*>", " ", value or "")
+    return " ".join(html.unescape(plain).split())
 
 
 def closing(post):
@@ -38,35 +43,44 @@ def closing(post):
     return datetime.fromtimestamp(int(epoch), timezone.utc)
 
 
-def inventory(client, endpoint, missing):
+def inventory(client, endpoint, missing, window):
     posts = {}
-    gaps = []
+    conflicts = set()
     seen_pages = set()
     entries = 0
     page = pages = 1
     total = None
     while page <= pages:
+        window.check()
         try:
             body, headers = client.get(
                 f"{endpoint}?per_page=100&page={page}", inventory=True
             )
-        except Unavailable as error:
-            gaps.append(f"page {page}: {error}")
+        except (Unavailable, ValueError, LookupError) as error:
+            missing.append(f"page {page}: {error}")
+            # A second page can supply totals after a failed first request.
+            if page == 1:
+                pages = page + 1
             page += 1
             continue
         try:
             count = int(headers["X-WP-Total"])
             last = int(headers["X-WP-TotalPages"])
-            if page == 1:
+            if count < 0 or last != (count + 99) // 100:
+                raise ValueError("Invalid archive totals")
+            if total is None:
                 total, pages = count, last
             batch = json.loads(body)
-        except (ValueError, TypeError, KeyError):
-            gaps.append(f"Unreadable {endpoint} page {page}")
+        except (ValueError, TypeError, KeyError, RecursionError):
+            missing.append(f"Unreadable {endpoint} page {page}")
+            if page == 1 and total is None:
+                pages = page + 1
             page += 1
             continue
         if (count != total or last != pages or not isinstance(batch, list)
                 or len(batch) != min(100, total - 100 * (page - 1))):
-            gaps.append(f"Inconsistent {endpoint} page {page}")
+            missing.append(f"Inconsistent {endpoint} page {page}")
+        pages = max(pages, last)
         if not isinstance(batch, list):
             page += 1
             continue
@@ -75,31 +89,23 @@ def inventory(client, endpoint, missing):
         for post in batch:
             native_id = post.get("id") if isinstance(post, dict) else None
             if type(native_id) is not int or native_id <= 0:
-                gaps.append(f"Invalid ID on {endpoint} page {page}")
+                missing.append(f"Invalid ID on {endpoint} page {page}")
                 continue
             page_ids.append(native_id)
             if posts.setdefault(native_id, post) != post:
-                gaps.append(f"Conflicting {endpoint} ID {native_id}")
+                conflicts.add(native_id)
+                missing.append(f"Conflicting {endpoint} ID {native_id}")
         page_key = tuple(sorted(page_ids))
         if page_key and page_key in seen_pages:
-            gaps.append(f"Repeated {endpoint} page {page}")
+            missing.append(f"Repeated {endpoint} page {page}")
         seen_pages.add(page_key)
         print(f"{endpoint}: {page}/{pages}, {len(batch)} entries", flush=True)
         page += 1
-    if entries != total and not gaps:
-        gaps.append(f"Incomplete {endpoint} archive")
-    missing.extend(gaps)
+    if total is not None and entries != total:
+        missing.append(f"Incomplete {endpoint} archive")
+    for native_id in conflicts:
+        del posts[native_id]
     return posts
-
-
-def add_categories(client, rows, missing):
-    taxonomy = inventory(client, API + "categories", missing)
-    if missing:
-        return
-    for row in rows:
-        row["category_names"] = [
-            text(taxonomy[key]["name"]) for key in row["categories"]
-        ]
 
 
 def detail(client, post):
@@ -108,7 +114,7 @@ def detail(client, post):
     try:
         return validate_article(body, post)
     except (ValueError, TypeError, KeyError, AttributeError,
-            OverflowError, OSError) as error:
+            OverflowError, OSError, RecursionError) as error:
         raise Unavailable(f"Invalid article {native_id}: {error}") from error
 
 
@@ -119,7 +125,8 @@ def validate_article(body, post):
             r"[\s\x00-\x1f\\]", article["link"]):
         raise ValueError("Invalid article link")
     link = urlsplit(article["link"])
-    if (article["id"] != native_id or article["status"] != "publish"
+    if (type(article["id"]) is not int or article["id"] != native_id
+            or article["status"] != "publish"
             or article["type"] != "post" or link.scheme != "https"
             or link.netloc != urlsplit(WEBSITE).netloc
             or not link.path.strip("/")
@@ -131,35 +138,47 @@ def validate_article(body, post):
     return article
 
 
-def get_data(client):
+def get_data(client, window, result):
+    """Keep complete articles in the caller's handoff as they arrive."""
+    elapsed = result["elapsed"]
     missing = []
-    posts = inventory(client, POSTS, missing)
+    posts = inventory(client, POSTS, missing, window)
     now = datetime.now(timezone.utc)
     candidates = []
-    elapsed = {}
     for post in posts.values():
+        window.check()
         try:
             deadline = closing(post)
         except (ValueError, OverflowError, OSError) as error:
             missing.append(f"Invalid post {post['id']}: {error}")
             continue
-        if deadline and deadline < now:
+        if deadline and deadline <= now:
             elapsed[str(post["id"])] = deadline.isoformat()
         else:
             candidates.append(post)
     print(f"Archive: {len(posts)} posts, {len(elapsed)} expired, "
           f"{len(candidates)} candidates", flush=True)
-    rows = []
+    taxonomy = {}
+    if candidates:
+        taxonomy = inventory(client, API + "categories", missing, window)
     for index, post in enumerate(candidates, 1):
+        window.check()
         try:
-            rows.append(detail(client, post))
+            article = detail(client, post)
+            keys = article["categories"]
+            if not isinstance(keys, list) or any(
+                    type(key) is not int or key <= 0 for key in keys):
+                raise ValueError("Invalid category IDs")
+            names = [text(taxonomy[key]["name"]) for key in keys]
+            if not all(names):
+                raise ValueError("Empty category name")
+            article["category_names"] = names
+            result["rows"].append(article)
         except Gone as error:
-            print(f"{error}, skipping removed post", flush=True)
-        except Unavailable as error:
-            missing.append(str(error))
+            result["removed"].append(post["id"])
+            print(f"{error}, confirmed removal", flush=True)
+        except (Unavailable, ValueError, LookupError, TypeError) as error:
+            missing.append(f"Article {post['id']}: {error}")
         print(f"Article {index}/{len(candidates)}", flush=True)
-    if rows:
-        add_categories(client, rows, missing)
     if missing:
-        raise RuntimeError(f"{len(missing)} unresolved gaps: {missing[0]}")
-    return rows, elapsed
+        raise CoverageGap(f"{len(missing)} unresolved gaps: {missing[0]}")

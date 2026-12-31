@@ -14,10 +14,11 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 import zlib
 
-from common import data_source, timing
+from common import data_source, rate_limit, timing
 from common.http_access import Blocked, Client, USER_AGENT
-from common.rate_limit import RateLimit, _retry_delay
-from get_data import POSTS, SOURCE, WEBSITE, Gone, Unavailable, get_data
+from get_data import (
+    POSTS, SOURCE, WEBSITE, CoverageGap, Gone, Unavailable, get_data,
+)
 from publish import publish, utc_now
 
 
@@ -29,21 +30,15 @@ CHALLENGE = re.compile(
 )
 
 
-class PublisherLimit(RateLimit):
+class PublisherLimit(rate_limit.RateLimit):
     """Keep the shared budget and carry outstanding waits forward."""
 
     physical_gap = 12.2
     inventory_gap = 30
     inventory_at = 0
 
-    def __init__(self, strikes=0):
-        super().__init__(strikes=strikes)
-        self.started = float(os.environ.get("PUBLISHER_JOB_START", time.time()))
-        # The shared limiter's legacy 160-minute cutoff does not apply here.
-        self.collect_until = float("inf")
-
     def observe(self, status, headers):
-        explicit = _retry_delay(headers.get("Retry-After"))
+        explicit = rate_limit._retry_delay(headers.get("Retry-After"))
         super().observe(status, headers)
         if status == 429:
             if explicit is None:
@@ -54,13 +49,10 @@ class PublisherLimit(RateLimit):
                 if gap < 2 * floor:
                     setattr(self, name, min(2 * floor, gap * 2))
 
-    def wait(self, inventory):
+    def wait(self, inventory, timeout=90):
         if inventory:
             self.retry_at = max(self.retry_at, self.inventory_at)
-        # Leave room for the longest request and the timing/publication steps.
-        if self.retry_at + 90 + 180 >= self.started + 6 * 3600:
-            raise RuntimeError("Publisher wait exceeds remaining job time")
-        super().wait(inventory)
+        super().wait(inventory, timeout=timeout)
 
     def complete(self, inventory, transport_error=False):
         super().complete(inventory, transport_error)
@@ -79,7 +71,7 @@ class PublisherClient(Client):
         path = urlsplit(url).path
         request = Request(url, headers={"User-Agent": USER_AGENT})
         for attempt in range(2):
-            self.limiter.wait(inventory)
+            self.limiter.wait(inventory, timeout=90)
             print(f"GET {path} (attempt {attempt + 1})", flush=True)
             phase = "headers"
             refusal = None
@@ -110,14 +102,16 @@ class PublisherClient(Client):
                             refusal = f"Publisher challenge at {path}"
                 if refusal:
                     raise Blocked(refusal)
-                if not attempt and response.status in (429, 500, 502, 503, 504):
+                if not attempt and response.status in (
+                        429, 500, 502, 503, 504):
                     print(f"HTTP {response.status} {path}, paced retry",
                           flush=True)
                     continue
-                if response.status == 410 and re.fullmatch(POSTS + r"/\d+", url):
+                if (response.status == 410
+                        and re.fullmatch(POSTS + r"/\d+", url)):
                     raise Gone(f"HTTP 410 at {path}")
                 if (self.rules is not None
-                        and (response.status in (404, 410)
+                        and (response.status in (400, 404, 410)
                              or 500 <= response.status < 600)):
                     raise Unavailable(f"HTTP {response.status} at {path}")
                 return response.status, response.headers, body
@@ -128,10 +122,10 @@ class PublisherClient(Client):
                 reason = error.reason if isinstance(error, URLError) else error
                 message = f"{path} {phase}: {type(reason).__name__}"
                 print(message, flush=True)
-                if isinstance(reason, ssl.SSLError) or (
-                        phase == "body" and response.status == 429):
+                if phase == "body" and response.status == 429:
                     raise RuntimeError(message) from error
-                if phase == "body" or attempt:
+                if (isinstance(reason, ssl.SSLError)
+                        or phase == "body" or attempt):
                     raise Unavailable(message) from error
             finally:
                 self.limiter.complete(
@@ -139,37 +133,74 @@ class PublisherClient(Client):
                 )
 
 
-def collect(baseline, previous, backup):
-    client = PublisherClient(WEBSITE)
-    strikes = previous.get("rate_limit_strikes", 0)
-    client.limiter = PublisherLimit(strikes=strikes)
-    timing.apply(client.limiter, previous, backup)
-    result = {"baseline": baseline, "previous": previous, "attempt": utc_now()}
-    stage = "http"
-    try:
-        response = client.check_access()
-        stage = "robots"
-        client.check_robots(response)
-        client.limiter.retry_at = max(client.limiter.retry_at,
-                                      time.time() + client.limiter.robots_delay)
-        client.rules.check(POSTS)
-        print("robots.txt permits the WordPress archive", flush=True)
-        stage = "get_data"
-        rows, elapsed = get_data(client)
-        result.update(rows=rows, elapsed=elapsed, state="success")
-    except Exception as error:
-        state = "blocked" if isinstance(error, Blocked) else "failed"
-        result.update(state=state,
-                      stage=stage, error=" ".join(str(error).split())[:250])
-    result["timing"] = timing.snapshot(client.limiter)
-    return result
+def collect():
+    with rate_limit.collection_window() as window:
+        result = {
+            "attempt": utc_now(), "rows": [], "elapsed": {}, "removed": [],
+            "timing": {},
+            "previous": {}, "baseline": None,
+        }
+        stage = "restore"
+        try:
+            # Charge runner setup before the Python entry point.
+            started = float(os.environ.get("PUBLISHER_JOB_START", time.time()))
+            window.deadline -= max(0, time.time() - started)
+            window.check()
+            baseline = data_source.snapshot(SOURCE)
+            result["baseline"] = baseline
+            window.check()
+            previous = data_source.read(SOURCE, baseline, "metadata.json", {})
+            result["previous"] = previous
+            window.check()
+            backup = timing.restore(384711975, TIMING_NAME)
+            strikes = previous.get("rate_limit_strikes", 0)
+            limiter = PublisherLimit(strikes=strikes)
+            timing.apply(limiter, previous, backup)
+        except Exception as error:
+            reason = f"Timing recovery failed: {type(error).__name__}"
+            if isinstance(error, rate_limit.CollectionStopped):
+                reason = str(error)
+            result.update(state="failed", stage=stage, error=reason)
+            return result
+        try:
+            stage = "http"
+            window.check()
+            client = PublisherClient(WEBSITE)
+            client.limiter = limiter
+            window.check()
+            response = client.check_access()
+            window.check()
+            stage = "robots"
+            client.check_robots(response)
+            limiter.retry_at = max(limiter.retry_at,
+                                   time.time() + limiter.robots_delay)
+            window.check()
+            client.rules.check(POSTS)
+            print("robots.txt permits the WordPress archive", flush=True)
+            stage = "get_data"
+            get_data(client, window, result)
+            window.check()
+            result["state"] = "success"
+        except Exception as error:
+            if isinstance(error, Blocked):
+                state = "blocked"
+            elif isinstance(error, (CoverageGap, rate_limit.CollectionStopped)):
+                state = "partial"
+            else:
+                state = "failed"
+            reason = " ".join(str(error).split()) or type(error).__name__
+            result.update(state=state, stage=stage, error=reason[:250])
+        limiter.retry_at = max(limiter.retry_at, limiter.inventory_at,
+                               limiter.next_request_at(inventory=True))
+        result["timing"] = timing.snapshot(limiter)
+        return result
 
 
 def report(result):
     line = f"Youth Opportunities — {result['state']}"
-    if result["state"] == "success":
+    if "record_count" in result:
         line += f", {result['record_count']} stored records"
-    else:
+    if result["state"] != "success":
         line += f" during {result['stage']}: {result['error']}"
     print(line)
     if os.environ.get("GITHUB_STEP_SUMMARY"):
@@ -181,13 +212,11 @@ def report(result):
 def main():
     handoff = Path(os.environ["RUNNER_TEMP"]) / "youth-opportunities.json"
     if sys.argv[1:] == ["collect"]:
-        baseline = data_source.snapshot(SOURCE)
-        previous = data_source.read(SOURCE, baseline, "metadata.json", {})
-        backup = timing.restore(384711975, TIMING_NAME)
-        outcome = collect(baseline, previous, backup)
-        timing_path = handoff.with_name("timing.json")
-        timing_path.write_text(json.dumps(outcome["timing"]))
+        outcome = collect()
         handoff.write_text(json.dumps(outcome), encoding="utf-8")
+        if outcome["timing"]:
+            timing_path = handoff.with_name("timing.json")
+            timing_path.write_text(json.dumps(outcome["timing"]))
     elif sys.argv[1:] == ["publish"]:
         try:
             outcome = json.loads(handoff.read_text(encoding="utf-8"))
