@@ -289,18 +289,26 @@ AMENDMENT = (
 )
 
 
-def application_dates(text, context_year=None, published=None, *, title=""):
+def application_dates(
+    text, context_year=None, published=None, *, title="", diagnostics=None
+):
     """Resolve only application dates, using the edition before news context."""
     heading = folded(title).rstrip(".")
     value = re.sub(r"(?<=\d)\.(?=[ªº])", "", folded(text))
     if heading:
-        # Ignore repeated navigation headings before the dated article.
+        # Ignore copies of the headline in navigation, even when the
+        # publication date is supplied by metadata instead of visible text.
         header, marker, body = value.partition("publicada a ")
-        if marker and re.search(AMENDMENT, heading):
-            header = re.sub(
-                r"(?<!\w)" + re.escape(heading) + r"(?!\w)", ". ", header
-            )
-            value = header + marker + body
+        if re.search(AMENDMENT, heading):
+            copies = r"(?<!\w)" + re.escape(heading) + r"(?!\w)"
+            if marker:
+                header = re.sub(copies, ". ", header)
+                value = header + marker + body
+            else:
+                value = re.sub(
+                    r"^(?:(?:inicio noticias|noticias|" + re.escape(heading)
+                    + r")\s+)+", "", value
+                )
         value = heading + ". " + value
     value = re.sub(
         r"\bpublicada a (?:\d{1,2} (?:de )?[a-z]+ (?:de )?20\d{2}"
@@ -356,7 +364,9 @@ def application_dates(text, context_year=None, published=None, *, title=""):
     qualifier = (
         r"(?:(?!\b(?:que|execucao|decorrem|decorre|decorrera|"
         r"calendario|realizacao|duracao)\b|"
-        r"(?:,\s*|\bcom\s+)(?:com\s+)?(?:atividades?|acoes|sessoes?)\b)"
+        r"(?:,\s*|\bcom\s+)(?:com\s+)?(?:atividades?|acoes|sessoes?)\b|"
+        r"\be\s+(?:as?\s+|os?\s+)?(?:atividades?|acoes|sessoes?|"
+        r"projetos?|eventos?)\s+(?:decorrem|decorre|decorrera|ate)\b)"
         r"[^.!?;]){0,180}?"
     )
     # A numbered device or programme label may contain a decimal point.
@@ -418,6 +428,8 @@ def application_dates(text, context_year=None, published=None, *, title=""):
         r"\bcandidate [^.!?;]{1,100} a estes premios,\s+" + until,
         r"\b(?:propostas podem ser apresentadas|podem agora apresentar "
         r"propostas para organizacao)(?: por [^.!?;]{1,90})?\s+" + until,
+        r"\bcandidaturas podem ser apresentadas,? a partir do dia "
+        + date_start + r" e " + until,
         rf"\b(?:{REOPENING}),?\s+" + until,
         r"\bcandidaturas (?:abertas )?(?:ao|para o) programa "
         r"[\w ]{0,120}?\b20\d{2}\+?\s+" + until,
@@ -489,6 +501,16 @@ def application_dates(text, context_year=None, published=None, *, title=""):
             r"\bnova data\s*\|\s*" + date_end, value
         ))
     amendments = set()
+    if diagnostics is not None:
+        diagnostics["matches"] = len(matches)
+    # An undated application extension heading can introduce a revised
+    # submission date in the body, including a proposal for an intake.
+    extension_heading = re.search(
+        r"\b(?:prorrogado (?:o )?prazo de candidaturas|"
+        r"candidaturas [^.!?;]{0,150}prorrogadas)\b", heading
+    )
+    if diagnostics is not None and context_year:
+        diagnostics["edition"] = context_year
     dated_extension_heading = False
     resolved_changes = []
     explicit_years = {}
@@ -501,6 +523,18 @@ def application_dates(text, context_year=None, published=None, *, title=""):
         extension = re.match(
             r",?\s+(?:agora )?prorrogad[oa]s?\s+" + until,
             value[match.end():],
+        )
+        # A dated application period can complete an extension headline.
+        announced = match.start() > len(heading) and (
+            re.search(r"\bprorroga (?:as )?candidaturas\b", heading)
+            and match[0].startswith("periodo de candidaturas vai decorrer ")
+            or extension_heading
+            and match[0].startswith((
+                "propostas podem ser apresentadas",
+                "podem agora apresentar propostas para organizacao",
+                "candidaturas podem ser apresentadas",
+                "candidaturas decorrem ate",
+            ))
         )
         day, month, year = match.groups()
         try:
@@ -529,13 +563,23 @@ def application_dates(text, context_year=None, published=None, *, title=""):
                 # An edition may follow its intake. A dated application
                 # reference can settle the conflict, an edition alone cannot.
                 rollover = published[5:7] == "12" and number == 1
+                if (
+                    extension_heading and number == 1
+                    and int(published[5:7]) > number
+                    and int(context_year) == int(published[:4]) + 1
+                    and context_year in heading
+                    and announced
+                ):
+                    rollover = True
                 if published[5:7] == "12" and re.search(
                     r"\b(?:de|entre) \d{1,2} de janeiro (?:a|e) \d{1,2} de fevereiro\b",
                     match[0],
                 ):
                     rollover = True
                 if int(context_year) != int(published[:4]) + rollover:
-                    continue
+                    if diagnostics is not None:
+                        diagnostics["reason"] = "year conflict"
+                    return set()
             year = year or context_year
             if not year and published:
                 # Only infer a rollover across the turn of the year.
@@ -543,12 +587,33 @@ def application_dates(text, context_year=None, published=None, *, title=""):
                 if published[5:7] == "12" and number == 1:
                     year = str(int(year) + 1)
                 elif number < int(published[5:7]):
-                    continue
+                    return set()
             if not year:
-                continue
+                return set()
             closing = datetime(int(year), number, int(day)).date()
+            if announced and (
+                (published and closing < datetime.fromisoformat(published).date())
+                or (context_year and closing.year != int(context_year))
+            ):
+                if diagnostics is not None:
+                    diagnostics["reason"] = "extension outside intake"
+                return set()
+            opening = re.search(
+                r"\ba partir do dia " + date_end + r" e ate\b", match[0]
+            )
+            if opening:
+                day, month, start_year = opening.groups()
+                start_month = MONTHS[month]
+                if not start_year:
+                    start_year = closing.year
+                    if start_month == 12 and closing.month == 1:
+                        start_year -= 1
+                if datetime(int(start_year), start_month, int(day)).date() > closing:
+                    if diagnostics is not None:
+                        diagnostics["reason"] = "reversed window"
+                    return set()
         except (ValueError, KeyError):
-            continue
+            return set()
         if extension:
             day, month, replacement_year = extension.groups()
             try:
@@ -560,12 +625,6 @@ def application_dates(text, context_year=None, published=None, *, title=""):
             if not replacement or replacement < closing:
                 return set()
             closing = replacement
-        # A dated application period can complete an extension headline.
-        announced = (
-            match.start() > len(heading)
-            and re.search(r"\bprorroga (?:as )?candidaturas\b", heading)
-            and match[0].startswith("periodo de candidaturas vai decorrer ")
-        )
         active_extension = match[0].startswith("prorroga ")
         if active_extension and match.end() <= len(heading):
             dated_extension_heading = True
@@ -576,6 +635,10 @@ def application_dates(text, context_year=None, published=None, *, title=""):
             end = match.end() + (extension.end() if extension else 0)
             resolved_changes.append((match.start(), end))
         closings.add(closing.isoformat())
+    if diagnostics is not None:
+        dates = ",".join(sorted(closings)[:3]) or "none"
+        diagnostics["dates"] = dates
+        diagnostics["amendments"] = len(amendments)
     if re.search(AMENDMENT, value):
         # A heading may introduce the revised date in the body without
         # repeating the word for extension in that sentence.
@@ -643,6 +706,8 @@ def application_dates(text, context_year=None, published=None, *, title=""):
                     )
                 ):
                     continue
+                if diagnostics is not None:
+                    diagnostics["reason"] = "unmatched amendment"
                 return set()
         if len(amendments) == 1 and len(closings) == 2:
             original = next(iter(closings - amendments))
@@ -654,9 +719,20 @@ def application_dates(text, context_year=None, published=None, *, title=""):
     return closings
 
 
-def application_deadline(text, context_year=None, published=None, *, title=""):
-    closings = application_dates(text, context_year, published, title=title)
+def application_deadline(
+    text, context_year=None, published=None, *, title="", diagnostics=None
+):
+    closings = application_dates(
+        text, context_year, published, title=title, diagnostics=diagnostics
+    )
     return next(iter(closings)) if len(closings) == 1 else None
+
+
+def amendment_diagnostic(details):
+    """Report only parsed timing facts, never the source text."""
+    return "unresolved application amendment: " + " ".join(
+        f"{key}={value}" for key, value in details.items()
+    )
 
 
 def material_facts(text):
@@ -805,7 +881,10 @@ def parse_detail(root, url, published=None):
     )
     body = folded(body).strip()
     notice = title.rstrip(".") + ". " + body
-    record["deadline"] = application_deadline(body, year, published, title=title)
+    diagnostics = {}
+    record["deadline"] = application_deadline(
+        body, year, published, title=title, diagnostics=diagnostics
+    )
     if not programme and re.search(AMENDMENT, folded(title)):
         former = re.search(
             r"\binicialmente previsto para o dia (\d{1,2}) de ([a-z]+)\b", value
@@ -845,7 +924,7 @@ def parse_detail(root, url, published=None):
             record["status"] = "expired"
             record["_completed"] = completion
         elif re.search(AMENDMENT, folded(notice)):
-            record["_ambiguity"] = "unresolved application amendment"
+            record["_ambiguity"] = amendment_diagnostic(diagnostics)
     # Publication and event dates are not application deadlines.
     return record
 
@@ -1190,14 +1269,43 @@ def split_offers(root, record):
                     if sentence in applicable
                 )
         offer = record["title"] + ". " + " ".join(ordered)
+        diagnostics = {}
         if re.search(rf"\b(?:{REOPENING})\b", folded(offer)):
-            track["deadline"] = application_deadline(offer, year, published)
+            track["deadline"] = application_deadline(
+                offer, year, published, diagnostics=diagnostics
+            )
         else:
-            closings = application_dates(facts, year, published)
-            if not closings and not re.search(AMENDMENT, folded(facts)):
-                closings = application_dates(
-                    introduction, year, published, title=record["title"]
+            closings = application_dates(
+                facts, year, published, diagnostics=diagnostics
+            )
+            track_change = diagnostics.get("amendments", 0)
+            # Only an undated track may inherit the introduction outright.
+            # A rejected track window must remain unresolved.
+            inherit = not diagnostics["matches"] and not re.search(
+                AMENDMENT, folded(facts)
+            )
+            if inherit or closings:
+                shared_details = {}
+                shared_dates = application_dates(
+                    introduction, year, published, title=record["title"],
+                    diagnostics=shared_details,
                 )
+                if inherit:
+                    closings = shared_dates
+                    diagnostics = shared_details
+                elif (
+                    shared_details.get("amendments") and shared_dates != closings
+                ):
+                    diagnostics = shared_details
+                    if (
+                        len(shared_dates) == len(closings) == 1
+                        and not track_change
+                        and min(shared_dates) > min(closings)
+                    ):
+                        closings = shared_dates
+                    else:
+                        closings = set()
+                        diagnostics["reason"] = "conflicting track dates"
             track["deadline"] = (
                 next(iter(closings)) if len(closings) == 1 else None
             )
@@ -1212,7 +1320,7 @@ def split_offers(root, record):
                 track["status"] = "expired"
                 track["_completed"] = completion
             elif re.search(AMENDMENT, folded(offer)):
-                track["_ambiguity"] = "unresolved application amendment"
+                track["_ambiguity"] = amendment_diagnostic(diagnostics)
         if track["deadline"] and track["deadline"] < today:
             track["status"] = "expired"
         result.append(track)

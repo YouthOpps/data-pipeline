@@ -23,7 +23,8 @@ dates against explicit application dates first. Leave conflicting edition
 and notice years unknown unless the intake establishes a year transition.
 Publication age alone never establishes expiry. Multiple unresolved closing
 dates stay unknown. Shared application extensions apply to each track.
-Project execution dates and event schedules are separate from closing dates.
+Project execution dates and event schedules are separate from closing dates,
+including when the same sentence joins applications and activities.
 Date-only deadlines include the closing day in Europe/Lisbon. Keep unknown
 deadlines when the publisher supplies no unambiguous closing date.
 Read submission windows, funding deadlines and extensions in the relevant
