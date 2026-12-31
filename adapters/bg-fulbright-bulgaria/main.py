@@ -1,6 +1,7 @@
 """Run Fulbright Bulgaria's access, robots, collection and publication steps."""
 
 from copy import copy
+import datetime
 from http.client import HTTPException
 import json
 import math
@@ -13,34 +14,40 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request
 
-from common import data_source
+from common import data_source, rate_limit
 from common.http_access import Client, USER_AGENT
-from common.rate_limit import RateLimit, _retry_delay
 from common.robots import Blocked, Robots
-from get_data import (SOURCE_ID, SOURCE_URL, WEBSITE_URL, AdapterError,
-                      PublisherHTML, get_data, public_path)
-from publish import format_records, publish, utc_now
+import get_data
+import publish
 
 
-class PublisherRate(RateLimit):
+class PublisherRate(rate_limit.RateLimit):
     """Retain the publisher's completion floors even with a quota header."""
 
     def __init__(self, previous):
-        super().__init__(max(previous.get("retry_at") or 0,
-                             previous.get("not_before") or 0),
-                         previous.get("rate_limit_strikes", 0))
+        retry = max(previous.get("retry_at") or 0,
+                    previous.get("not_before") or 0)
+        super().__init__(retry, previous.get("rate_limit_strikes", 0))
+        if self.retry_at != retry:
+            raise ValueError("Invalid prior publisher timing")
         self.interval = max(12.2 * 2 ** self.strikes,
                             previous.get("interval", 0))
         self.page_interval = max(30 * 2 ** self.strikes,
                                  previous.get("page_interval", 0))
         self.robots_delay = previous.get("robots_delay", 0)
-        # Leave room for the snapshot and publication within the hosted job.
-        self.collect_until = (
-            time.monotonic() + 6 * 3600 - 300
-            if os.environ.get("GITHUB_ACTIONS") == "true" else math.inf
-        )
+        if self.strikes != previous.get("rate_limit_strikes", 0):
+            raise ValueError("Invalid prior publisher strikes")
+        if previous.get("quota_until", 0) > time.time():
+            self.quota_until = previous["quota_until"]
+            self.quota_interval = previous["quota_interval"]
+            if not self.quota_interval:
+                raise ValueError("Invalid prior publisher quota")
+        for value in (self.interval, self.page_interval, self.robots_delay,
+                      self.quota_until, self.quota_interval or 0):
+            if not math.isfinite(value) or value < 0:
+                raise ValueError("Invalid prior publisher timing")
 
-    def wait(self, inventory):
+    def wait(self, inventory, timeout=30):
         now = time.monotonic()
         earliest = self.last + self.interval
         if len(self.starts) == 5:
@@ -48,15 +55,16 @@ class PublisherRate(RateLimit):
         if inventory:
             earliest = max(earliest, self.last_page + self.page_interval)
         self.retry_at = max(self.retry_at, time.time() + earliest - now)
-        super().wait(inventory)
+        super().wait(inventory, timeout=timeout)
 
     def observe(self, status, headers):
         delays = []
         for value in headers.get_all("Retry-After", []):
             if re.fullmatch(r"\s*\d+(?:\s*,\s*\d+)*\s*", value):
-                delays.extend(_retry_delay(item) for item in value.split(","))
+                delays.extend(rate_limit._retry_delay(item)
+                              for item in value.split(","))
             else:
-                delays.append(_retry_delay(value))
+                delays.append(rate_limit._retry_delay(value))
         valid = [delay for delay in delays if delay is not None]
         if valid:
             headers = copy(headers)
@@ -82,7 +90,7 @@ class PublisherRules(Robots):
             self.delay = max(self.delay, self.legacy.delay)
 
     def check(self, url):
-        if not public_path(url) and not re.fullmatch(
+        if not get_data.public_path(url) and not re.fullmatch(
             r"https://www\.fulbright\.bg/(?:en/)?wp-json/"
             r"(?:wp/v2/pages\?slug=[a-zA-Z0-9_-]+)?", url
         ):
@@ -103,7 +111,7 @@ def check_challenge(body, path):
                         r"[\s.!]*", text, re.I):
             raise Blocked(f"Publisher challenge at {path}")
         return
-    root = PublisherHTML(text).root
+    root = get_data.PublisherHTML(text).root
     if any(node.attrs.get("id") == "main-content" for node in root.walk()):
         return
     labels = [node.text() for node in root.walk()
@@ -127,7 +135,7 @@ class PublisherClient(Client):
     """Use shared access and pacing with strict response settlement."""
 
     def __init__(self, previous):
-        super().__init__(WEBSITE_URL)
+        super().__init__(get_data.WEBSITE_URL)
         self.limiter = PublisherRate(previous)
         self.refusal = None
         self.deferred_retry = False
@@ -161,11 +169,11 @@ class PublisherClient(Client):
     def _request(self, url, inventory):
         path = urlsplit(url).path
         self.path = path
-        if self.rules is None and url != WEBSITE_URL + "robots.txt":
+        if self.rules is None and url != get_data.WEBSITE_URL + "robots.txt":
             raise ValueError("Unexpected robots redirect at /robots.txt")
         request = Request(url, headers={"User-Agent": USER_AGENT})
         for attempt in range(2):
-            self.limiter.wait(inventory)
+            self.limiter.wait(inventory, timeout=30)
             print(f"GET {path} (attempt {attempt + 1})", flush=True)
             try:
                 try:
@@ -224,53 +232,83 @@ class PublisherClient(Client):
 
 
 def collect():
+    with rate_limit.collection_window() as window:
+        outcome = collect_source(window)
+        outcome["remaining"] = window.remaining()
+        return outcome
+
+
+def collect_source(window):
     """Start a fresh publisher budget with every known active restriction."""
-    baseline = data_source.snapshot(SOURCE_ID)
-    previous = data_source.read(SOURCE_ID, baseline, "metadata.json", {})
     outcome = {
-        "baseline": baseline,
-        "previous": previous,
-        "attempt": utc_now(),
+        "rows": [],
+        "attempt": publish.utc_now(),
         "stats": {
             "inventory_pages": 0, "detail_pages": 0, "records_read": 0,
             "excluded": 0, "published": 0,
         },
     }
-    prior = data_source.read(SOURCE_ID, baseline, "data.json", [])
-    client = PublisherClient(previous)
-    timer = client.limiter
-    stage = "http"
+    records = {}
+    client = None
+    stage = "snapshot"
     try:
+        baseline = data_source.snapshot(get_data.SOURCE_ID)
+        outcome["baseline"] = baseline
+        previous = data_source.read(
+            get_data.SOURCE_ID, baseline, "metadata.json", {}
+        )
+        outcome["previous"] = previous
+        prior = data_source.read(get_data.SOURCE_ID, baseline, "data.json", [])
+        window.check()
+        client = PublisherClient(previous)
+        timer = client.limiter
+        stage = "http"
         refusal = previous.get("publisher_refusal")
-        if (isinstance(refusal, dict) and refusal.get("state") == "active"
-                and not re.match(r"HTTP (?:401|403|451) at ",
-                                 refusal.get("reason", ""))):
+        if isinstance(refusal, dict) and refusal.get("state") == "active":
             outcome["publisher_refusal"] = refusal
             raise Blocked("Recorded publisher refusal remains active")
+        window.check(60)
+        time.sleep(60)
         response = client.check_access()
         stage = "robots"
         client.check_robots(response)
-        client.rules.check(SOURCE_URL)
+        client.rules.check(get_data.SOURCE_URL)
         print(f"Robots checked, delay {timer.robots_delay:g}s", flush=True)
         stage = "get_data"
-        outcome.update(rows=get_data(client, outcome["stats"], prior),
-                       state="success")
-    except (RuntimeError, ValueError, OSError, LookupError) as error:
-        state = "blocked" if isinstance(error, Blocked) else "failed"
+        get_data.get_data(client, outcome["stats"], prior, records, window)
+        window.check()
+        outcome["state"] = "success"
+    except Exception as error:
+        state = "partial" if records else "failed"
+        if isinstance(error, Blocked):
+            state = "blocked"
+        elif isinstance(error, rate_limit.CollectionStopped):
+            state = "partial"
+            outcome["budget_stop"] = True
         reason = " ".join(str(error).split())[:240]
-        if not isinstance(error, (AdapterError, Blocked, RuntimeError)):
-            reason = f"{type(error).__name__} at {client.path}"
-        if isinstance(error, Blocked) and reason.startswith(
+        if not isinstance(error, RuntimeError):
+            reason = type(error).__name__
+            if client:
+                reason += f" at {client.path}"
+        if client and isinstance(error, Blocked) and reason.startswith(
                 "Publisher prohibits automated collection"):
             client.refusal = reason
         outcome.update(state=state, stage=stage, error=reason)
+    outcome["rows"] = list(records.values())
+    outcome["stats"]["records_read"] = len(records)
+    if not client:
+        return outcome
     if client.refusal:
         outcome["publisher_refusal"] = {
             "state": ("observed" if client.refusal.startswith("HTTP ")
                       else "active"), "reason": client.refusal,
-            "observed_at": utc_now(), "run_id": os.environ.get("GITHUB_RUN_ID"),
+            "observed_at": publish.utc_now(),
+            "run_id": os.environ.get("GITHUB_RUN_ID"),
         }
-    retry_at = max(timer.retry_at, timer.quota_until)
+    retry_at = max(timer.next_request_at(inventory=True), timer.quota_until)
+    if timer.quota_until > time.time():
+        outcome.update(quota_until=timer.quota_until,
+                       quota_interval=timer.quota_interval)
     if timer.starts:
         gap = max(timer.interval, timer.page_interval, timer.robots_delay)
         retry_at = max(retry_at, time.time() + gap)
@@ -297,15 +335,20 @@ def report(outcome):
 
 def main():
     if sys.argv[1:] == ["verify"]:
-        time.sleep(60)
         outcome = collect()
-        print(outcome["baseline"], outcome["retry_at"])
-        if outcome["state"] == "success":
+        print(outcome.get("baseline"), outcome.get("retry_at"))
+        if "baseline" in outcome and outcome["rows"]:
             previous = data_source.read(
-                SOURCE_ID, outcome["baseline"], "data.json", []
+                get_data.SOURCE_ID, outcome["baseline"], "data.json", []
             )
-            records = format_records(outcome["rows"], previous, utc_now())
-            eligible = sum(record["status"] != "expired" for record in records)
+            records = publish.format_records(
+                outcome, previous, publish.utc_now()
+            )
+            records = data_source.retain_expired(
+                records, previous, datetime.datetime.now(datetime.timezone.utc),
+                partial=outcome["state"] != "success",
+            )
+            eligible = len(records)
             outcome["stats"]["eligible"] = eligible
             outcome["stats"]["excluded"] = len(outcome["rows"]) - eligible
             prior = {item["id"]: item for item in previous}
@@ -318,9 +361,8 @@ def main():
                   "removed", len(prior.keys() - current))
         report(outcome)
         sys.exit(outcome["state"] != "success")
-    handoff = Path(os.environ["RUNNER_TEMP"]) / f"{SOURCE_ID}.json"
+    handoff = Path(os.environ["RUNNER_TEMP"]) / f"{get_data.SOURCE_ID}.json"
     if sys.argv[1:] == ["collect"]:
-        time.sleep(60)
         try:
             outcome = collect()
             handoff.write_text(json.dumps(outcome), encoding="utf-8")
@@ -333,7 +375,7 @@ def main():
         try:
             outcome = json.loads(handoff.read_text(encoding="utf-8"))
             try:
-                publish(outcome)
+                publish.publish(outcome)
             except (OSError, RuntimeError, TypeError, ValueError,
                     LookupError) as error:
                 outcome.update(state="failed", stage="publish",

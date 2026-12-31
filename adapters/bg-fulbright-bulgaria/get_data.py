@@ -9,6 +9,7 @@ import time
 from urllib.parse import urljoin, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo
 
+from common import rate_limit
 from common.robots import Blocked
 
 SOURCE_ID = "bg-fulbright-bulgaria"
@@ -762,7 +763,7 @@ def expired(deadline, now):
     if not deadline:
         return False
     if "T" in deadline:
-        return now > datetime.fromisoformat(deadline)
+        return now >= datetime.fromisoformat(deadline)
     return now.astimezone(UNKNOWN_ZONE).date() > calendar_day(deadline)
 
 
@@ -824,11 +825,11 @@ def latest_notice(text, today=None):
 
 def closed_programme(root, text, deadline, now):
     """Only close the currently identified programme, not an earlier round."""
-    if expired(deadline, now):
-        return "deadline"
     leading = " ".join(item.text() for item in modules(root)[:5])
     today = now.astimezone(SOFIA).date()
-    return "closed" if currently_closed(leading or text[:650], text, today) else None
+    if currently_closed(leading or text[:650], text, today):
+        return "closed"
+    return "deadline" if expired(deadline, now) else None
 
 
 def currently_closed(banner, text, today=None):
@@ -1447,20 +1448,6 @@ def links_from(root, url, key, bad):
             yield target
 
 
-def evidence(url, root, error):
-    """Print structural facts only. Never log publisher text or URL queries."""
-    path = urlsplit(url).path
-    names = ("h1", "h2", "h3", "h4", "article", "a")
-    counts = {name: len(nodes(root, name)) for name in names}
-    text = root.text()
-    dates = sorted(set(re.findall(_DATE, text, re.I)))[:8]
-    sections = sorted(name for name, pattern in TRACK_SECTIONS.items()
-                      if re.search(pattern, text, re.I))
-    print("Page issue", path, str(error), json.dumps({
-        "counts": counts, "dates": dates, "sections": sections,
-    }, ensure_ascii=True), flush=True)
-
-
 def check_policy(root, path):
     """Stop only on an explicit restriction on this collection."""
     text = root.text()
@@ -1571,38 +1558,48 @@ def api_programme(client, api, url, stats):
 def record_gap(url, reason, bad):
     """Keep local coverage gaps until all independent routes are checked."""
     print("Unresolved page", urlsplit(url).path, reason, flush=True)
-    bad.add(url)
+    bad.setdefault(url, reason)
 
 
 def page_failure(url, error, bad):
     """Continue only for local failures. Propagate publisher-wide stops."""
-    if isinstance(error, Blocked) or str(error).startswith((
+    if isinstance(error, (Blocked, rate_limit.CollectionStopped)):
+        raise error
+    if str(error).startswith((
             "HTTP 429 at ", "Publisher requests deferred until ")):
         raise error
-    reason = str(error) if isinstance(error, RuntimeError) else type(error).__name__
+    reason = (str(error) if isinstance(error, RuntimeError)
+              else type(error).__name__)
     record_gap(url, reason, bad)
 
 
-def read_inventory(client, stats, prior):
-    """Traverse all listing pages and follow distinct programme leaves once."""
+def get_data(client, stats, prior, records, window):
+    """Traverse all listings and accumulate verified tracks by identity."""
     pending = deque((PAGES[key], key) for key in INVENTORIES)
-    pages = {}
+    conflicts = set()
     discovered = set()
-    bad = set()
+    bad = {}
     cursors = {(key, 1) for key in INVENTORIES}
     listing_cards = {}
     api = None
     while pending:
+        window.check()
         url, key = pending.popleft()
         try:
             root = read_page(client, url, True, stats)
-        except (RuntimeError, ValueError, LookupError) as error:
+        except (RuntimeError, ValueError, LookupError, TypeError) as error:
             page_failure(url, error, bad)
             continue
+        window.check()
         if key == "home":
             api = next((node.attrs.get("href") for node in nodes(root, "link")
                         if "https://api.w.org/" in node.attrs.get("rel", "")), None)
-        targets = pages_from(root, url, key, bad)
+        try:
+            targets = pages_from(root, url, key, bad)
+        except (ValueError, LookupError, AdapterError) as error:
+            page_failure(url, error, bad)
+            targets = {}
+        window.check()
         for number, target in sorted(targets.items()):
             if (key, number) not in cursors:
                 cursors.add((key, number))
@@ -1617,16 +1614,17 @@ def read_inventory(client, stats, prior):
                     record_gap(url, "Repeated listing contents", bad)
                 cards.update(routes)
             discovered.update(routes)
-        except AdapterError as error:
-            evidence(url, root, error)
-            bad.add(url)
+        except (AdapterError, ValueError, LookupError, TypeError) as error:
+            page_failure(url, error, bad)
     for key in INVENTORIES:
+        window.check()
         numbers = {n for listing, n in cursors if listing == key}
         if len(numbers) != max(numbers):
             record_gap(PAGES[key], "Missing listing page", bad)
     # Direct official programme pages can remain current after a menu change.
     direct = {PAGES[key] for key in PROGRAMMES if not key.startswith("fis")}
     for record in prior:
+        window.check()
         target = canonical_link(WEBSITE_URL, record["url"])
         if not target:
             record_gap(WEBSITE_URL, "Unsupported previous programme route",
@@ -1638,6 +1636,7 @@ def read_inventory(client, stats, prior):
     removed = set()
     deferred = {}
     while pending or deferred:
+        window.check()
         if not pending:
             target = next(iter(deferred))
             client.limiter.retry_at = max(client.limiter.retry_at,
@@ -1652,7 +1651,7 @@ def read_inventory(client, stats, prior):
                 root = api_programme(client, api, url, stats)
             if root is None:
                 root = read_page(client, url, False, stats)
-        except (RuntimeError, ValueError, LookupError) as error:
+        except (RuntimeError, ValueError, LookupError, TypeError) as error:
             if str(error).startswith(("HTTP 500 at ", "HTTP 502 at ",
                                       "HTTP 503 at ", "HTTP 504 at ")):
                 if url not in deferred:
@@ -1663,12 +1662,12 @@ def read_inventory(client, stats, prior):
                 try:
                     root = (api_programme(client, api, url, stats)
                             if key != "leaders" else None)
-                except (RuntimeError, ValueError, LookupError) as fallback_error:
+                except (RuntimeError, ValueError, LookupError,
+                        TypeError) as fallback_error:
                     page_failure(url, fallback_error, bad)
                     continue
                 if root is None:
-                    bad.add(url)
-                    print("Unresolved detail", str(error), flush=True)
+                    page_failure(url, error, bad)
                     continue
             elif (url not in discovered and str(error) in {
                     f"HTTP 404 at {urlsplit(url).path}",
@@ -1682,22 +1681,34 @@ def read_inventory(client, stats, prior):
                 continue
         deferred.pop(url, None)
         try:
-            article(root)
-            pages[url] = root
+            window.check()
+            extract_tracks(key, url, root, records, conflicts, window)
+        except (AdapterError, ValueError, LookupError, TypeError) as error:
+            page_failure(url, error, bad)
+        window.check()
+        try:
             for target in links_from(root, url, key, bad):
                 discovered.add(target)
                 if target not in queued:
                     queued.add(target)
                     pending.append(target)
-        except AdapterError as error:
-            evidence(url, root, error)
-            bad.add(url)
+        except (AdapterError, ValueError, LookupError, TypeError) as error:
+            page_failure(url, error, bad)
     for url in sorted(removed):
+        window.check()
         if url in discovered:
             record_gap(url, "Linked programme unavailable", bad)
             continue
         print("Unlinked programme removed", urlsplit(url).path, flush=True)
-    return pages, bad, removed
+    if bad:
+        url, reason = next(iter(bad.items()))
+        path = urlsplit(url).path
+        raise AdapterError(
+            f"Incomplete scan on {len(bad)} pages, {path}: {reason}"
+        )
+    if not records:
+        raise AdapterError("Empty Fulbright Bulgaria inventory")
+    return list(records.values())
 
 
 def course_schedule_end(card):
@@ -1773,54 +1784,62 @@ def course_rows(key, url, root, now):
                               re.I) and re.search(r"\b20\d{2}\b", item.text())]
     if not cards:
         raise AdapterError("Missing course edition cards")
+    failed = False
     for index, text in cards:
-        schedule = course_schedule_end(text)
-        if not schedule:
-            raise AdapterError("Unreadable course schedule")
-        end, period = schedule
-        month = re.search(_MONTH, period, re.I)[0].lower()
-        month = datetime(2000, _MONTHS[month], 1).strftime("%B").lower()
-        year = end[0] if isinstance(end, tuple) else end.year
-        identity = f"{key}-course-{year}-{month}"
-        title = "PMP/CAPM" if key == "pmp" else "PMI-ACP"
-        profile = next((p for p in TRACKS if p["track"] == identity), None)
-        if not profile:
-            profile = {
-                "track": identity, "key": key,
-                "title": f"{title} training — {month.title()} {year}",
-                "categories": ["training"], "hosts": ["BG"],
-                "kind": "opportunity", "language": "en",
-            }
-        following = items[index + 1].text() if index + 1 < len(items) else ""
-        label = following.strip(" .!")
-        today = now.astimezone(SOFIA).date()
-        ended = (end < (today.year, today.month) if isinstance(end, tuple)
-                 else end < today)
-        if (ended
-                or currently_closed(text, text, today)
-                or re.search(r"\b(?:fully booked|sold out|cancelled)\b|"
-                             r"(?:course|edition|training) (?:is |was |"
-                             r"has been )?completed\b", text, re.I)
-                or re.fullmatch(r"fully booked|completed|sold out|cancelled|"
-                                r"registration is closed", label, re.I)):
-            yield {"track": identity, "excluded": "ended edition",
-                   "deadline": deadline_for(key, text)}
-            continue
-        deadline = deadline_for(key, text)
-        if expired(deadline, now):
-            yield {"track": identity, "excluded": "deadline",
-                   "deadline": deadline}
-            continue
-        fee = benefit(text, r"(?:€|EUR\s*)([\d,]+)", "course fee")
-        facts = [f"{title} preparation in Sofia. {period}."]
-        if fee:
-            facts.append(f"Edition fee of EUR {fee}.")
-            if re.search(r"VAT (?:incl|included)|incl(?:uding)?\.? VAT",
-                         text, re.I):
-                facts.append("VAT is included.")
-            elif re.search(r"VAT excl|excluding VAT", text, re.I):
-                facts.append("VAT is additional.")
-        yield row(profile, url, " ".join(facts), deadline, [], text, today)
+        try:
+            yield course_row(key, url, items, index, text, now)
+        except (AdapterError, ValueError, LookupError, TypeError):
+            failed = True
+    if failed:
+        raise AdapterError("Unreadable course edition")
+
+
+def course_row(key, url, items, index, text, now):
+    schedule = course_schedule_end(text)
+    if not schedule:
+        raise AdapterError("Unreadable course schedule")
+    end, period = schedule
+    month = re.search(_MONTH, period, re.I)[0].lower()
+    month = datetime(2000, _MONTHS[month], 1).strftime("%B").lower()
+    year = end[0] if isinstance(end, tuple) else end.year
+    identity = f"{key}-course-{year}-{month}"
+    title = "PMP/CAPM" if key == "pmp" else "PMI-ACP"
+    profile = next((p for p in TRACKS if p["track"] == identity), None)
+    if not profile:
+        profile = {
+            "track": identity, "key": key,
+            "title": f"{title} training — {month.title()} {year}",
+            "categories": ["training"], "hosts": ["BG"],
+            "kind": "opportunity", "language": "en",
+        }
+    following = items[index + 1].text() if index + 1 < len(items) else ""
+    label = following.strip(" .!")
+    today = now.astimezone(SOFIA).date()
+    ended = (end < (today.year, today.month) if isinstance(end, tuple)
+             else end < today)
+    if (ended
+            or currently_closed(text, text, today)
+            or re.search(r"\b(?:fully booked|sold out|cancelled)\b|"
+                         r"(?:course|edition|training) (?:is |was |"
+                         r"has been )?completed\b", text, re.I)
+            or re.fullmatch(r"fully booked|completed|sold out|cancelled|"
+                            r"registration is closed", label, re.I)):
+        return {"track": identity, "excluded": "ended edition",
+               "deadline": deadline_for(key, text)}
+    deadline = deadline_for(key, text)
+    if expired(deadline, now):
+        return {"track": identity, "excluded": "deadline",
+               "deadline": deadline}
+    fee = benefit(text, r"(?:€|EUR\s*)([\d,]+)", "course fee")
+    facts = [f"{title} preparation in Sofia. {period}."]
+    if fee:
+        facts.append(f"Edition fee of EUR {fee}.")
+        if re.search(r"VAT (?:incl|included)|incl(?:uding)?\.? VAT",
+                     text, re.I):
+            facts.append("VAT is included.")
+        elif re.search(r"VAT excl|excluding VAT", text, re.I):
+            facts.append("VAT is additional.")
+    return row(profile, url, " ".join(facts), deadline, [], text, today)
 
 
 def row(profile, url, summary, deadline, countries, text, today=None):
@@ -1966,44 +1985,61 @@ def known_rows(key, url, root, now):
     reason = closed_programme(root, shared, common_deadline, now)
     today = now.astimezone(SOFIA).date()
     if scopes:
-        reason = "closed" if currently_closed(shared[:650], shared, today) else None
+        reason = None
+        if currently_closed(shared[:650], shared, today):
+            reason = "closed"
     if key.startswith("fis") and seminar_ended(root, text, now):
         reason = "past seminar"
+    failed = False
     for profile in profiles:
-        track = profile["track"]
-        label = TRACK_SECTIONS.get(track)
-        own = scopes.get(track, "")
-        if reason and not own:
-            yield {"track": track, "excluded": reason,
-                   "deadline": common_deadline}
-            continue
-        if label and not own:
-            yield {"track": track, "excluded": "removed track"}
-            continue
-        own_deadline = deadline_for(key, own)
-        deadline = own_deadline or common_deadline
-        reason_for_track = reason
-        if reason == "closed" and own and not currently_closed(
-                shared[:650], shared + " " + own, today):
-            reason_for_track = None
-            if not own_deadline and expired(deadline, now):
-                deadline = None
-        if expired(deadline, now):
-            yield {"track": track, "excluded": "deadline", "deadline": deadline}
-            continue
-        if reason_for_track or currently_closed(own, own, today):
-            yield {"track": track,
-                   "excluded": reason_for_track or "track closure",
-                   "deadline": deadline}
-            continue
-        if not label and own:
-            summary = "An applicant track offered by Fulbright Bulgaria."
-            if key == "alumni":
-                summary = "Project support for Fulbright Bulgaria alumni."
-        else:
-            summary = summary_for(profile, root, own, text)
-        countries = applicant_countries(key, track, own, shared + " " + own)
-        yield row(profile, url, summary, deadline, countries, own or shared, today)
+        try:
+            yield applicant_row(profile, url, root, text, shared, scopes,
+                                common_deadline, reason, today, now)
+        except (AdapterError, ValueError, LookupError, TypeError) as error:
+            failed = True
+            print("Invalid applicant track", profile["track"],
+                  type(error).__name__)
+    if failed:
+        raise AdapterError("Unreadable applicant track")
+
+
+def applicant_row(profile, url, root, text, shared, scopes, common_deadline,
+                  reason, today, now):
+    key = profile["key"]
+    track = profile["track"]
+    label = TRACK_SECTIONS.get(track)
+    own = scopes.get(track, "")
+    if reason and not own:
+        return {"track": track, "excluded": reason,
+               "deadline": common_deadline,
+               "period": programme_year(shared)}
+    if label and not own:
+        return {"track": track, "excluded": "removed track"}
+    own_deadline = deadline_for(key, own)
+    deadline = own_deadline or common_deadline
+    reason_for_track = reason
+    if reason == "closed" and own and not currently_closed(
+            shared[:650], shared + " " + own, today):
+        reason_for_track = None
+        if not own_deadline and expired(deadline, now):
+            deadline = None
+    if currently_closed(own, own, today):
+        reason_for_track = "track closure"
+    elif expired(deadline, now):
+        reason_for_track = "deadline"
+    if reason_for_track:
+        return {"track": track,
+                "excluded": reason_for_track,
+                "deadline": deadline,
+                "period": programme_year(own or shared)}
+    if not label and own:
+        summary = "An applicant track offered by Fulbright Bulgaria."
+        if key == "alumni":
+            summary = "Project support for Fulbright Bulgaria alumni."
+    else:
+        summary = summary_for(profile, root, own, text)
+    countries = applicant_countries(key, track, own, shared + " " + own)
+    return row(profile, url, summary, deadline, countries, own or shared, today)
 
 
 def dynamic_row(url, root, now):
@@ -2024,7 +2060,8 @@ def dynamic_row(url, root, now):
     identity = "call-" + urlsplit(url).path.strip("/").replace("/", "-")
     reason = closed_programme(root, text, deadline, now)
     if reason:
-        return {"track": identity, "excluded": reason, "deadline": deadline}
+        return {"track": identity, "excluded": reason, "deadline": deadline,
+                "period": programme_year(text)}
     if re.search(r"nominees|awardees|winners|recap|report|alumni news|"
                  r"orientation|information session|info session", title, re.I):
         return None
@@ -2055,40 +2092,25 @@ def dynamic_row(url, root, now):
                now.astimezone(SOFIA).date())
 
 
-def get_data(client, stats, prior):
-    """Reject partial scans after recording every affected page's evidence."""
-    pages, bad, removed = read_inventory(client, stats, prior)
+def extract_tracks(key, url, root, records, conflicts, window):
+    """Keep independent tracks even if a later section cannot be parsed."""
     now = datetime.now(timezone.utc)
-    records = {}
-    for url in removed:
-        key = CATALOGUE.get(urlsplit(url).path)
-        tracks = [p["track"] for p in TRACKS if p["key"] == key]
-        for track in tracks or ["call-" + urlsplit(url).path.strip(
-                "/").replace("/", "-")]:
-            records[track] = {"track": track, "excluded": "removed page"}
-    for url, root in pages.items():
-        key = CATALOGUE.get(urlsplit(url).path, "dynamic")
-        try:
-            if key in PROGRAMMES:
-                rows = known_rows(key, url, root, now)
-            else:
-                extra = dynamic_row(url, root, now)
-                rows = [extra] if extra else []
-            for item in rows:
-                identity = item["track"]
-                if identity in records and records[identity] != item:
-                    raise AdapterError("Conflicting applicant tracks")
-                records[identity] = item
-        except (AdapterError, ValueError, LookupError) as error:
-            reason = error if isinstance(error, AdapterError) else (
-                "Invalid calendar or field structure"
-            )
-            evidence(url, root, reason)
-            bad.add(url)
-    stats["records_read"] = len(records)
-    stats["excluded"] = sum("excluded" in row for row in records.values())
-    if bad:
-        raise AdapterError(f"Incomplete programme scan on {len(bad)} pages")
-    if not records:
-        raise AdapterError("Empty Fulbright Bulgaria inventory")
-    return list(records.values())
+    if key in PROGRAMMES:
+        rows = known_rows(key, url, root, now)
+    else:
+        extra = dynamic_row(url, root, now)
+        rows = [extra] if extra else []
+    conflict = False
+    for item in rows:
+        window.check()
+        identity = item["track"]
+        if identity in conflicts:
+            continue
+        if identity in records and records[identity] != item:
+            conflicts.add(identity)
+            del records[identity]
+            conflict = True
+            continue
+        records[identity] = item
+    if conflict:
+        raise AdapterError("Conflicting applicant tracks")
