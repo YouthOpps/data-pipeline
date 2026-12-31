@@ -1748,10 +1748,13 @@ def bilateral_changes(group, label, text):
         r"razdoblje mobilnosti|produzeno je razdoblje|"
         r"produljenje roka|produzetak roka)\b"
     )
+    # A year can end a sentence or introduce the second date of a range.
+    # Split only when another timing statement follows, possibly after its scope.
+    decision = r"(?:(?:za|for)\s+[^.!?;]+?\s+)?" + timing
     clauses = re.split(
         r"(?<=[!?;])\s+|(?<!\d)\.\s+|"
-        r"(?<=\d{4}\.)\s+(?=" + timing + r")|"
-        r"\n+\s*(?=" + timing + r")", text, flags=re.I
+        r"(?:(?<=\d{4}\.)\s+|\n+\s*)(?=" + decision + r")",
+        text, flags=re.I,
     )
     for clause in clauses:
         clause = " ".join(clause.split())
