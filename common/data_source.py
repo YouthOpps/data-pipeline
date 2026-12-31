@@ -1,6 +1,5 @@
 """Read the public snapshot and publish only one source's JSON pair."""
 
-from calendar import monthrange
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -59,7 +58,9 @@ def read(source, baseline, name, default):
 
 
 def _expiry(row, now, date_zone):
-    """Return whether a deadline has elapsed and whether it qualifies for retention."""
+    """Return elapsed and near-deadline flags for the same closing time."""
+    if now.utcoffset() is None:
+        raise ValueError("Deadline checks require an aware timestamp")
     value = row.get("deadline")
     if not isinstance(value, str):
         return False, False
@@ -67,39 +68,37 @@ def _expiry(row, now, date_zone):
         closing = datetime.fromisoformat(value)
     except ValueError:
         return False, False
-    date_only = closing.tzinfo is None
-    if date_only:
+    if closing.tzinfo is None:
         if value != closing.date().isoformat():
             return False, False
-        closing = closing.date()
         zone = date_zone(row) if callable(date_zone) else date_zone
         today = now.astimezone(zone).date()
-        if today <= closing:
-            return False, True
-        now = today
-    elif now < closing:
-        return False, True
+        days = (closing.date() - today).days
+        return days < 0, days <= 3
 
-    years, month = divmod(closing.month - 1 + 6, 12)
-    year = closing.year + years
-    month += 1
-    day = min(closing.day, monthrange(year, month)[1])
-    cutoff = closing.replace(year=year, month=month, day=day)
-    return True, now <= cutoff if date_only else now < cutoff
+    local = now.astimezone(closing.tzinfo)
+    days = (closing.date() - local.date()).days
+    return now.astimezone(timezone.utc) >= closing, days <= 3
 
 
-def retain_expired(records, previous, now, date_zone=LATEST_DAY):
-    """Keep only previously published expiries, after the current inventory.
+def near_deadline(row, now, date_zone=LATEST_DAY):
+    """Return whether a known deadline falls on or before local day three."""
+    return _expiry(row, now, date_zone)[1]
 
-    Current records take precedence, including undated renewals. Missing
-    records qualify only on their own deadline. For date-only deadlines,
-    date_zone is a tzinfo or a callable taking a record and returning its
-    tzinfo. Use LATEST_DAY for an unspecified timezone. Aware timestamps
-    retain their stated offset.
+
+def retain_expired(records, previous, now, date_zone=LATEST_DAY, *,
+                   partial=False, history=(), matches=None):
+    """Merge verified rows by ID and remove closures and elapsed deadlines.
+
+    The legacy name remains available to existing callers. Only incomplete scans
+    keep unseen rows. Historical references establish identity and timestamps.
     """
     if now.utcoffset() is None:
-        raise ValueError("Retention requires an aware timestamp")
+        raise ValueError("Deadline checks require an aware timestamp")
+    matches = matches or {}
     prior = {row["id"]: row for row in previous or ()}
+    provenance = {row["id"]: row for row in history}
+    provenance.update(prior)
     current = {}
     for row in records:
         key = row["id"]
@@ -108,26 +107,23 @@ def retain_expired(records, previous, now, date_zone=LATEST_DAY):
         current[key] = row
 
     candidates = current.copy()
-    for key, row in prior.items():
-        candidates.setdefault(key, row)
+    if partial:
+        for key, row in prior.items():
+            candidates.setdefault(key, row)
     active = []
-    expired = []
     for key, row in candidates.items():
-        old = prior.get(key)
-        if old:
+        if row.get("status") in ("closed", "expired"):
+            continue
+        elapsed, near = _expiry(row, now, date_zone)
+        if elapsed or (near and key not in provenance and key not in matches):
+            continue
+        if key in current and key in provenance:
             row = dict(row)
             for stamp in ("created_at", "first_seen_at"):
-                if old.get(stamp):
-                    row[stamp] = old[stamp]
-        elapsed, retain = _expiry(row, now, date_zone)
-        # A confirmed early closure keeps its status and original deadline.
-        if elapsed or row.get("status") == "expired":
-            if retain and old and re.fullmatch(
-                    r"[a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*", key):
-                expired.append(dict(row, status="expired"))
-        elif key in current and row.get("status") != "closed":
-            active.append(row)
-    return active + expired
+                if provenance[key].get(stamp):
+                    row[stamp] = provenance[key][stamp]
+        active.append(row)
+    return active
 
 
 def _index_history(source, rows):
@@ -141,14 +137,26 @@ def _index_history(source, rows):
     return prior
 
 
-def _restore_provenance(source, records, revision):
-    """Recover earlier timestamps only for exact, surviving identities."""
+def _historical_matches(source, records, revision):
+    """Match verified identities before applying the new-ID cutoff."""
     prior = _index_history(source, _read_records(source, revision))
+    matches = {}
+    for row in records:
+        if row.get("status") in ("closed", "expired"):
+            continue
+        old = prior.get(row["id"])
+        if old and row.get("source") == source and all(
+                key in row and row[key] == old[key] for key in ("url", "title")):
+            matches[row["id"]] = old
+    return matches
+
+
+def _restore_provenance(records, matches):
+    """Recover only earlier timestamps for admitted exact matches."""
     restored = 0
     for row in records:
-        old = prior.get(row["id"])
-        if not old or row["source"] != source or any(
-                row[key] != old[key] for key in ("url", "title")):
+        old = matches.get(row["id"])
+        if not old:
             continue
         changed = False
         for key in ("created_at", "first_seen_at"):
@@ -196,56 +204,76 @@ def merge_history(previous, history):
 
 
 def commit(source, baseline, files, *, date_zone=None, history_revision=None,
-           retention_history=None):
-    """Update main without force and reflect the confirmed result in files.
+           retention_history=None, partial=False):
+    """Publish one source pair and reflect the confirmed result in files.
 
-    A source opts into retention by passing a date_zone as in retain_expired.
-    Omitted date_zone preserves the original publication path during migration.
-    Optional retention_history references supply missing prior identities only.
+    Pass date_zone on every attempt. For incomplete coverage, pass partial=True
+    with verified records and attempt metadata. A metadata-only failure also
+    cleans the previous snapshot. Unzoned callers retain the legacy path.
     """
     if not os.environ.get("DATA_SOURCE_TOKEN"):
         raise RuntimeError("Missing data-source publication token")
+    if partial and date_zone is None:
+        raise ValueError("Partial publication requires a date zone")
     if retention_history is not None and (
             date_zone is None or "data.json" not in files):
-        raise ValueError("Retention history requires a retained refresh")
+        raise ValueError("Historical identities require a dated refresh")
     if history_revision is not None and (
             date_zone is None or "data.json" not in files
             or not re.fullmatch(r"[0-9a-f]{40}", history_revision)):
-        raise ValueError("Historical provenance requires a pinned retained refresh")
-    report = None
-    outgoing = files
-    if date_zone is not None and "data.json" in files:
+        raise ValueError("Historical provenance requires a pinned refresh")
+    if date_zone is not None:
         submitted = files["metadata.json"]
-        if (submitted.get("status") != "success"
-                or submitted.get("state", "success") != "success"):
-            raise ValueError("Only a successful refresh may replace source data")
-        previous = read(source, baseline, "data.json", []) or []
-        prior = previous
+        state = submitted.get("state", "success")
+        if submitted.get("status") == "fail" and state == "success":
+            state = "failed"
+        if not partial and "data.json" in files and (
+                submitted.get("status") != "success" or state != "success"):
+            raise ValueError("Incomplete records require partial=True")
+        incomplete = partial or "data.json" not in files
+        if incomplete and not partial and submitted.get("status") != "fail":
+            raise ValueError("Metadata-only refresh requires failure status")
+        previous = read(source, baseline, "data.json", [])
+        old = read(source, baseline, "metadata.json", {}) if incomplete else {}
+        history = []
         if retention_history:
             history = retention_records(source, retention_history)
-            prior = merge_history(previous, history)
-        records = retain_expired(
-            files["data.json"], prior, datetime.now(timezone.utc), date_zone
-        )
+        matches = {}
         if history_revision is not None:
-            records = deepcopy(records)
-            restored = _restore_provenance(source, records, history_revision)
-        stored = {row["id"] for row in records}
-        expired = sum(row["status"] == "expired" for row in records)
-        removed = sum(row["id"] not in stored for row in previous)
-        report = (f"Stored {len(records)} records, {len(records) - expired} "
-                  f"current, {expired} retained as expired, "
-                  f"{removed} previous IDs removed")
-        metadata = dict(submitted, record_count=len(records))
-        if records != files["data.json"]:
-            metadata["message"] = report
-        outgoing = {"data.json": records, "metadata.json": metadata}
-    entries = [
-        {"path": f"datas/{source}/{name}", "mode": "100644", "type": "blob",
-         "content": json.dumps(value, ensure_ascii=False, indent=2) + "\n"}
-        for name, value in outgoing.items()
-    ]
+            matches = _historical_matches(source, files["data.json"], history_revision)
     for attempt in range(3):
+        outgoing = files
+        if date_zone is not None:
+            records = retain_expired(
+                files.get("data.json", []), previous, datetime.now(timezone.utc),
+                date_zone, partial=incomplete, history=history, matches=matches,
+            )
+            if incomplete and not baseline["files"] and not records:
+                return None
+            if history_revision is not None:
+                records = deepcopy(records)
+                restored = _restore_provenance(records, matches)
+            progress = partial and bool(files.get("data.json"))
+            metadata = dict(submitted, record_count=len(records), partial=progress)
+            if incomplete:
+                if "pending_expiry" in old:
+                    metadata.setdefault("pending_expiry", old["pending_expiry"])
+                metadata.update(status="fail",
+                                state="failed" if state == "success" else state)
+                for key in ("last_success_at", "last_checked_at"):
+                    metadata[key] = old.get(key)
+            stored = {row["id"] for row in records}
+            removed = sum(row["id"] not in stored for row in previous)
+            report = (f"{metadata.get('state', 'success')}, partial={progress}, "
+                      f"stored {len(records)} records, {removed} previous IDs removed")
+            if not incomplete and records != files["data.json"]:
+                metadata["message"] = report
+            outgoing = {"data.json": records, "metadata.json": metadata}
+        entries = [
+            {"path": f"datas/{source}/{name}", "mode": "100644", "type": "blob",
+             "content": json.dumps(value, ensure_ascii=False, indent=2) + "\n"}
+            for name, value in outgoing.items()
+        ]
         head = baseline["head"]
         tree = _github("/git/commits/" + head)["tree"]["sha"]
         updated = _github("/git/trees", "POST", {"base_tree": tree, "tree": entries})
@@ -266,7 +294,8 @@ def commit(source, baseline, files, *, date_zone=None, history_revision=None,
             baseline = current
         else:
             break
-    if report:
+    if date_zone is not None:
+        submitted.clear()
         submitted.update(metadata)
         files["data.json"] = records
         print(f"{source} at {candidate['sha']}. {report}.", flush=True)
