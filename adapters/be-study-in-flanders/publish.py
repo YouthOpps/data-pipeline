@@ -248,7 +248,7 @@ def us_tracks(article, previous, errors):
                          r"\bB\.?A\.?E\.?F\.?", heading, re.I):
                 awards = baef_awards(text, providers)
             elif "fulbright" in heading.lower():
-                awards = fulbright_awards(parts, providers, previous)
+                awards = fulbright_awards(parts, providers, previous, errors)
             elif providers or re.search(
                 r"\b(?:fellowships?|programs?|scholarships?|awards?)\b",
                 heading, re.I,
@@ -297,7 +297,7 @@ def fulbright_key(track):
     return "fulbright-us-" + track.lower().replace(" ", "-")
 
 
-def fulbright_awards(parts, providers, previous):
+def fulbright_awards(parts, providers, previous, errors):
     fulbright = " ".join(parts)
     joint_closed = closed(fulbright, joint=True)
     if not joint_closed and "American citizens" not in fulbright:
@@ -326,7 +326,7 @@ def fulbright_awards(parts, providers, previous):
         fulbright_key(match[1].title()) for match in names
         if not match[0].lower().endswith("programs")
     )
-    targets = set()
+    applications = {}
     named = set()
     resolved = set()
     expected = set()
@@ -345,34 +345,47 @@ def fulbright_awards(parts, providers, previous):
         if tracks[key] > 1:
             continue
         title = f"Fulbright U.S. {track} Program"
-        track_closed = closed(
-            match[0] + section, qualifier=re.escape(match[0]),
-        )
-        reopened = re.match(
-            r"\s+(?:has |have |is |are )?(?:now )?reopened\b", section, re.I,
-        )
-        if joint_closed and not reopened and RENEWAL.search(section):
-            raise ValueError("Conflicting Fulbright track status")
-        if reopened and "American citizens" not in fulbright:
-            raise ValueError("Unclear reopened Fulbright eligibility")
-        if track_closed or (joint_closed and not reopened):
-            yield closure(SOURCE + "-" + key, US,
-                          closing(section) or closing(common))
-            resolved.add(track)
+        try:
+            track_closed = closed(
+                match[0] + section, qualifier=re.escape(match[0]),
+            )
+            reopened = re.match(
+                r"\s+(?:has |have |is |are )?(?:now )?reopened\b", section, re.I,
+            )
+            if joint_closed and not reopened and RENEWAL.search(section):
+                raise ValueError("Conflicting Fulbright track status")
+            if reopened and "American citizens" not in fulbright:
+                raise ValueError("Unclear reopened Fulbright eligibility")
+            if track_closed or (joint_closed and not reopened):
+                yield closure(SOURCE + "-" + key, US,
+                              closing(section) or closing(common))
+                resolved.add(track)
+                continue
+        except (ValueError, OverflowError) as error:
+            errors.append(error)
             continue
-        links = []
         for url, index in providers:
             # Include the separator before the anchor in the joined text.
             position = sum(len(part) + 1 for part in parts[:index])
             if match.start() <= position < end and not re.search(
                 r"[.!?]", fulbright[match.end():position]
             ):
-                links.append(url)
-        if not links:
+                applications.setdefault(url, []).append(
+                    (key, track, title, section, common)
+                )
+                break
+
+    for candidates in applications.values():
+        if len(candidates) != 1:
             continue
-        if links[0] in targets:
-            raise CoverageGap(f"Missing distinct application link for {title}")
-        targets.add(links[0])
+        key, track, title, section, common = candidates[0]
+        try:
+            deadline = closing(section) or (
+                None if joint_closed else closing(common)
+            )
+        except (ValueError, OverflowError) as error:
+            errors.append(error)
+            continue
         resolved.add(track)
         summary = (
             f"Study in Flanders lists the {title} for American citizens. "
@@ -395,10 +408,10 @@ def fulbright_awards(parts, providers, previous):
             title, US, summary,
             "Study in Flanders US funding overview and separate "
             f"{track} application link.", countries=["US"],
-            deadline=closing(section) or (
-                None if joint_closed else closing(common)
-            ),
+            deadline=deadline,
         )
+    if any(len(group) > 1 for group in applications.values()):
+        raise CoverageGap("Shared Fulbright application link")
     if any(count > 1 for count in tracks.values()):
         raise CoverageGap("Conflicting Fulbright track entries")
     if joint_closed:
