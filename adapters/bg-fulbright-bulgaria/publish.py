@@ -110,16 +110,18 @@ def stale(row, prior):
     """Require matching round evidence for a partial closure."""
     previous = closing_time(prior.get("deadline"))
     current = closing_time(row.get("deadline"))
-    if previous and (not current or current < previous):
-        return True
+    regresses = bool(previous and (not current or current < previous))
     if "excluded" not in row:
-        return False
+        return regresses
     if row["excluded"] == "ended edition":
         return False
     period = row.get("period")
     if period:
         title = prior.get("title", "").replace("-", "–")
-        return period.replace("-", "–") not in title
+        if period.replace("-", "–") not in title:
+            return True
+        # An elapsed original deadline alone cannot cancel an extension.
+        return row["excluded"] == "deadline" and regresses
     return not previous or current != previous
 
 
