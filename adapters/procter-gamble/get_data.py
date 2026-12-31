@@ -11,9 +11,7 @@ from urllib.request import Request
 import xml.etree.ElementTree as ET
 import zlib
 
-from common.http_access import Client, USER_AGENT
-from common.rate_limit import RateLimit, _retry_delay
-from common.robots import Blocked
+from common import http_access, rate_limit, robots
 
 WEBSITE = "https://www.pgcareers.com/us/en"
 SOURCE_URL = WEBSITE + "/sitemap.xml"
@@ -30,20 +28,20 @@ class MissingDetail(Exception):
     """HTTP 404 needs confirmation against the current sitemap."""
 
 
-class Pacing(RateLimit):
+class Pacing(rate_limit.RateLimit):
     """Keep the P&G floors even when a response advertises a quota."""
 
     physical_gap = 12.2
     inventory_gap = 30
     inventory_at = 0
 
-    def wait(self, inventory):
+    def wait(self, inventory, timeout=90):
         self.robots_delay = max(self.robots_delay, self.physical_gap)
         if inventory:
             self.retry_at = max(
                 self.retry_at, self.inventory_at + self.inventory_gap
             )
-        super().wait(inventory)
+        super().wait(inventory, timeout=timeout)
 
     def backoff(self):
         """Learn a longer gap after a transient failure."""
@@ -64,7 +62,7 @@ class Pacing(RateLimit):
         )
 
 
-class Careers(Client):
+class Careers(http_access.Client):
     def __init__(self):
         super().__init__(WEBSITE)
         self.limiter = Pacing()
@@ -77,11 +75,13 @@ class Careers(Client):
 
     def _request(self, url, inventory):
         """Read error bodies before retrying. Never replay a failed read."""
-        request = Request(url, headers={"User-Agent": USER_AGENT})
+        request = Request(
+            url, headers={"User-Agent": http_access.USER_AGENT}
+        )
         path = urlsplit(url).path
         rate = self.limiter
         for attempt in range(2):
-            rate.wait(inventory)
+            rate.wait(inventory, timeout=90)
             print("GET", path, flush=True)
             try:
                 try:
@@ -101,15 +101,15 @@ class Careers(Client):
                 with response:
                     status, headers = response.status, response.headers
                     rate.observe(status, headers)
-                    if status == 429 and _retry_delay(
+                    if status == 429 and rate_limit._retry_delay(
                         headers.get("Retry-After")
                     ) is None:
                         delay = 1800 * 2 ** min(rate.strikes - 1, 26)
                         rate.retry_at = max(rate.retry_at, time.time() + delay)
                     if headers.get("cf-mitigated", "").lower() == "challenge":
-                        raise Blocked(f"Publisher challenge at {path}")
+                        raise robots.Blocked(f"Publisher challenge at {path}")
                     if status in (401, 403, 451):
-                        raise Blocked(f"HTTP {status} at {path}")
+                        raise robots.Blocked(f"HTTP {status} at {path}")
                     body = response.read()
                     if response.length:
                         raise HTTPException(f"Truncated response at {path}")
@@ -131,7 +131,7 @@ class Careers(Client):
                 rb"\b(?:access denied|request blocked|just a moment)\b",
                 visible, re.I
             ):
-                raise Blocked(f"Publisher challenge at {path}")
+                raise robots.Blocked(f"Publisher challenge at {path}")
             if status != 429 and not 500 <= status < 600:
                 if status in (404, 410) and JOB_PATH.fullmatch(path):
                     print("HTTP", status, path, flush=True)
@@ -156,8 +156,9 @@ def job_url(url):
     return match[1], quote(url, safe="/%:@!$&'()*+,;=-._~")
 
 
-def inventory(client):
+def inventory(client, window, records):
     xml, _ = client.get(SOURCE_URL, inventory=True)
+    window.check()
     root = ET.fromstring(xml)
     if root.tag != NS + "urlset":
         raise ValueError("Unexpected US sitemap")
@@ -165,6 +166,7 @@ def inventory(client):
     errors = []
     conflicts = set()
     for index, entry in enumerate(root, 1):
+        window.check()
         locs = {(loc.text or "").strip() for loc in entry.findall(NS + "loc")}
         if entry.tag != NS + "url" or len(locs) != 1:
             errors.append(f"Invalid sitemap entry {index}")
@@ -181,7 +183,10 @@ def inventory(client):
                 continue
             if jobs.setdefault(key, address) != address:
                 conflicts.add(key)
+            if key in records and records[key]["url"] != address:
+                records.pop(key)
     for key in sorted(conflicts):
+        records.pop(key, None)
         del jobs[key]
         errors.append(f"Conflicting URLs for {key}")
     for error in errors:
@@ -192,54 +197,55 @@ def inventory(client):
     return jobs, errors
 
 
-def collect_details(client, pending, pages):
-    """Leave failed reads pending while visiting unrelated requisitions."""
+def collect_details(client, pending, pages, records, formatter, window):
+    """Keep each verified result before the next request can interrupt."""
     for key, url in pending.items():
+        window.check()
         try:
-            pages[key] = client.get(url)[0]
+            page = client.get(url)[0]
         except MissingDetail:
             continue
         except Withdrawn:
-            pages[key] = None
-        except Blocked:
+            page = None
+        except (robots.Blocked, rate_limit.CollectionStopped):
             raise
         except READ_ERRORS as error:
-            reason = str(error) if isinstance(error, RuntimeError) else (
-                type(error).__name__
-            )
-            print(key, reason, flush=True)
-            rate = client.limiter
-            if rate.retry_at - time.time() + 90 > (
-                rate.collect_until - time.monotonic()
-            ):
-                raise
+            print(key, type(error).__name__, flush=True)
+            continue
+        window.check()
+        try:
+            record = formatter(key, url, page)
+        except (ValueError, LookupError, TypeError, RecursionError,
+                AssertionError, OverflowError, AttributeError) as error:
+            print(key, "Invalid detail", type(error).__name__, flush=True)
+            continue
+        pages[key] = page is not None
+        if record:
+            records[key] = record
+        else:
+            records.pop(key, None)
 
 
-def get_data(client):
+def get_data(client, window, records, formatter):
     """Reconcile the latest sitemap with details read at its exact URLs."""
-    jobs, _ = inventory(client)
+    jobs, _ = inventory(client, window, records)
     pages = {}
-    removed = {}
     for _ in range(3):
         pending = {
             key: url for key, url in jobs.items() if key not in pages
         }
-        collect_details(client, pending, pages)
+        collect_details(client, pending, pages, records, formatter, window)
         try:
-            current, errors = inventory(client)
-        except Blocked:
+            current, errors = inventory(client, window, records)
+        except (robots.Blocked, rate_limit.CollectionStopped):
             raise
         except READ_ERRORS + (ET.ParseError,) as error:
-            reason = str(error) if isinstance(error, RuntimeError) else (
-                type(error).__name__
-            )
+            reason = type(error).__name__
             print("Sitemap recheck failed", reason, flush=True)
             errors = [f"Sitemap recheck failed: {reason}"]
             continue
         for key in list(pages):
             if current.get(key) != jobs[key]:
-                if key not in current:
-                    removed[key] = (jobs[key], pages[key])
                 del pages[key]
         pending = {
             key: url for key, url in current.items() if key not in pages
@@ -249,8 +255,12 @@ def get_data(client):
         if not pending and not errors:
             if not any(pages.values()):
                 raise RuntimeError("No readable P&G job pages")
-            return current, pages, removed
+            window.check()
+            # Only complete coverage establishes withdrawal by omission.
+            for key in records.keys() - current.keys():
+                del records[key]
+            return
         jobs = current
     if errors:
         raise RuntimeError(errors[0])
-    raise RuntimeError(f"Unresolved requisitions: {', '.join(pending)}")
+    raise RuntimeError(f"Unresolved requisitions: {len(pending)}")
