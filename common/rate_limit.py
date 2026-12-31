@@ -1,11 +1,57 @@
 """Pace every physical request, including redirects and connection retries."""
 
 from collections import deque
+import contextlib
+import contextvars
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 import math
 import re
 import time
+
+_COLLECTION_SECONDS = 5 * 3600
+_window = contextvars.ContextVar("collection_window", default=None)
+
+
+class CollectionStopped(RuntimeError):
+    """Collection ran out of time. Keep verified progress for publication."""
+
+
+class _Window:
+    def __init__(self, seconds):
+        if not (0 <= seconds <= _COLLECTION_SECONDS):
+            raise ValueError("Invalid remaining collection time")
+        self.deadline = time.monotonic() + seconds
+
+    def remaining(self):
+        """Seconds to pass to the next serialized worker, including zero."""
+        return max(0.0, self.deadline - time.monotonic())
+
+    def check(self, seconds=0):
+        """Check before work, including any wait and request timeout."""
+        if not math.isfinite(seconds) or seconds < 0:
+            raise ValueError("Invalid collection duration")
+        if self.remaining() <= seconds:
+            raise CollectionStopped("Insufficient collection time remaining")
+
+
+@contextlib.contextmanager
+def collection_window(remaining=_COLLECTION_SECONDS):
+    """Wrap access, robots and collection, starting before creating clients.
+
+    Keep verified records in a caller-owned accumulator. On interruption,
+    retain those records and the failure state. Save window.remaining() in
+    the existing handoff alongside publisher timing. Resume with that value
+    on the next worker. Format and publish outside this scope.
+    """
+    if _window.get() is not None:
+        raise RuntimeError("Collection window already active")
+    window = _Window(remaining)
+    token = _window.set(window)
+    try:
+        yield window
+    finally:
+        _window.reset(token)
 
 
 def _integer(value):
@@ -40,30 +86,72 @@ class RateLimit:
         self.explicit_delay = False
         self.quota_interval = None
         self.quota_until = 0
-        self.collect_until = time.monotonic() + 160 * 60
+        self._window = _window.get()
+        self._collect_until = (
+            self._window.deadline if self._window is not None
+            else time.monotonic() + 160 * 60
+        )
         self.retry_at = retry_at if isinstance(retry_at, (int, float)) and (
             math.isfinite(retry_at) and 0 <= retry_at < 253402300799) else 0
         self.strikes = strikes if isinstance(strikes, int) and strikes > 0 else 0
 
-    def wait(self, inventory):
-        now = time.monotonic()
-        if time.time() >= self.quota_until:
+    @property
+    def collect_until(self):
+        """A shorter worker deadline can never extend the source window."""
+        if self._window is None:
+            return self._collect_until
+        return min(self._collect_until, self._window.deadline)
+
+    @collect_until.setter
+    def collect_until(self, deadline):
+        self._collect_until = deadline
+
+    def _delay(self, inventory, now, wall):
+        if wall >= self.quota_until:
             self.quota_interval = None
         default = not self.explicit_delay and not self.quota_interval
         gap = max(self.robots_delay, self.quota_interval or (12.2 if default else 0))
-        delay = max(self.retry_at - time.time(), self.last + gap - now)
+        delay = max(0, self.retry_at - wall, self.last + gap - now)
         if default and len(self.starts) == 5:
             delay = max(delay, self.starts[0] + 60 - now)
         if inventory and default:
             delay = max(delay, self.last_page + 30 - now)
-        if now + delay + 90 > self.collect_until:
-            resume = time.time() + delay
-            self.retry_at = max(self.retry_at, resume)
-            until = datetime.fromtimestamp(resume, timezone.utc).isoformat()
-            raise RuntimeError(f"Publisher requests deferred until {until}")
-        if delay > 0:
+        return delay
+
+    def next_request_at(self, inventory=False):
+        """UTC epoch for handoff, including pacing on the monotonic clock."""
+        wall = time.time()
+        delay = self._delay(inventory, time.monotonic(), wall)
+        return max(self.retry_at, wall + delay) if delay else self.retry_at
+
+    def wait(self, inventory, timeout=90):
+        """Reserve the request timeout before sleeping or starting a request."""
+        if not math.isfinite(timeout) or timeout < 0:
+            raise ValueError("Invalid request timeout")
+        while True:
+            now = time.monotonic()
+            wall = time.time()
+            delay = self._delay(inventory, now, wall)
+            finish = now + delay + timeout
+            deadline = self.collect_until
+            if finish > deadline or (
+                self._window is not None and finish == deadline
+            ):
+                # Existing collectors use this prefix to stop the whole scan.
+                resume = "the next run (insufficient collection time)"
+                if delay:
+                    self.retry_at = max(self.retry_at, wall + delay)
+                    if self.retry_at < 253402300799:
+                        resume = datetime.fromtimestamp(
+                            self.retry_at, timezone.utc
+                        ).isoformat()
+                raise CollectionStopped(
+                    f"Publisher requests deferred until {resume}"
+                )
+            if not delay:
+                break
             time.sleep(delay)
-        self.starts.append(time.monotonic())
+        self.starts.append(now)
         self.explicit_delay = False
 
     def complete(self, inventory, transport_error=False):
