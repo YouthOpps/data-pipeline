@@ -30,7 +30,7 @@ class DeskLimit(RateLimit):
             self.retry_at = max(self.retry_at, now + remaining)
         if inventory:
             self.retry_at = max(self.retry_at, self.inventory_at)
-        super().wait(inventory)
+        super().wait(inventory, timeout=90)
 
     def complete(self, inventory, transport_error=False):
         super().complete(inventory, transport_error)
@@ -85,14 +85,16 @@ class DeskClient(Client):
                         data = gzip.decompress(data)
             except (OSError, HTTPException, EOFError, zlib.error) as error:
                 reason = error.reason if isinstance(error, URLError) else error
-                if isinstance(reason, ssl.SSLError):
-                    raise RuntimeError(f"TLS failure at {path}") from error
                 # An unreadable body must never turn a quota response into
                 # a recoverable URL gap. The limiter already observed it.
                 if received and status == 429:
                     raise RuntimeError(
                         f"HTTP 429 at {path} — publisher cooldown"
                     ) from error
+                if isinstance(reason, ssl.SSLError):
+                    if attempt or isinstance(reason, ssl.SSLCertVerificationError):
+                        raise RuntimeError(f"TLS failure at {path}") from error
+                    continue
                 if received or attempt:
                     raise RuntimeError(
                         f"{path} failed with {type(reason).__name__}"
@@ -100,7 +102,7 @@ class DeskClient(Client):
                 continue
             finally:
                 self.limiter.complete(inventory)
-            if status != 429 and not 500 <= status < 600:
+            if status not in (408, 429) and not 500 <= status < 600:
                 return status, headers, data
             if re.search(
                 rb"cf-chl-|(?:verify|confirm) (?:that )?you are human|"

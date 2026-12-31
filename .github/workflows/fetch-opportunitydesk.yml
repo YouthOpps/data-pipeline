@@ -22,8 +22,6 @@ jobs:
     env:
       PYTHONPATH: ${{ github.workspace }}
     steps:
-      - name: Record job start for publisher waits
-        run: echo "JOB_STARTED=$(date +%s)" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
@@ -39,7 +37,8 @@ jobs:
         with:
           name: opportunitydesk-publisher-timing
           path: ${{ runner.temp }}/timing.json
-          if-no-files-found: error
+          # Timing restore failures deliberately leave no replacement artifact.
+          if-no-files-found: ignore
           retention-days: 7
       - name: Create the data-source publication token
         id: token
