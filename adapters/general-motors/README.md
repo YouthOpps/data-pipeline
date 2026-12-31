@@ -27,6 +27,12 @@ in UTC−12, matching the website. Eligibility by nationality remains unknown.
 Records retain the native `general-motors-jr-<number>` ID, attribution and
 first observation times. Material edits advance `updated_at`.
 
+Each successful refresh checks the [pre-gap publication](https://github.com/YouthOpps/data-source/commit/4b67a27e5be16b0ebc5d238bf03aafad5c3cd05d)
+after retention to correct the timestamp reset in [#1257](https://github.com/YouthOpps/data-pipeline/issues/1257).
+The writer restores earlier observations only for surviving records with
+matching source, ID, title and URL. This covers later returns of roles in
+that publication. Other roles use the preceding snapshot for continuity.
+
 The [ordinary Action](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-general-motors.yml)
 runs at 19:53 UTC daily, on scoped main pushes and by manual dispatch.
 The publisher queue serializes runs. Each starts with robots on

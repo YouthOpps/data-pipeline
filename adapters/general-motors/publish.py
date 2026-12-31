@@ -8,6 +8,9 @@ from common import data_source, timing
 
 from . import get_data as gm
 
+# Verified pre-gap observations for #1257, independent of discovery.
+PROVENANCE_REVISION = '4b67a27e5be16b0ebc5d238bf03aafad5c3cd05d'
+
 
 def timestamp(value, *, preserve_offset=False):
     if len(value) == 10:
@@ -163,6 +166,7 @@ def publish(directory, snapshot):
         timing.snapshot(limiter), outcome['message'])
     revision = data_source.commit(
         'general-motors', baseline, files,
-        date_zone=data_source.LATEST_DAY if state == 'success' else None)
+        date_zone=data_source.LATEST_DAY if state == 'success' else None,
+        history_revision=PROVENANCE_REVISION if state == 'success' else None)
     print(state, files['metadata.json']['record_count'], revision)
     return state != 'success'
