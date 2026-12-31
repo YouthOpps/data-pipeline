@@ -323,16 +323,24 @@ def application_dates(
         heading = ""
     # Record the signal before date parsing can reject an invalid window.
     # Project execution and geographic scope do not amend applications.
-    changes = [
-        change for change in re.finditer(AMENDMENT, value)
-        if not re.match(
-            r"(?:prorrogado o prazo (?:de|para a) execucao dos projetos|"
-            r"prorrogacao do prazo de execucao|"
-            r"alargad[oa]s? (?:a |ao |para )?(?:todo o )?"
-            r"(?:territorio|pais|ambito geografico))\b",
+    execution = r"prazos? (?:de|para a) execucao(?: dos? projetos?)?"
+    changes = []
+    execution_changes = set()
+    for change in re.finditer(AMENDMENT, value):
+        if re.search(
+            rf"\b{execution} (?:foi|foram|e|sao) $", value[:change.start()]
+        ) or re.match(
+            rf"(?:prorrogad[oa]s? (?:o|os) {execution}|"
+            rf"prorrogacao (?:do|dos) {execution})\b",
             value[change.start():],
-        )
-    ]
+        ):
+            execution_changes.add(change.start())
+        elif not re.match(
+            r"alargad[oa]s? (?:a |ao |para )?(?:todo o )?"
+            r"(?:territorio|pais|ambito geografico)\b",
+            value[change.start():],
+        ):
+            changes.append(change)
     if diagnostics is not None:
         diagnostics["application_changes"] = len(changes)
     closings = set()
@@ -514,6 +522,12 @@ def application_dates(
         matches.extend(re.finditer(
             r"\bnova data\s*\|\s*" + date_end, value
         ))
+    # A broad application qualifier can reach a second predicate in the
+    # same sentence. Its project date belongs only to that predicate.
+    matches = [
+        match for match in matches
+        if not any(match.start() <= pos < match.end() for pos in execution_changes)
+    ]
     amendments = set()
     if diagnostics is not None:
         diagnostics["matches"] = len(matches)
