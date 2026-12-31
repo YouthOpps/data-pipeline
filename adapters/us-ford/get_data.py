@@ -13,8 +13,9 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 import zlib
 
-from common.http_access import Client, USER_AGENT
-from common.robots import Blocked
+from common import http_access
+from common import rate_limit
+from common import robots
 
 SOURCE_URL = 'https://www.careers.ford.com/en/search-jobs?k=intern'
 WEBSITE_URL = 'https://www.careers.ford.com/en/students-graduates'
@@ -25,7 +26,7 @@ class Deferred(RuntimeError):
     """The publisher wait must carry over to another run."""
 
 
-class FordClient(Client):
+class FordClient(http_access.Client):
     """Keep Ford's minimum gaps even when the server supplies a quota."""
 
     def __init__(self):
@@ -34,7 +35,6 @@ class FordClient(Client):
         self.limiter.physical_gap = 12.2
         self.limiter.inventory_gap = 30
         self.limiter.inventory_at = 0
-        self.limiter.collect_until = float('inf')
 
     def _request(self, url, inventory):
         """Inspect throttling bodies and retry only cleanly closed responses.
@@ -43,15 +43,11 @@ class FordClient(Client):
         """
         limit = self.limiter
         path = urlsplit(url).path
-        request = Request(url, headers={'User-Agent': USER_AGENT})
+        request = Request(url, headers={'User-Agent': http_access.USER_AGENT})
         for attempt in range(2):
             if inventory:
                 limit.retry_at = max(limit.retry_at, limit.inventory_at)
-            wait = max(0, limit.retry_at - time.time())
-            if (wait >= 6 * 3600
-                    or time.monotonic() + wait + 90 > limit.collect_until):
-                raise Deferred(f'Publisher wait until {limit.retry_at}')
-            limit.wait(inventory)
+            limit.wait(inventory, timeout=90)
             print(f'GET {path} attempt {attempt + 1}', flush=True)
             status = None
             try:
@@ -74,20 +70,20 @@ class FordClient(Client):
                     if status >= 400:
                         print(f'HTTP {status} {path}')
                     if status in (401, 403, 451):
-                        raise Blocked(f'HTTP {status} refusal at {path}')
+                        raise robots.Blocked(f'HTTP {status} refusal at {path}')
                     if headers.get('cf-mitigated', '').lower() == 'challenge':
-                        raise Blocked(f'Publisher challenge at {path}')
+                        raise robots.Blocked(f'Publisher challenge at {path}')
                     if status == 429:
                         self.learn_gap()
                     elif 500 <= status < 600:
                         self.backoff()
                     body = response.read()
                     truncated = (getattr(response, 'length', 0) or 0) > 0
-                    if (body.startswith(b'\x1f\x8b') or
-                            headers.get('Content-Encoding', '').lower() == 'gzip'):
+                    encoding = headers.get('Content-Encoding', '').lower()
+                    if body.startswith(b'\x1f\x8b') or encoding == 'gzip':
                         body = gzip.decompress(body)
                 if visible_refusal(body.decode('utf-8', 'replace')):
-                    raise Blocked(f'Publisher challenge at {path}')
+                    raise robots.Blocked(f'Publisher challenge at {path}')
                 if truncated:
                     raise HTTPException('Truncated Ford response')
                 if status != 429 and not 500 <= status < 600:
@@ -107,7 +103,8 @@ class FordClient(Client):
                           limit.quota_interval or 0)
                 limit.retry_at = max(limit.retry_at, now + gap)
                 if inventory:
-                    limit.inventory_at = now + limit.inventory_gap
+                    limit.inventory_at = max(
+                        limit.inventory_at, now + limit.inventory_gap)
                 print('Completed', now, 'next', limit.retry_at)
 
     def backoff(self):
@@ -292,54 +289,72 @@ def parse_inventory(text, requested):
     return cards, total, pages, complete and len(cards) >= expected
 
 
-def catalog(client):
-    """Collect known cards and track whether every advertised page agrees."""
+def catalog(client, window, conflicts, expected=None):
+    """Keep valid cards and flag ambiguous identities even on interruption."""
     cards = {}
+    identities = {}
     total, pages = 0, 1
     complete = True
     page = 1
     while page <= pages:
+        window.check()
         try:
             body, _ = client.get(inventory_url(page), inventory=True)
+            window.check()
             batch, count, page_count, valid = parse_inventory(body, page)
-        except (Blocked, Deferred):
+        except (robots.Blocked, Deferred, rate_limit.CollectionStopped):
             raise
-        except (RuntimeError, ValueError, OSError) as error:
+        except Exception as error:
             print(f'Incomplete page {page}/{pages}: {type(error).__name__}')
             complete = False
         else:
             if page == 1:
                 total, pages = count, page_count
             if not valid or (count, page_count) != (total, pages):
-                print(f'Incomplete page {page}/{pages}: invalid cards or totals')
+                print(f'Incomplete page {page}/{pages}: cards or totals')
                 complete = False
             print(f'Page {page}/{pages}: {len(batch)} of {total}')
             for card in batch:
-                if cards.setdefault(card['url'], card) != card:
-                    complete = False
+                key = card['id']
+                if identities.setdefault(key, card) != card:
+                    conflicts.add(key)
+                if expected is not None and expected.get(key, card) != card:
+                    conflicts.add(key)
+                cards[card['url']] = card
         page += 1
-    # Read each distinct URL even when two URLs claim the same native ID.
-    ids = {card['id'] for card in cards.values()}
-    return cards, complete and len(cards) == len(ids) == total
+    return cards, complete and not conflicts and len(cards) == total
 
 
-def get_data(client):
-    """Read every job and reconcile against a second complete inventory."""
-    cards, complete = catalog(client)
-    details = {}
+def get_data(client, window, verify, conflicts):
+    """Verify each detail immediately, then reconcile the search inventory."""
+    cards, complete = catalog(client, window, conflicts)
+    missing = 0
+    first_gap = None
     for url, card in cards.items():
+        window.check()
         key = card['id']
         try:
-            details[key] = client.get(url)[0]
-        except (Blocked, Deferred):
+            detail, _ = client.get(url)
+            window.check()
+            if key not in conflicts:
+                verify(card, detail)
+        except (robots.Blocked, Deferred, rate_limit.CollectionStopped):
             raise
-        except (RuntimeError, ValueError, OSError) as error:
-            print(f'Incomplete detail {key}: {type(error).__name__}')
-    if not complete:
-        raise AdapterError('Incomplete Ford inventory')
-    if len(details) != len(cards):
-        raise AdapterError('Incomplete Ford details')
-    confirmed, complete = catalog(client)
+        except Exception as error:
+            reason = type(error).__name__
+            if isinstance(error, AdapterError):
+                reason += f' ({error})'
+            gap = f'{urlsplit(url).path}: {reason}'
+            print(f'Incomplete detail {gap}')
+            first_gap = first_gap or gap
+            missing += 1
+    if not complete or missing:
+        reason = f'Inventory complete={complete}, missing details={missing}'
+        if first_gap:
+            reason += f', first gap {first_gap}'
+        raise AdapterError(reason)
+    expected = {card['id']: card for card in cards.values()}
+    confirmed, complete = catalog(client, window, conflicts, expected)
+    window.check()
     if not complete or confirmed != cards:
         raise AdapterError('Ford inventory changed during collection')
-    return {card['id']: card for card in cards.values()}, details
