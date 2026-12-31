@@ -29,14 +29,17 @@ does not determine citizenship. The stable ID is `us-ford-<TalentBrew ID>`.
 The first observation and creation times persist. Only changed facts advance
 `updated_at`. Missing deadlines stay null. An offset-bearing deadline expires
 at its stated instant. A date without a published zone uses the website's
-conservative UTC−12 end of day. After a complete scan, the shared writer
-retains previously published vacancies with elapsed deadlines as expired
-for six calendar months after closing, even if they leave the search.
-When Ford confirms an early closure, the collector marks the previous
-vacancy expired and uses the current deadline or the last verified one
-if Ford omits it. The same six-month cutoff applies from that deadline.
-Current renewals take precedence. The published count includes retained
-expired records.
+conservative UTC−12 end of day. Ford's search exposes pagination and card identities. Deadlines come from
+the job details. The search gives no guarantee of descending deadline order
+or placement of missing dates, so every advertised page is needed.
+
+The shared writer removes expired and explicitly closed vacancies on every
+attempt. New vacancies due today or within three local calendar days are
+excluded. Existing vacancies stay until actual expiry or confirmed closure.
+An incomplete scan retains unseen valid records and withholds a shorter or
+missing deadline that could overwrite an existing extension. A closure needs
+the same posting identity and period. Missing application links alone leave
+the vacancy unresolved.
 
 [The ordinary workflow](../../.github/workflows/fetch-us-ford.yml) runs at
 19:37 UTC, on scoped main pushes or by manual dispatch. The Ford publisher
@@ -50,6 +53,12 @@ receive one paced retry. Timing is recovered from the last trusted workflow
 backup and source metadata and uploaded before publication credentials are
 created.
 
-Only a complete scan can replace the source pair. A failed or blocked scan
-retains the last good records and success time and updates failure metadata
-when a previous successful pair exists. The first failed scan creates no pair.
+One collector shares the five-hour window across access, pagination, details
+and reconciliation. Each verified detail is formatted immediately. A budget
+stop or a gap after verified progress produces partial status. Refusals
+remain blocked and other failures without progress remain failed. All three
+report failure in Actions and preserve the last full success. The writer merges
+the verified subset and cleans expiries even with zero progress. A first
+incomplete attempt creates a pair only with eligible records. Failed timing
+recovery stops access and leaves the trusted backup intact while allowing
+cleanup from the prior snapshot.

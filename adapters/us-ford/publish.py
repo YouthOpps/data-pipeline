@@ -1,14 +1,12 @@
 """Map Ford's verified vacancies to the website input contract."""
 
-from collections import Counter
-from datetime import date, datetime, timezone
+import datetime
 import html
 import json
 import re
 
-from common import data_source, timing
-from get_data import AdapterError, canonical_job, Document
-from get_data import SOURCE_URL, WEBSITE_URL
+from common import data_source
+import get_data
 
 SOURCE_ID = 'us-ford'
 ATTRIBUTION = 'Ford official student and early-career job listings'
@@ -19,22 +17,11 @@ def timestamp(value):
     if value is None or value == '':
         return None
     if re.fullmatch(r'\d{4}-\d{2}-\d{2}', value):
-        return date.fromisoformat(value).isoformat()
-    stamp = datetime.fromisoformat(value)
+        return datetime.date.fromisoformat(value).isoformat()
+    stamp = datetime.datetime.fromisoformat(value)
     if stamp.utcoffset() is None:
-        raise AdapterError('Missing Ford timestamp offset')
+        raise get_data.AdapterError('Missing Ford timestamp offset')
     return stamp.isoformat().replace('+00:00', 'Z')
-
-
-def expired(deadline, now):
-    """Compare the supplied closing instant or the last possible local day."""
-    if not deadline:
-        return False
-    if len(deadline) == 10:
-        # Without a stated zone, use the website's conservative end of day.
-        return (date.fromisoformat(deadline)
-                < now.astimezone(data_source.LATEST_DAY).date())
-    return datetime.fromisoformat(deadline) < now
 
 
 def posting(root, card):
@@ -46,19 +33,20 @@ def posting(root, card):
         try:
             item = json.loads(raw)
         except (ValueError, TypeError) as error:
-            raise AdapterError("Invalid Ford structured data") from error
+            raise get_data.AdapterError("Invalid structured data") from error
         for candidate in item if isinstance(item, list) else [item]:
             if isinstance(candidate,
                           dict) and candidate.get("@type") == "JobPosting":
                 jobs.append(candidate)
     if len(jobs) != 1:
-        raise AdapterError("Ford detail lacks one exact JobPosting")
+        raise get_data.AdapterError("Ford detail lacks one exact JobPosting")
     job = jobs[0]
-    if canonical_job(job.get("url", "")) != (card["id"], card["url"]):
-        raise AdapterError("Ford structured URL differs from current inventory")
+    identity = get_data.canonical_job(job.get("url", ""))
+    if identity != (card["id"], card["url"]):
+        raise get_data.AdapterError("Ford URL differs from inventory")
     title = job.get("title")
     if not isinstance(title, str) or " ".join(title.split()) != card["title"]:
-        raise AdapterError("Ford detail title differs from current inventory")
+        raise get_data.AdapterError("Ford title differs from inventory")
     return job
 
 
@@ -96,7 +84,7 @@ def us_locations(job):
 
 def parse_detail(text, card, old):
     """Classify a vacancy by location, application action and eligibility."""
-    root = Document(text).root
+    root = get_data.Document(text).root
     job = posting(root, card)
     title = card["title"]
     location = us_locations(job)
@@ -112,10 +100,8 @@ def parse_detail(text, card, old):
         return None, "senior-or-internship-administration-role"
     description = job.get("description")
     if not isinstance(description, str) or not description.strip():
-        if not applies:
-            return None, "no-current-application-action"
-        raise AdapterError("Ford qualification facts are missing")
-    plain = Document(html.unescape(description)).root.text()
+        raise get_data.AdapterError("Ford qualification facts are missing")
+    plain = get_data.Document(html.unescape(description)).root.text()
     if re.search(
             r"talent (?:pipeline|community|pool)|register (?:your )?interest",
             title, re.I):
@@ -126,11 +112,15 @@ def parse_detail(text, card, old):
             r"position has been filled",
             plain, re.I):
         if old:
-            deadline = timestamp(job.get('validThrough')) or old.get('deadline')
-            return dict(old, status='expired', deadline=deadline), 'expired'
+            if (old['url'] != card['url'] or
+                    timestamp(job.get('datePosted')) != old.get('published_at')
+                    or (old.get('deadline') and
+                        timestamp(job.get('validThrough')) != old['deadline'])):
+                raise get_data.AdapterError('Unconfirmed Ford closure period')
+            return dict(old, status='closed'), 'closed'
         return None, "not-current-vacancy"
     if not applies:
-        return None, "no-current-application-action"
+        raise get_data.AdapterError("Missing Ford application action")
     if re.search(r"exact role may not be open", plain, re.I):
         return None, "not-current-vacancy"
     explicit = bool(
@@ -150,19 +140,19 @@ def parse_detail(text, card, old):
     if not explicit and not (enrolled and role):
         return None, "no-explicit-student-or-early-career-role"
     if location is None:
-        raise AdapterError(f"Unresolved country for job {card['id']}")
+        raise get_data.AdapterError(f"Unresolved country for job {card['id']}")
     organization = job.get("hiringOrganization")
     if (not isinstance(organization, dict) or
             not isinstance(organization.get("name"), str)):
-        raise AdapterError("Ford structured employer is missing or malformed")
+        raise get_data.AdapterError("Invalid Ford employer")
     employer = " ".join(organization["name"].split())
     if not employer:
-        raise AdapterError("Ford structured employer is empty")
+        raise get_data.AdapterError("Ford structured employer is empty")
     identifier = job.get("identifier")
     if (not isinstance(identifier, dict) or
             identifier.get("name") != "Job ID" or
             not re.fullmatch(r"[1-9][0-9]*", str(identifier.get("value", "")))):
-        raise AdapterError("Ford application identifier is unassessed")
+        raise get_data.AdapterError("Ford application identifier is unassessed")
     application_id = str(identifier["value"])
     expected_apply = (
         f"https://apply.ford.com/en/sites/CX_1/job/{application_id}/apply/email"
@@ -172,7 +162,7 @@ def parse_detail(text, card, old):
                 "data-job-organization-id") != "48560" or n.attrs.get("href") !=
             expected_apply or n.attrs.get("data-apply-url") != expected_apply
             for n in applies):
-        raise AdapterError("Ford current application action identity differs")
+        raise get_data.AdapterError("Ford application identity differs")
     no_sponsorship = bool(
         re.search(
             r"visa sponsorship is not available|not offer visa sponsorship",
@@ -199,7 +189,7 @@ def parse_detail(text, card, old):
     return {
         'id': SOURCE_ID + '-' + card['id'],
         'source': SOURCE_ID,
-        'source_url': SOURCE_URL,
+        'source_url': get_data.SOURCE_URL,
         'title': title,
         'url': card['url'],
         'category': category,
@@ -213,64 +203,66 @@ def parse_detail(text, card, old):
         'employer': employer,
         'publisher_country': 'US',
         'attribution': ATTRIBUTION,
-        'source_documents': [SOURCE_URL, card['url']],
+        'source_documents': [get_data.SOURCE_URL, card['url']],
     }, 'included'
 
 
-def format_records(catalog, previous, now):
+def format_record(card, detail, old, now):
     """Preserve identity and update the change time only for changed facts."""
-    cards, details = catalog
-    prior = {item['id']: item for item in previous}
+    record, reason = parse_detail(detail, card, old)
+    if record is None:
+        return None, reason
     checked = now.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
-    counts = Counter()
-    records = []
-    for key, card in cards.items():
-        old = prior.get(SOURCE_ID + '-' + card['id'], {})
-        try:
-            record, reason = parse_detail(details[key], card, old)
-        except (ValueError, KeyError, TypeError) as error:
-            raise AdapterError(f'Unresolved Ford job {key}: {error}') from error
-        if record is None:
-            counts[reason] += 1
-            continue
-        if expired(record['deadline'], now):
-            if not old:
-                counts['expired'] += 1
-                continue
-            record['status'] = 'expired'
-        unchanged = all(old.get(k) == v for k, v in record.items())
-        record.update(
-            created_at=old.get('created_at', checked),
-            first_seen_at=old.get('first_seen_at', checked),
-            updated_at=old.get('updated_at', checked) if unchanged else checked,
-            last_seen_at=checked,
-            last_checked_at=checked,
-        )
-        records.append(record)
-    print(f'Details: {len(cards)}, included: {len(records)}, excluded: '
-          f'{dict(counts)}')
-    return records
+    unchanged = all(old.get(k) == v for k, v in record.items())
+    record.update(
+        created_at=old.get('created_at', checked),
+        first_seen_at=old.get('first_seen_at', checked),
+        updated_at=old.get('updated_at', checked) if unchanged else checked,
+        last_seen_at=checked,
+        last_checked_at=checked,
+    )
+    return record, reason
 
 
-def metadata(prior, state, message, count, limit):
+def protects_extension(old, record, now):
+    """Withhold a shorter or missing deadline until inventory is confirmed."""
+    if not old.get('deadline') or record['status'] == 'closed':
+        return False
+    if old.get('status') in ('expired', 'closed'):
+        return False
+
+    def closing(value):
+        stamp = datetime.datetime.fromisoformat(value)
+        if stamp.tzinfo is None:
+            local = stamp.replace(tzinfo=data_source.LATEST_DAY)
+            return local + datetime.timedelta(days=1)
+        return stamp
+
+    previous = closing(old['deadline'])
+    if previous <= now:
+        return False
+    return not record.get('deadline') or closing(record['deadline']) < previous
+
+
+def metadata(prior, state, message, count, saved_timing):
     """Keep the previous successful snapshot time on incomplete runs."""
-    now = datetime.now(timezone.utc)
+    now = datetime.datetime.now(datetime.timezone.utc)
     checked = now.isoformat(timespec='milliseconds').replace('+00:00', 'Z')
     success = state == 'success'
     return {
         'source': SOURCE_ID,
         'display_name': 'Ford US early-career vacancies',
-        'source_url': SOURCE_URL,
-        'website_url': WEBSITE_URL,
+        'source_url': get_data.SOURCE_URL,
+        'website_url': get_data.WEBSITE_URL,
         'publisher_country': 'US',
         'attribution': ATTRIBUTION,
         'status': 'success' if success else 'fail',
         'state': state,
         'last_attempt_at': checked,
-        'last_success_at': checked if success else prior['last_success_at'],
+        'last_success_at': checked if success else prior.get('last_success_at'),
         'last_checked_at': checked if success else prior.get('last_checked_at'),
         'record_count': count,
         'message': message,
         'error': None if success else message,
-        'timing': timing.snapshot(limit),
+        'timing': saved_timing,
     }

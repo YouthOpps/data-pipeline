@@ -25,21 +25,16 @@ jobs:
       github.repository == 'YouthOpps/data-pipeline' &&
       github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 360
     env:
       PYTHONPATH: ${{ github.workspace }}
     steps:
-      - name: Set publisher wait budget
-        run: echo "FORD_DEADLINE=$(($(date +%s) + 360 * 60 - 300))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - name: Collect and format Ford vacancies
         id: collect
-        run: |
-          export FORD_WINDOW=$((FORD_DEADLINE - $(date +%s)))
-          python -B adapters/us-ford/main.py collect
+        run: python -B adapters/us-ford/main.py collect
         env:
           GITHUB_TOKEN: ${{ github.token }}
       - name: Preserve publisher timing
@@ -54,7 +49,9 @@ jobs:
           retention-days: 90
       - name: Authenticate source-only publication
         id: token
-        if: always() && steps.timing.outcome == 'success' && steps.collect.outputs.publish == 'true'
+        if: >-
+          always() && steps.collect.outputs.publish == 'true' &&
+          (steps.collect.outputs.timing_ready != 'true' || steps.timing.outcome == 'success')
         uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ vars.WEBSITE_APP_ID }}
