@@ -7,7 +7,6 @@ import html
 from html.parser import HTMLParser
 import json
 import re
-import time
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit
 from xml.etree import ElementTree
 from zoneinfo import ZoneInfo
@@ -251,7 +250,8 @@ def _sitemap_urls(client, sitemaps, failures):
 def _gap(error):
     # DeskClient already retries transient server and transport failures.
     # Refusals, challenges, cooldowns and time limits must propagate.
-    return re.match(r"HTTP (?:404|410|5\d\d) at |/[^ ]* failed with ",
+    return re.match(r"HTTP (?:400|404|408|410|5\d\d) at |/[^ ]* failed with |"
+                    r"Publisher redirect limit exceeded",
                     str(error))
 
 
@@ -544,6 +544,10 @@ ONGOING = re.compile(
     r"|(?:applications? )?open until filled)\b", re.I)
 NO_FIXED_DEADLINE = re.compile(
     r"\b(?:deadline:?\s+none|no fixed application deadline)\b", re.I)
+REOPENED = re.compile(
+    r"\b(?:applications?|submissions?|nominations?|application (?:period|window)) "
+    r"(?:(?:have|has|are|is|now|been)\s+)*reopened\b", re.I)
+APPLICATION_STATE = re.compile(f"{CLOSED.pattern}|{REOPENED.pattern}", re.I)
 INVITATION = re.compile(
     r"\b(?:applications?|submissions?|nominations?) (?:are )?(?:now )?"
     r"(?:open|invited|being accepted|being sought)\b"
@@ -591,19 +595,55 @@ def _instant(day, match):
             return None
         if zone.upper() in ("EST", "EDT") and local.tzname() != zone.upper():
             return None
-        return local.astimezone(timezone.utc)
+        return local
     except ValueError:
         return None
 
 
+def _historical(line, start):
+    before = re.split(r"[.!?;]", line[:start])[-1]
+    return re.search(r"\b(?:previous|earlier|prior|former|last year|original)\b",
+                     before, re.I)
+
+
+def _application_states(line):
+    for match in APPLICATION_STATE.finditer(line):
+        if not _historical(line, match.start()):
+            yield match
+
+
+def _current_period(blocks):
+    """Separate the reopening announcement from the current period."""
+    for index in range(len(blocks) - 1, -1, -1):
+        openings = [match for match in _application_states(blocks[index])
+                    if REOPENED.fullmatch(match[0])]
+        if not openings:
+            continue
+        opening = openings[-1]
+        after = [blocks[index][opening.end():], *blocks[index + 1:]]
+        before = [*blocks[:index], blocks[index][:opening.start()]]
+        for pos in range(index, -1, -1):
+            states = list(_application_states(before[pos]))
+            if states:
+                before = [before[pos][states[-1].end():], *before[pos + 1:]]
+                break
+        return before, after
+    return [], blocks
+
+
 def _deadlines(blocks):
     """Keep distinct dates and prefer labelled extensions."""
+    before, after = _current_period(blocks)
+    blocks = before + after
+    seen_deadline = False
     dates = {}
     extensions = {}
     partial = []
     for index, line in enumerate(blocks):
         labels = list(LABEL.finditer(line))
         for pos, label in enumerate(labels):
+            start = labels[pos - 1].end() if pos else 0
+            historical = _historical(line[start:], label.start() - start)
             end = len(line)
             if pos + 1 < len(labels):
                 end = labels[pos + 1].start()
@@ -613,19 +653,25 @@ def _deadlines(blocks):
             tail = re.split(r"(?<=\d)[.!?]\s+", tail, maxsplit=1)[0]
             clock = CLOCK.search(tail)
             matches = list(DATE.finditer(tail))
+            revised = re.match(r"extended|revised|new", label[0], re.I)
+            if historical or (index < len(before) and not revised):
+                # An earlier date can establish an extension without being
+                # a deadline for the reopened call.
+                seen_deadline |= any(_day(match[0]) for match in matches)
+                continue
+            if (re.match(r"extended (to|until)", label[0], re.I)
+                    and not seen_deadline):
+                continue
             if not matches and clock:
                 short = re.match(rf"({MONTH}\s+{DAY}|{DAY}\s+{MONTH})\s+at\b",
                                  tail, re.I)
                 if short:
                     partial.append((short[1], clock))
-            revised = re.match(r"extended|revised|new", label[0], re.I)
             group = extensions if revised else dates
-            if (re.match(r"extended (to|until)", label[0], re.I)
-                    and not pos and not dates):
-                continue
             for match in matches:
                 day = _day(match[0])
                 if day:
+                    seen_deadline = True
                     values = group.setdefault(day, set())
                     if clock and len(matches) == 1:
                         instant = _instant(day, clock)
@@ -1094,19 +1140,13 @@ def _event_roundup(title, blocks):
 
 
 def _closed(title, blocks, extended):
-    if re.match(r"^\s*[\[(]?closed\b", title, re.I):
-        return True
+    closed = bool(re.match(r"^\s*[\[(]?closed\b", title, re.I))
     for line in blocks:
-        for match in CLOSED.finditer(line):
-            before = re.split(r"[.!?;]", line[:match.start()])[-1]
-            if re.search(r"\b(?:previous|earlier|prior|former"
-                         r"|last year|original)\b",
-                         before, re.I):
-                continue
+        for match in _application_states(line):
             if extended and re.search(r"passed|expired", match[0], re.I):
                 continue
-            return True
-    return False
+            closed = not REOPENED.fullmatch(match[0])
+    return closed
 
 
 _COUNTRY_NAMES = {
@@ -1173,8 +1213,10 @@ def _countries(blocks):
 def expired(deadline, now):
     if not deadline:
         return False
+    if int(deadline[:4]) > 2100:
+        return False
     if "T" in deadline:
-        return datetime.fromisoformat(deadline) < now
+        return datetime.fromisoformat(deadline) <= now
     return (deadline < now.astimezone(timezone(-timedelta(hours=12)))
         .date().isoformat())
 
@@ -1196,14 +1238,11 @@ def _posts(client, routes, sitemaps, live, failures):
                 yield from pages
             return
     links = _sitemap_urls(client, sitemaps, failures)
-    gap = max(client.limiter.physical_gap, client.limiter.robots_delay)
-    if time.monotonic() + len(links) * gap >= client.limiter.collect_until:
-        raise RuntimeError("Sitemap article reads exceed the Actions job limit")
     for link in links:
         yield {"link": link}
 
 
-def get_data(client, robots_text, records):
+def get_data(client, robots_text, records, rows, window):
     """Reconcile the RSS window against the complete archive."""
     failures = []
     feed, headers = {}, None
@@ -1225,6 +1264,7 @@ def get_data(client, robots_text, records):
         try:
             for term in _pages(client, routes["categories"],
                                "categories", "id,name", terms):
+                window.check()
                 name = term.get("name")
                 names[term["id"]] = _text(name) if isinstance(name, str) else ""
             names = {key: names[key] for key in terms}
@@ -1235,8 +1275,8 @@ def get_data(client, robots_text, records):
             failures.append(str(error))
 
     previous = {record["url"].rstrip("/"): record["id"] for record in records}
-    rows = {}
     visited = {}
+    owners = {}
     live = set()
     gaps = {}
     closed = unsupported = 0
@@ -1246,6 +1286,7 @@ def get_data(client, robots_text, records):
     diagnostics = {}
     protected = no_application = insufficient = 0
     for post in _posts(client, routes, sitemaps, live, failures):
+        window.check()
         try:
             link = _url(post.get("link"))
         except ValueError:
@@ -1257,6 +1298,11 @@ def get_data(client, robots_text, records):
         visited[identity] = key
         if "id" not in post:
             live.add(identity)
+        if key in owners:
+            rows.pop(owners[key], None)
+            gaps[identity] = "Repeated article URL for distinct archive IDs"
+            continue
+        owners[key] = identity
         item = feed.get(key, {})
         category_ids = post.get("categories", [])
         if (not isinstance(category_ids, list)
@@ -1280,92 +1326,111 @@ def get_data(client, robots_text, records):
             protected += 1
             print(f"Skipping password-protected post {post['id']}", flush=True)
             continue
-        parsed = _Article(content.get("rendered") or "")
-        blocks = parsed.blocks
-        if not blocks or not title:
-            try:
-                article = _article_page(client, link)
-            except RuntimeError as error:
-                if not _gap(error):
-                    raise
-                print(str(error), flush=True)
-                gaps[identity] = str(error)
-                continue
-            detail = _Article(article, full_page=True)
-            if not title:
-                heading = re.search(r"<h1\b[^>]*>(.*?)</h1\s*>",
-                                    article, re.I | re.S)
-                title = _text(heading[1]) if heading else detail.title
-            tags = list(dict.fromkeys(tags + detail.tags))
-            if not blocks:
-                parsed = detail
-                blocks = parsed.blocks
-        if not title or not blocks:
-            gaps[identity] = f"Missing article content at {urlsplit(link).path}"
-            print(gaps[identity], flush=True)
-            continue
-        text = " ".join(blocks)
-        invitation = bool(INVITATION.search(text))
-        application = invitation or NO_FIXED_DEADLINE.search(text) or re.search(
-            r"\b(?:eligibility|eligible|applications?|apply|applicants?"
-            r"|deadlines?|submissions?|nominations?)\b", text, re.I)
-        if not application and key not in previous:
-            no_application += 1
-            continue
-        structure = {}
-        reason, evidence = _roundup(title, parsed, link, structure)
-        if reason:
-            roundups[reason] += 1
-            continue
-        choices, extended = _deadlines(blocks)
-        explicitly_closed = _closed(title, blocks, extended)
-        if not application and not explicitly_closed:
-            no_application += 1
-            continue
-        now = datetime.now(timezone.utc)
-        elapsed = choices and all(expired(d, now) for d in choices)
-        if (explicitly_closed or elapsed) and key not in previous:
-            closed += 1
-            continue
-        recurring = bool(ONGOING.search(text))
-        ongoing = recurring or bool(NO_FIXED_DEADLINE.search(text))
-        if (not explicitly_closed and not choices
-                and _past_placement(title, blocks, now, recurring, structure)):
-            placements += 1
-            continue
-        if (not explicitly_closed and not choices
-                and _past_event(title, blocks, now)):
-            closed += 1
-            continue
-        if not choices and not item and not ongoing and key not in previous:
-            unsupported += 1
-            continue
-        # Feed membership and prior publication cannot turn advice into a call.
-        editorial = EDITORIAL.intersection(tag.casefold() for tag in tags)
-        uncategorized = not (tags or category_ids)
-        if (not explicitly_closed and not recurring and not invitation
-                and (editorial or uncategorized or not (choices or ongoing))):
-            insufficient += 1
-            continue
-        eligible, hosts, location = _countries(blocks)
         try:
-            published = _published(post, item)
-        except (ValueError, TypeError, OverflowError):
-            gaps[identity] = f"Invalid publication date at {urlsplit(link).path}"
-            continue
-        if evidence and _COLLECTION.search(title):
-            retained_evidence[identity] = evidence
-            diagnostics[identity] = (evidence, structure)
-        elif not choices and _TERM.search(title):
-            diagnostics[identity] = (
-                "rolling intake" if recurring else "placement not confirmed", structure)
-        rows[identity] = {
-            "title": title, "url": item.get("url", link), "tags": tags,
-            "published_at": published, "deadlines": choices,
-            "closed": explicitly_closed, "ongoing": ongoing,
-            "eligible": eligible, "hosts": hosts,
-            "location": location,
-        }
+            parsed = _Article(content.get("rendered") or "")
+            blocks = parsed.blocks
+            if not blocks or not title:
+                try:
+                    article = _article_page(client, link)
+                except RuntimeError as error:
+                    if not _gap(error):
+                        raise
+                    print(str(error), flush=True)
+                    gaps[identity] = str(error)
+                    continue
+                detail = _Article(article, full_page=True)
+                if not title:
+                    heading = re.search(r"<h1\b[^>]*>(.*?)</h1\s*>",
+                                        article, re.I | re.S)
+                    title = _text(heading[1]) if heading else detail.title
+                tags = list(dict.fromkeys(tags + detail.tags))
+                if not blocks:
+                    parsed = detail
+                    blocks = parsed.blocks
+            if not title or not blocks:
+                gaps[identity] = f"Missing article content at {urlsplit(link).path}"
+                print(gaps[identity], flush=True)
+                continue
+            text = " ".join(blocks)
+            reopened = any(REOPENED.fullmatch(match[0])
+                           for line in blocks for match in _application_states(line))
+            invitation = reopened or bool(INVITATION.search(text))
+            application = invitation or NO_FIXED_DEADLINE.search(text) or re.search(
+                r"\b(?:eligibility|eligible|applications?|apply|applicants?"
+                r"|deadlines?|submissions?|nominations?)\b", text, re.I)
+            if not application and key not in previous:
+                no_application += 1
+                continue
+            structure = {}
+            reason, evidence = _roundup(title, parsed, link, structure)
+            if reason:
+                roundups[reason] += 1
+                continue
+            choices, extended = _deadlines(blocks)
+            explicitly_closed = _closed(title, blocks, extended)
+            if not application and not explicitly_closed:
+                no_application += 1
+                continue
+            now = datetime.now(timezone.utc)
+            elapsed = choices and all(expired(d, now) for d in choices)
+            if explicitly_closed or elapsed:
+                if key in previous:
+                    rows[identity] = {"url": link, "closed": True}
+                closed += 1
+                continue
+            recurring = bool(ONGOING.search(text))
+            ongoing = recurring or bool(NO_FIXED_DEADLINE.search(text))
+            if (not choices and not reopened and _past_placement(
+                    title, blocks, now, recurring, structure)):
+                if key in previous:
+                    rows[identity] = {"url": link, "closed": True}
+                placements += 1
+                continue
+            if not choices and not reopened and _past_event(title, blocks, now):
+                if key in previous:
+                    rows[identity] = {"url": link, "closed": True}
+                closed += 1
+                continue
+            if (not choices and not item and not ongoing and not reopened
+                    and key not in previous):
+                unsupported += 1
+                continue
+            # Feed membership and prior publication cannot turn advice into a call.
+            editorial = EDITORIAL.intersection(tag.casefold() for tag in tags)
+            uncategorized = not (tags or category_ids)
+            if (not recurring and not invitation
+                    and (editorial or uncategorized or not (choices or ongoing))):
+                insufficient += 1
+                continue
+            if identity in gaps:
+                continue
+            eligible, hosts, location = _countries(blocks)
+            try:
+                published = _published(post, item)
+            except (ValueError, TypeError, OverflowError):
+                gaps[identity] = f"Invalid publication date at {urlsplit(link).path}"
+                continue
+            if evidence and _COLLECTION.search(title):
+                retained_evidence[identity] = evidence
+                diagnostics[identity] = (evidence, structure)
+            elif not choices and _TERM.search(title):
+                diagnostics[identity] = (
+                    "rolling intake" if recurring else "placement not confirmed",
+                    structure)
+            rows[identity] = {
+                "title": title, "url": item.get("url", link), "tags": tags,
+                "published_at": published, "deadlines": choices,
+                "closed": False, "ongoing": ongoing,
+                "eligible": eligible, "hosts": hosts,
+                "location": location,
+            }
+        except (ValueError, TypeError, OverflowError, KeyError, IndexError,
+                RecursionError) as error:
+            gaps[identity] = (f"Invalid article at {urlsplit(link).path}: "
+                              f"{type(error).__name__}")
+    window.check()
+    for identity in rows.keys() - live:
+        del rows[identity]
     unresolved = gaps.keys() & live
     if unresolved:
         failures.append(f"{len(unresolved)} unresolved articles. "
@@ -1379,9 +1444,9 @@ def get_data(client, robots_text, records):
         missing &= _rss(body, failures).keys()
     if missing:
         failures.append(f"{len(missing)} RSS links absent from the archive")
+    window.check()
     if failures:
         raise _InventoryGap(" ".join(failures))
-    rows = [row for key, row in rows.items() if key in live]
     candidates = Counter(retained_evidence[key] for key in live
                          if key in retained_evidence)
     print(f"Roundup evidence {dict(roundups)}. "
@@ -1402,5 +1467,5 @@ def get_data(client, robots_text, records):
           f"{no_application} posts without application language, "
           f"{insufficient} posts with insufficient invitation evidence, "
           f"{unsupported} archive entries without availability evidence, "
-          f"retained {len(rows)} individual announcements", flush=True)
-    return rows
+          f"retained {sum(not row['closed'] for row in rows.values())} "
+          "individual announcements", flush=True)
