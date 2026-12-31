@@ -44,6 +44,7 @@ jobs:
           overwrite: true
           retention-days: 90
       - name: Authenticate data-source publication
+        if: always()
         id: token
         uses: actions/create-github-app-token@v2
         with:
@@ -53,6 +54,7 @@ jobs:
           repositories: data-source
           permission-contents: write
       - name: Publish DZS snapshot
+        if: always() && steps.token.outcome == 'success'
         run: python -B -m adapters.cz-dzs.main publish
         env:
           DATA_SOURCE_TOKEN: ${{ steps.token.outputs.token }}
