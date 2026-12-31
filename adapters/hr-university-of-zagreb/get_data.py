@@ -1748,12 +1748,23 @@ def bilateral_changes(group, label, text):
         r"razdoblje mobilnosti|produzeno je razdoblje|"
         r"produljenje roka|produzetak roka)\b"
     )
-    # A year can end a sentence or introduce the second date of a range.
-    # Split only when another timing statement follows, possibly after its scope.
-    decision = r"(?:(?:za|for)\s+[^.!?;]+?\s+)?" + timing
+    # Join standalone scope labels only across PDF line breaks.
+    names = "|".join(
+        re.escape(offer["title"].rsplit(" - ", 1)[-1])
+        for offer in group.values()
+    )
+    text = re.sub(
+        rf"((?:^|(?<=[!?;])\s+|(?<!\d)\.\s+)[ \t]*(?:za|for)\s+(?:{names})"
+        r"[ \t]*:?[ \t]*)\n+",
+        r"\1 ", text, flags=re.I | re.M,
+    )
+    # A completed date followed by a new decision separates clauses.
+    decision = r"(?:(?:za|for)\s+[^.!?;\n]+?[ \t]+)?" + timing
+    line_decision = r"(?:(?:za|for)\s+[^.!?;\n]+?\s+)?" + timing
     clauses = re.split(
         r"(?<=[!?;])\s+|(?<!\d)\.\s+|"
-        r"(?:(?<=\d{4}\.)\s+|\n+\s*)(?=" + decision + r")",
+        r"(?<=\d{4})\.?\s+(?=" + decision + r")|"
+        r"\n+\s*(?=" + line_decision + r")",
         text, flags=re.I,
     )
     for clause in clauses:
