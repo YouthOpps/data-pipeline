@@ -16,7 +16,7 @@ from urllib.request import Request
 import zlib
 
 from common.http_access import Client, USER_AGENT
-from common.rate_limit import _retry_delay
+from common import rate_limit
 from common.robots import Blocked
 
 
@@ -114,7 +114,7 @@ class Publisher(Client):
             if inventory:
                 self.limiter.retry_at = max(
                     self.limiter.retry_at, self.limiter.inventory_at)
-            self.limiter.wait(inventory)
+            self.limiter.wait(inventory, timeout=90)
             response = None
             try:
                 try:
@@ -128,7 +128,8 @@ class Publisher(Client):
                     self.limiter.observe(response.status, response.headers)
                     self.limiter.quota_until = max(previous_reset, self.limiter.quota_until)
                     if response.status == 429:
-                        if _retry_delay(response.headers.get("Retry-After")) is None:
+                        retry = response.headers.get("Retry-After")
+                        if rate_limit._retry_delay(retry) is None:
                             # Saturate only at the largest representable UTC date.
                             ceiling = datetime.datetime.max.replace(
                                 tzinfo=datetime.timezone.utc, microsecond=0).timestamp()
@@ -231,12 +232,13 @@ def clean_text(value):
     return " ".join(html.unescape(value).split())
 
 
-def explore_page(client, page, errors):
+def explore_page(client, page, errors, window):
     """Read a native server-rendered browse page and its inventory counts."""
     kind = "general"
     query = urllib.parse.urlencode({"type": kind, "sort": "latest", "pg": page})
     url = WEBSITE_URL + "explore/?" + query
     document, _ = client.get(url, inventory=True)
+    window.check()
     tree = PublicHtml(document).root
     scripts = tree.find(
         lambda node: node.tag == "script" and
@@ -280,6 +282,7 @@ def explore_page(client, page, errors):
         errors.append(f"Explore page {page}: card count mismatch")
     parsed = {}
     for card in cards:
+        window.check()
         match = re.fullmatch(r"listing-id-(\d+)", card.attrs.get("data-id") or "")
         titles = card.find(lambda node: "listing-preview-title" in
                            (node.attrs.get("class") or "").split())
@@ -288,15 +291,22 @@ def explore_page(client, page, errors):
                               WEBSITE_URL + "project/"))
         if not match or len(titles) != 1 or not links:
             errors.append(f"Explore page {page}: incomplete opportunity card")
+            if match:
+                parsed[match[1]] = None
             continue
         identifier = match[1]
         title = clean_text(titles[0].text())
         url = links[0].attrs["href"]
         kinds = [value[5:] for value in card.attrs.get("class", "").split()
                  if value.startswith("type-")]
-        if (identifier in parsed or not title or len(kinds) != 1 or
+        if identifier in parsed:
+            parsed[identifier] = None
+            errors.append(f"Explore page {page}: duplicate ID {identifier}")
+            continue
+        if (not title or len(kinds) != 1 or
                 any(link.attrs["href"] != url for link in links)):
             errors.append(f"Explore page {page}: inconsistent card {identifier}")
+            parsed[identifier] = None
             continue
         parsed[identifier] = {"title": title, "url": url, "type": kinds[0]}
     return result, parsed
@@ -438,6 +448,13 @@ def detail_record(identifier, card, document):
             record["deadline"] = date.isoformat()
             record["classification"]["evidence"].append(
                 "Application Closing Date (day/month/year): " + values[0])
+        elif len(values) == 1 and re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,6})?)?"
+                r"(?:Z|[+-]\d{2}:\d{2})", values[0]):
+            instant = datetime.datetime.fromisoformat(values[0])
+            record["deadline"] = instant.isoformat()
+            record["classification"]["evidence"].append(
+                "Application Closing Date: " + values[0])
     location = fields.get("job_location")
     if location:
         addresses = location.find(lambda node: node.tag == "p")
@@ -487,40 +504,43 @@ def detail_record(identifier, card, document):
 
 
 def check_scan_error(error):
-    if isinstance(error, Blocked) or str(error).startswith(
-            ("HTTP 429", "Publisher requests deferred until")):
+    if (isinstance(error, (Blocked, rate_limit.CollectionStopped))
+            or str(error).startswith("HTTP 429")):
         raise error
 
 
-def browse_inventory(client, errors):
+def browse_inventory(client, errors, window):
     cards = {}
     expected = None
     page = pages = 1
     while page <= pages:
+        window.check()
         try:
             try:
-                result, more = explore_page(client, page, errors)
+                result, more = explore_page(client, page, errors, window)
             except ValueError as error:
-                if not str(error).startswith("Missing or ambiguous Explore inventory"):
+                if not str(error).startswith(
+                        "Missing or ambiguous Explore inventory"):
                     raise
-                result, more = explore_page(client, page, errors)
+                result, more = explore_page(client, page, errors, window)
             total = result["found_posts"]
             size = result["posts_per_page"]
             count = result["max_num_pages"]
             if count != (total + size - 1) // size:
-                raise ValueError("Inconsistent Explore pagination")
+                errors.append("Inconsistent Explore pagination")
             if page == 1:
                 expected = total, size, count
                 pages = count
             if expected != (total, size, count):
-                raise ValueError("Explore totals changed during pagination")
+                errors.append("Explore totals changed during pagination")
             for identifier, card in more.items():
                 if identifier in cards:
                     errors.append(f"Explore page {page}: duplicate ID {identifier}")
-                else:
-                    cards[identifier] = card
+                    card = None
+                cards[identifier] = card
             print(f"Explore page {page}/{pages}: {len(more)} cards", flush=True)
-        except (ValueError, RuntimeError) as error:
+        except (ValueError, RuntimeError, LookupError, TypeError,
+                OverflowError, RecursionError) as error:
             check_scan_error(error)
             errors.append(f"Explore page {page}: {error}")
         page += 1
@@ -529,31 +549,43 @@ def browse_inventory(client, errors):
     return cards
 
 
-def get_data(client, previous):
+def get_data(client, previous, window, records, errors):
+    """Keep verified details in the caller's accumulator on interruption."""
     prior = {row["id"]: row for row in previous}
-    errors = []
-    cards = browse_inventory(client, errors)
-    records = []
+    cards = browse_inventory(client, errors, window)
     for identifier, card in cards.items():
+        window.check()
+        if card is None:
+            continue
+        key = SOURCE_ID + "-" + identifier
         try:
             document, _ = client.get(card["url"])
-            records.append(detail_record(identifier, card, document))
-        except (ValueError, RuntimeError) as error:
+            window.check()
+            records[key] = detail_record(identifier, card, document)
+        except (ValueError, RuntimeError, LookupError, TypeError,
+                OverflowError, RecursionError) as error:
             check_scan_error(error)
             path = urllib.parse.urlsplit(card["url"]).path
-            if (client.first_status == 410 and isinstance(error, RuntimeError)
+            if (client.first_status == 410
                     and str(error) == f"HTTP 410 at {path}"):
                 print(f"Removed project {identifier}: {error}", flush=True)
-                old = prior.get(SOURCE_ID + "-" + identifier)
-                if old and old.get("deadline"):
-                    records.append(dict(old, status="expired"))
+                old = prior.get(key)
+                if old:
+                    if (old.get("url") == card["url"]
+                            and old.get("title") == card["title"]):
+                        records[key] = {"id": key, "status": "closed"}
+                    else:
+                        errors.append(f"{identifier}: conflicting closure")
                 continue
             print(f"Project {identifier}: {error}", flush=True)
-            errors.append(f"{identifier}: {error}")
+            errors.append(f"{identifier} at {path}: {error}")
     if errors:
-        raise ValueError("; ".join(errors))
-    if browse_inventory(client, errors) != cards:
+        return
+    closing = browse_inventory(client, errors, window)
+    if closing != cards:
         errors.append("Explore inventory changed during collection")
-    if errors:
-        raise ValueError("; ".join(errors))
-    return records
+        for identifier, card in closing.items():
+            window.check()
+            if identifier in cards and cards[identifier] != card:
+                records.pop(SOURCE_ID + "-" + identifier, None)
+    window.check()
