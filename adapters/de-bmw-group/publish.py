@@ -8,6 +8,9 @@ from get_data import SOURCE_URL, WEBSITE, YOUTH_TYPES
 
 SOURCE = "de-bmw-group"
 CATEGORIES = dict(YOUTH_TYPES.values())
+# Last publication before the vacancy disappeared, after the unrelated
+# earlier intake had already left the inventory.
+HISTORY = "dd34918ae81a140030f572d95fec01a6a44a1cdb"
 
 
 def now():
@@ -99,11 +102,18 @@ def publish(baseline, previous, attempt, timing, records, state, message):
         "attribution": "Source: BMW Group public jobfinder",
         "timing": timing,
     }
+    if "provenance_revision" in previous:
+        metadata["provenance_revision"] = previous["provenance_revision"]
     files = {"metadata.json": metadata}
     if success:
+        history = None
+        if metadata.get("provenance_revision") != HISTORY:
+            history = HISTORY
+            metadata["provenance_revision"] = HISTORY
         files["data.json"] = records
         revision = data_source.commit(
-            SOURCE, baseline, files, date_zone=data_source.LATEST_DAY
+            SOURCE, baseline, files, date_zone=data_source.LATEST_DAY,
+            history_revision=history,
         )
         print("Published records", files["metadata.json"]["record_count"])
     else:

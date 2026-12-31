@@ -38,6 +38,15 @@ retains previously published vacancies with elapsed deadlines as expired
 for six calendar months after expiry. Missing vacancies without deadlines
 drop out of the index.
 
+For [#1258](https://github.com/YouthOpps/data-pipeline/issues/1258), the
+first successful publication checks surviving records against the December
+14 snapshot. This was the last publication before the returning vacancy
+disappeared and excludes the earlier intake that ended on December 12.
+The shared provenance check requires matching source, ID, URL and title.
+Only earlier creation and first-seen timestamps carry forward. The metadata
+field `provenance_revision` records completion across subsequent outcomes
+so routine runs skip the historical read.
+
 The [ordinary Action](https://github.com/YouthOpps/data-pipeline/actions/workflows/fetch-de-bmw-group.yml)
 runs daily at 18:05 UTC under `youthopps-bmw-group-publisher-v1`.
 It checks robots before collection and applies the same publisher budget
