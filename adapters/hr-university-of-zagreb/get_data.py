@@ -1694,23 +1694,42 @@ def bilateral_scope(group, label, clause):
         r"for all (?:universities|partner institutions))\b"
     )
     link_matches = []
-    matches = []
+    names = {}
     for offer in group.values():
         name = folded(offer["title"].rsplit(" - ", 1)[-1])
+        if not name or name in names:
+            return []
+        names[name] = offer
         if name and name in label:
             link_matches.append(offer)
-        if name and re.search(
-            rf"(?:^|\b(?:za|for)\s+){re.escape(name)}\b", terms
-        ):
-            matches.append(offer)
     if re.search(shared, terms):
-        if link_matches or matches:
+        if link_matches or any(name in terms for name in names):
             return []
         return list(group.values())
-    if (len(matches) == 1 and not re.search(shared, label)
-            and (not link_matches or link_matches == matches)):
-        return matches
-    return []
+    if not names or re.search(shared, label):
+        return []
+    choices = "|".join(re.escape(name) for name in sorted(
+        names, key=len, reverse=True
+    ))
+    first = re.search(
+        rf"(?:^|\b(?:za|for)\s+)({choices})\b", terms
+    )
+    if not first:
+        return []
+    matches = [names[first[1]]]
+    tail = terms[first.end():]
+    while separator := re.match(r"\s*(?:,\s*)?(?:and|i|te)\s+|\s*,\s*", tail):
+        tail = tail[separator.end():]
+        following = re.match(rf"({choices})\b", tail)
+        if not following or names[following[1]] in matches:
+            return []
+        matches.append(names[following[1]])
+        tail = tail[following.end():]
+    if link_matches and set(r["id"] for r in link_matches) != {
+        r["id"] for r in matches
+    }:
+        return []
+    return matches
 
 
 def bilateral_changes(group, label, text):
@@ -1730,7 +1749,8 @@ def bilateral_changes(group, label, text):
         r"produljenje roka|produzetak roka)\b"
     )
     clauses = re.split(
-        r"(?<=[!?;])\s+|(?<!\d)\.\s+|(?<=\d{4}\.)\s+|"
+        r"(?<=[!?;])\s+|(?<!\d)\.\s+|"
+        r"(?<=\d{4}\.)\s+(?=" + timing + r")|"
         r"\n+\s*(?=" + timing + r")", text, flags=re.I
     )
     for clause in clauses:
