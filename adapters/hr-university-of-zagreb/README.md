@@ -4,8 +4,9 @@ The regular Action runs daily at 09:18 UTC, serializes requests in
 `youthopps-unizg-publisher-v1` and supports manual dispatch and scoped main
 pushes. GitHub Actions reads the prior pair, collects and formats the
 inventory, saves operational timing, then obtains the publication token.
-Only the source's data and metadata are committed together. Failure preserves
-the last successful records and time. A first failure creates no pair.
+Only the source's data and metadata are committed together. Incomplete runs
+publish verified offers, preserve unseen live rows and keep the last full
+success time. A first failure with no verified offers creates no pair.
 
 ## Collection
 
@@ -42,9 +43,12 @@ log counts elapsed deadlines first, then other closures and active records
 including the undated subset. The final count includes retained history.
 Named editions, academic cycles and delivery periods can end an offer
 without supplying an application deadline. Undated catalogue programmes
-remain eligible. The shared writer uses Europe/Zagreb and retains previously
-published expired records for six calendar months from their real deadline.
-Corrected elapsed deadlines are sent with the prior ID and expired status.
+remain eligible. The shared writer uses Europe/Zagreb for date-only deadlines.
+It removes closed and elapsed offers even after zero progress. New offers due
+today or within the next three calendar days are excluded. Existing offers
+remain eligible until their actual deadline. The archives expose publication
+dates rather than guaranteed descending application deadlines, so collection
+continues through all linked pages and applies the deadline policy locally.
 
 IDs follow the existing source hash namespace. Programme names, vacancy
 anchors, scholarship categories and applicant tracks distinguish offers at
@@ -63,27 +67,35 @@ an inventory response to the next inventory request. A refusal stops the
 run. Transient errors receive one paced retry. Timing persists independently
 of publication through the source's operational timing backup and metadata.
 
-## Document review and handoff
+## Collection budget and document review
 
-The inventory job collects all listings and sorts the distinct notice URLs.
-It reads the first half, including the middle notice for an odd total. The
-second serialized job restores timing, checks robots and reads the remaining
-notices before checking documents and formatting the result. The handoff
-contains derived records, pending and delayed notices, document references,
-gaps and timing for the same run and attempt. Rerun all jobs together. The final
-writer uses a separate publication payload. Operational timing backups use
-distinct names per stage and are restored alongside metadata before access.
+One job uses the shared five-hour collection window from before client
+creation through inventory, notice and document requests. The collector
+reserves time for queued PDFs and stops before a request or wait would
+exceed the budget. A partial attempt saves its last processed notice as a
+resume position. Each run discovers the live inventory again, starts after
+that position and wraps to the beginning. A full scan clears the position.
+Both earlier timing backups and the latest metadata are restored before
+access. If restoration fails, the collector makes no publisher requests
+and skips the timing upload. The failure payload retains the previous
+metadata timing and still triggers expiry cleanup.
+
+Complete coverage reports `success`. Verified progress with coverage gaps
+or budget exhaustion reports `partial`. Zero progress with gaps or exhausted
+time and unexpected errors report `failed`. A refusal reports `blocked`
+even after verified progress. All incomplete states use `status: fail`,
+retain the last full success time and leave the Action visibly failed.
 
 PDF extraction uses pypdf. Only verified terms are applied to the affected
 offer. An ended call or a notice with complete application terms may need
 no PDF. Documents with amendments are checked separately. A missing or
-unreadable required document fails collection and preserves the prior pair.
+unreadable required document excludes its affected offers from the update.
 Linked amendments are checked even when the parent period has ended.
 Research documents follow their own section anchors when headings repeat.
 After the regular document queue, missing or unreadable PDFs receive one
 more paced read at the original URL. Recovered documents enter the same
 terms review as the other PDFs. An unresolved required document still
-prevents publication. A persistent HTTP 404 or 410 can be historical only
+prevents full success. A persistent HTTP 404 or 410 can be historical only
 when each affected offer has an explicit closure or a verified elapsed
 mobility period and no contradictory current deadline. An old heading or
 an elapsed application date alone cannot establish closure. The log gives
@@ -100,18 +112,15 @@ Faculty links and archive cards are checked individually. Identical links
 are collected once. Invalid faculty routes, conflicting card links and
 malformed PDF links leave a gap while other permitted targets continue.
 Changing pagination receives one full rescan if the first scan had no
-resource failures. Known documents and inventory gaps pass to the second
-job. It checks permitted documents before rejecting an incomplete refresh
-and preserving the prior pair. Publisher refusals, challenges and failed
-access checks stop collection.
+resource failures. Publisher refusals, challenges and failed access checks
+stop requests. The collector formats already verified offers and reports the
+failure before the publication step. Incomplete offers stay out of the update.
 After the ordinary paced retry, interrupted archive pages get one more
 read behind known sibling pages. Repeated HTTP 503 responses use the same
 delayed recovery as transport interruptions. Consecutive 503s increase
 the wait from 30 seconds up to 15 minutes, subject to longer publisher
-waits and the job budget. Interrupted notices from both parts get one
-more read in the document job after the regular notices. Only the original URL
+waits and the job budget. Interrupted notices get one more read after
+the regular notices. Only the original URL
 can resolve its gap. Recovered notices contribute their own document links.
-The two part counts should sum to the discovered total. Delayed reads are
-reported separately. The document log counts references and distinct PDFs.
-The split gives each job more time for slow responses. If a job still exceeds
-its available time, the refresh fails and preserves the previous records.
+Delayed reads are reported separately. The document log counts references
+and distinct PDFs. Incomplete coverage keeps the Action visibly failed.
