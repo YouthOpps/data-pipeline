@@ -355,7 +355,8 @@ def application_dates(text, context_year=None, published=None, *, title=""):
     # Keep project schedules outside application qualifiers.
     qualifier = (
         r"(?:(?!\b(?:que|execucao|decorrem|decorre|decorrera|"
-        r"atividades?|acoes|sessoes?|calendario|realizacao|duracao)\b)"
+        r"calendario|realizacao|duracao)\b|"
+        r"(?:,\s*|\bcom\s+)(?:com\s+)?(?:atividades?|acoes|sessoes?)\b)"
         r"[^.!?;]){0,180}?"
     )
     # A numbered device or programme label may contain a decimal point.
@@ -511,7 +512,17 @@ def application_dates(text, context_year=None, published=None, *, title=""):
                     # A dated body can establish a cross-year intake. Reject
                     # a different edition or a year outside that intake.
                     if context_year and int(context_year) != int(year):
-                        return set()
+                        # The intake may close before the advertised edition
+                        # when the same application window names that edition.
+                        if int(context_year) != int(year) + 1 or not any(
+                            other.start() > len(heading)
+                            and other.groups() == (day, month, year)
+                            and re.search(
+                                rf"\bedicao (?:de )?{context_year}\b", other[0]
+                            )
+                            for other in matches
+                        ):
+                            return set()
                     if published and int(year) - int(published[:4]) not in (0, 1):
                         return set()
             if not year and context_year and published:
