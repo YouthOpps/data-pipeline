@@ -454,6 +454,8 @@ def application_dates(
         r"\bprazo para (?:entidades )?promotor[ae]s "
         + qualifier + r" alargado " + until,
         r"\bcandidaturas para entidades (?:promotoras|organizadoras) " + until,
+        r"\b(?:candidaturas|inscricoes) (?:estao |encontram-se )?abertas "
+        r"para (?:o|a) (?:proxim[oa]|nov[oa]) (?:ciclo|edicao) " + until,
         r"\bentidades (?:promotoras|organizadoras) podem apresentar "
         r"a (?:sua )?candidatura " + until,
         r"\bcandidaturas para entidades organizadoras decorrem "
@@ -816,6 +818,60 @@ def publication_date(value):
     return None
 
 
+def concluded_report(record, title, body, year, published):
+    """Distinguish a result or recap from a new invitation in the same news."""
+    heading = folded(title)
+    report = re.search(
+        r"\b(?:resultados(?: definitivos)? (?:das candidaturas|da [\d.ª ]*edicao)"
+        r"|resultados (?:de )?20\d{2}|vencedores? (?:na|da|dos|do|das)"
+        r"|projetos vencedores|(?:eleicao|eleita) da mesa|mesa eleita"
+        r"|acolheu a cerimonia de entrega|promoveu,? [^.!?;]{0,80}acao de formacao)\b",
+        heading,
+    ) or re.search(
+        r"\b(?:encontra-se concluida a (?:\d+\.?ª|[ivxlc]+) edicao"
+        r"|(?:ja )?foram apurados os textos premiados"
+        r"|foi apurado o trabalho vencedor|(?:teve lugar|realizou-se)"
+        r" [^.!?;]{0,160}reuniao de eleicao"
+        r"|decorreu no passado [^.!?;]{0,160}sessao regional de escolha)\b",
+        body,
+    )
+    if not report:
+        return False
+    # Background eligibility, totals and previous winners are not invitations.
+    notice = heading + ". " + body
+    invitations = list(re.finditer(
+        rf"\b(?:(?P<opening>{REOPENING}|(?:candidaturas|inscricoes) "
+        r"(?:abertas|ate|decorrem|(?:estao|encontram-se) abertas|a decorrer)"
+        r"|(?:prazo|periodo) de candidaturas (?:foi |e )?(?:prorrogado|alargado)"
+        r"|(?:candidaturas|inscricoes) (?:foram )?(?:prorrogadas|alargadas)"
+        r"|abertura (?:de|das) candidaturas|abertas (?:as )?candidaturas"
+        r"|novo prazo|(?:nova|proxima) edicao [^.!?;]{0,80}(?:candidaturas|inscricoes))"
+        r"|(?:candidaturas|inscricoes) podem ser (?:apresentadas|submetidas)"
+        r"|(?:podem|pode|para) (?:candidatar-se|concorrer|inscrever-se)"
+        r"|inscreva-se|candidate-se|concorra|participe)\b",
+        notice,
+    ))
+    if not invitations:
+        return True
+    # Keep a headline deadline unless a later opening starts a new intake.
+    openings = [
+        match for match in invitations
+        if match["opening"] and match.start() > len(heading)
+    ]
+    if openings:
+        intake = notice[openings[-1].start():]
+        deadline = application_deadline(intake, year, published)
+        # A repeated opening or an audience description can elaborate on
+        # the same intake. Only a separate round supersedes its date.
+        if deadline or re.search(
+            rf"\b(?:{REOPENING}|novo prazo|(?:nov[oa]|proxim[oa]) "
+            r"(?:edicao|ciclo|fase|periodo|ronda))\b",
+            intake,
+        ):
+            record["deadline"] = deadline
+    return False
+
+
 def parse_detail(root, url, published=None):
     canonical = [
         link.attrs["href"]
@@ -924,21 +980,9 @@ def parse_detail(root, url, published=None):
                 f"{MONTHS[former[2]]:02d}-{int(former[1]):02d}"
             )
     today = datetime.now(ZoneInfo("Europe/Lisbon")).date().isoformat()
-    results = re.search(
-        r"\bresultados das candidaturas\b[^.!?;]{0,120}"
-        r"\bja estao disponiveis\b", value
-    )
     concluded_round = (
         not programme
-        and "resultados das candidaturas" in folded(title)
-        and results
-        and not record["deadline"]
-        and not re.search(
-            rf"\b(?:{REOPENING}|(?:candidaturas|inscricoes) "
-            r"(?:abertas|ate|decorrem|estao abertas)|concorrer|"
-            r"candidatar-se|novo prazo|nova edicao)\b",
-            value[results.end():],
-        )
+        and concluded_report(record, title, body, year, published)
     )
     if concluded_round or closed(
         folded(notice), today, record["deadline"]
@@ -1343,7 +1387,12 @@ def split_offers(root, record):
             track["deadline"] = (
                 next(iter(closings)) if len(closings) == 1 else None
             )
-        if closed(folded(offer), today, track["deadline"]):
+        if (
+            "/noticias/" in record["url"]
+            and concluded_report(
+                track, track["title"], folded(" ".join(ordered)), year, published
+            )
+        ) or closed(folded(offer), today, track["deadline"]):
             track["status"] = "expired"
         if not track["deadline"]:
             completion = completed_event(
@@ -1652,6 +1701,36 @@ def completed_event(title, text, today, context_year, published, shared=""):
             parent, event[0], shared, context_year, published, years
         )
     if dates:
+        # A separate invitation can follow a dated recap. Registration for
+        # the dated event itself does not establish a second session.
+        later = re.search(
+            r"\b(?:inscrever-se|inscreva-se|convidamos|convite|"
+            r"inscricoes abertas|participe)\b[^.!?;]{0,100}\b"
+            r"(nov[oa]|outr[oa]|segund[oa]|proxim[oa]) (?:webinar|sessao|"
+            r"seminario|workshop|conferencia|oficina|evento)\b",
+            text,
+        )
+        if later:
+            rescheduled = re.match(
+                r",? (?:que )?(?:se realizara|tera lugar|decorrera) (?:no dia |a )?"
+                r"(\d{1,2}) de ([a-z]+) de (20\d{2})\b", text[later.end():]
+            )
+            if rescheduled and rescheduled[2] in MONTHS:
+                day, month, year = rescheduled.groups()
+                date = publication_date(
+                    f"{year}-{MONTHS[month]:02d}-{int(day):02d}"
+                )
+                if date and date > max(dates):
+                    dates.add(date)
+            elif (
+                not later[1].startswith("proxim")
+                or (published and max(dates) < published[:10])
+                or re.search(
+                    rf"\b(?:{event[0]}|sessao) (?:decorreu|realizou-se|teve lugar)\b",
+                    text[:later.start()],
+                )
+            ):
+                return False
         return max(dates) if max(dates) < today else False
     if re.search(r"\b(?:promoveu|reuniu|realizou|organizou)\b", heading):
         return True
@@ -1673,6 +1752,33 @@ def completed_event(title, text, today, context_year, published, shared=""):
 def event_dates(heading, event, text, context_year, published, years):
     """Extract dates tied to the named event, excluding application dates."""
     dates = set()
+    # A dated invitation can name the event after the date in its headline.
+    dated = re.findall(
+        rf"\b(?:promove|dinamiza),? no (?:proximo )?dia (\d{{1,2}}) de ([a-z]+)"
+        rf"(?: de (20\d{{2}}))?(?: proximo)?,?"
+        rf"(?: (?:entre|das) [^.!?;]{{1,60}},)? (?:o|a|um|uma) {event}\b",
+        heading + ". " + text,
+    )
+    dated.extend(re.findall(
+        rf"(?:^|[.!?] )(?:(?:o|a) (?:{re.escape(heading)}|{event}) )?"
+        r"(?:realiza-se|realizar-se-a|decorrera|tera lugar|acontece|"
+        r"webinar|sessao) (?:no dia |a |em )?"
+        r"(\d{1,2}) de ([a-z]+)(?: de (20\d{2}))?\b", text
+    ))
+    for day, month, year in dated:
+        if month not in MONTHS:
+            continue
+        number = MONTHS[month]
+        rollover = not year and published and published[5:7] == "12" and number == 1
+        if rollover:
+            year = str(int(published[:4]) + 1)
+        year = year or context_year
+        if not year and published and number >= int(published[5:7]):
+            year = published[:4]
+        if year and (not years or year in years or rollover or " | " in heading):
+            date = publication_date(f"{year}-{number:02d}-{int(day):02d}")
+            if date:
+                dates.add(date)
     if "sessao" in heading and "|" in heading:
         for day, month, year in re.findall(
             r"(?:no dia |(?:realiza-se|acontece|decorre) a )"
@@ -1681,20 +1787,6 @@ def event_dates(heading, event, text, context_year, published, years):
             year = year or context_year
             if year and month in MONTHS:
                 dates.add(f"{year}-{MONTHS[month]:02d}-{int(day):02d}")
-    for day, month, year in re.findall(
-        rf"(?:^|[.!?] )(?:(?:o|a) (?:{re.escape(heading)}|{event}) )?"
-        r"(?:realiza-se|realizar-se-a|decorrera|tera lugar|acontece|"
-        r"webinar|sessao) (?:no dia |a |em )?"
-        r"(\d{1,2}) de ([a-z]+)(?: de (20\d{2}))?\b", text
-    ):
-        year = year or context_year
-        if not year and published and month in MONTHS:
-            if MONTHS[month] >= int(published[5:7]):
-                year = published[:4]
-        if year and month in MONTHS and (
-            not years or year in years or " | " in heading
-        ):
-            dates.add(f"{year}-{MONTHS[month]:02d}-{int(day):02d}")
     return dates
 
 
