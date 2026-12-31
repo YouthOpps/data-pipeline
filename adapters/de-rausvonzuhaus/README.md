@@ -14,7 +14,9 @@ Read every card and require a complete document and numeric detail IDs.
 Count identical cards once. Report conflicting cards by vacancy ID and
 finish scanning known permitted pages before failing the refresh.
 A missing inventory fails the refresh. A complete inventory with
-only expired calls can publish an empty list once retention ends.
+only expired calls can publish an empty list. The listing offers no
+verified descending deadline order covering undated cards and renewals.
+Scan all permitted pages, including pages with only expired calls.
 After a local page failure, scan the remaining known listing pages.
 Retry connection failures, HTTP 408 and transient server errors once
 with normal pacing. A missing or unreadable listing page still fails
@@ -25,36 +27,33 @@ does not establish applicant nationality. Preserve the reported project
 dates and application deadline independently. A deadline after the
 project start remains valid. Flag contradictory dates for confirmation,
 leave reversed intervals unset and retain the original text as evidence.
-Unknown closing times use the website's conservative end of day in
-UTC−12. A deadline on that day has unknown status. Preserve existing
-ID hashes and first-seen dates. Only changed content advances updated_at.
-After a complete refresh, the shared writer keeps previously published
-vacancies as expired through six calendar months after their deadline,
-even if the card disappears. A revised deadline takes precedence.
-The published count includes retained records.
-
-When a dated card disappears before its deadline elapses, keep its
-previous revision and ID in `pending_expiry` outside the listing.
-A failed scan preserves those references. A returning card takes
-precedence. Otherwise the shared writer uses the original record and
-stamps once the deadline elapses. Undated withdrawals are excluded.
-
-For [#1249](https://github.com/YouthOpps/data-pipeline/issues/1249),
-the first successful refresh checks the latest source transition and
-the verified publication pair from the issue. This recovers missing
-references even after intervening refreshes. Subsequent refreshes use
-the saved references. The writer reads
-only the referenced identities from this source's published revisions,
-prefers the immediate baseline and applies the same closing-day zone
-and retention window to the complete update.
+A date-only deadline runs through the end of the publisher's day in
+Europe/Berlin. Keep unknown deadlines. The shared writer excludes new
+vacancies due today or within the next three calendar days. Existing
+vacancies remain eligible through their deadline. Remove elapsed dates
+and explicit closures immediately, including after a failed refresh.
+A complete inventory removes withdrawals. An incomplete inventory keeps
+unseen valid rows and merges independently verified cards. Conflicting
+duplicates leave the previous record in place. Preserve IDs and original
+timestamps on renewals. Legacy references supply timestamps only for
+verified returning vacancies during the transition from #1252.
 
 The daily workflow runs at 14:33 UTC and serializes publisher access.
 The bot checks robots before the listing and applies at least 180 seconds
 after each physical response. Respect stronger waits, rate headers and
 current refusals. The workflow saves timing before requesting a publication
-token. Only the formatted update is passed between steps on the runner.
-A failed collection preserves prior records and success time and reports
-failure metadata when a prior successful pair exists.
+token. If timing restoration fails, keep the previous artifact and prepare
+an expiry-only update. Only the formatted update is passed between steps
+on the runner.
+One five-hour collection window covers access, robots, requests, waits
+and parsing. Stop cooperatively when the remaining budget cannot cover
+the next request. Preserve the strongest wait for the next run.
+
+Complete coverage reports `success`. A listing gap or budget stop reports
+`partial` with verified cards and `failed` with zero progress. Request and
+other operational errors report `failed`. Access refusals report `blocked`.
+Every incomplete attempt sets status to `fail`, preserves the last full
+success time and hands off verified cards for publication and expiry cleanup.
 
 ## December 28, 2026 host check
 
