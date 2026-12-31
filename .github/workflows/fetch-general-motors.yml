@@ -47,7 +47,7 @@ jobs:
           if-no-files-found: error
           retention-days: 90
       - name: Authenticate source-only publication
-        if: always() && steps.timing.outcome == 'success'
+        if: always() && steps.collect.outcome != 'skipped'
         id: token
         uses: actions/create-github-app-token@v2
         with:

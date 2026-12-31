@@ -11,7 +11,9 @@ sitemap advertised by robots does not establish featured membership. The
 hub provides visible requisition links and teams. Each detail provides
 structured JobPosting data, a canonical URL and a visible application action.
 The collector follows explicit featured pagination and checks the full hub
-again after reading the details. Identical cards count once. After a malformed
+again after reading the details. GM supplies no verified descending deadline
+order or placement for undated postings in this section. The adapter checks
+every permitted page and filters locally. Identical cards count once. After a malformed
 card or link, the collector continues with valid siblings and known permitted
 pages and details. Conflicting identities, missing pages and unresolved
 changes fail the refresh. An empty section requires explicit
@@ -27,8 +29,8 @@ in UTC−12, matching the website. Eligibility by nationality remains unknown.
 Records retain the native `general-motors-jr-<number>` ID, attribution and
 first observation times. Material edits advance `updated_at`.
 
-Each successful refresh checks the [pre-gap publication](https://github.com/YouthOpps/data-source/commit/4b67a27e5be16b0ebc5d238bf03aafad5c3cd05d)
-after retention to correct the timestamp reset in [#1257](https://github.com/YouthOpps/data-pipeline/issues/1257).
+Each refresh with verified records checks the [pre-gap publication](https://github.com/YouthOpps/data-source/commit/4b67a27e5be16b0ebc5d238bf03aafad5c3cd05d)
+during publication to correct the timestamp reset in [#1257](https://github.com/YouthOpps/data-pipeline/issues/1257).
 The writer restores earlier observations only for surviving records with
 matching source, ID, title and URL. This covers later returns of roles in
 that publication. Other roles use the preceding snapshot for continuity.
@@ -44,12 +46,20 @@ requests. The collector restores stronger timing from metadata and the
 workflow's timing backup. It saves timing before requesting publication
 credentials.
 
-Success publishes the source pair atomically. Previously published vacancies
-with elapsed deadlines remain in the data as expired for six calendar months
-after the deadline, even if they leave the hub. Confirmed early closures
-with a verified deadline become expired immediately and use the same cutoff.
-If GM omits the deadline on closure, the last verified deadline applies.
-A current renewal takes precedence.
-The stored record count includes retained expiries. A blocked or failed scan
-preserves the previous records and success time and updates only existing
-metadata when publication is available. The first failed scan creates no pair.
+One five-hour collection window covers access, pacing, requests, parsing
+and the inventory recheck. The collector saves each formatted vacancy as it
+goes. A refusal stops the origin. A failed timing restore stops collection
+and leaves the previous timing backup intact. Publication can still clean
+expiries from the prior snapshot.
+
+Complete scans replace featured membership. Incomplete scans merge verified
+rows, preserve unseen valid records and keep the last full success time.
+An explicit closure requires matching requisition, URL and posting date.
+Conflicting identities or a shorter deadline than a known extension leave
+that role unresolved. A verified reopening restores open status.
+
+The shared writer removes closed and expired rows on every attempt. It
+excludes new roles due today or within the next three local calendar days.
+Existing roles remain through their actual deadline. Partial progress,
+failure and blocked access report failure in metadata and Actions, even
+when publication succeeds. An empty first incomplete attempt creates no pair.
