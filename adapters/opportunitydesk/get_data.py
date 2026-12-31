@@ -600,21 +600,43 @@ def _instant(day, match):
         return None
 
 
-def _deadlines(blocks):
-    """Keep distinct dates and prefer labelled extensions."""
-    # A reopening starts a new application period, even when its deadline
-    # is unknown. Dates from the previous period cannot close the new one.
+def _historical(line, start):
+    before = re.split(r"[.!?;]", line[:start])[-1]
+    return re.search(r"\b(?:previous|earlier|prior|former|last year|original)\b",
+                     before, re.I)
+
+
+def _current_period(blocks):
+    """Separate the reopening announcement from the current period."""
     for index in range(len(blocks) - 1, -1, -1):
         openings = list(REOPENED.finditer(blocks[index]))
-        if openings:
-            blocks = [blocks[index][openings[-1].end():], *blocks[index + 1:]]
-            break
+        if not openings:
+            continue
+        opening = openings[-1]
+        after = [blocks[index][opening.end():], *blocks[index + 1:]]
+        before = [*blocks[:index], blocks[index][:opening.start()]]
+        for pos in range(index, -1, -1):
+            states = list(APPLICATION_STATE.finditer(before[pos]))
+            if states:
+                before = [before[pos][states[-1].end():], *before[pos + 1:]]
+                break
+        return before, after
+    return [], blocks
+
+
+def _deadlines(blocks):
+    """Keep distinct dates and prefer labelled extensions."""
+    before, after = _current_period(blocks)
+    blocks = before + after
+    seen_deadline = False
     dates = {}
     extensions = {}
     partial = []
     for index, line in enumerate(blocks):
         labels = list(LABEL.finditer(line))
         for pos, label in enumerate(labels):
+            start = labels[pos - 1].end() if pos else 0
+            historical = _historical(line[start:], label.start() - start)
             end = len(line)
             if pos + 1 < len(labels):
                 end = labels[pos + 1].start()
@@ -624,19 +646,25 @@ def _deadlines(blocks):
             tail = re.split(r"(?<=\d)[.!?]\s+", tail, maxsplit=1)[0]
             clock = CLOCK.search(tail)
             matches = list(DATE.finditer(tail))
+            revised = re.match(r"extended|revised|new", label[0], re.I)
+            if historical or (index < len(before) and not revised):
+                # An earlier date can establish an extension without being
+                # a deadline for the reopened call.
+                seen_deadline |= any(_day(match[0]) for match in matches)
+                continue
+            if (re.match(r"extended (to|until)", label[0], re.I)
+                    and not seen_deadline):
+                continue
             if not matches and clock:
                 short = re.match(rf"({MONTH}\s+{DAY}|{DAY}\s+{MONTH})\s+at\b",
                                  tail, re.I)
                 if short:
                     partial.append((short[1], clock))
-            revised = re.match(r"extended|revised|new", label[0], re.I)
             group = extensions if revised else dates
-            if (re.match(r"extended (to|until)", label[0], re.I)
-                    and not pos and not dates):
-                continue
             for match in matches:
                 day = _day(match[0])
                 if day:
+                    seen_deadline = True
                     values = group.setdefault(day, set())
                     if clock and len(matches) == 1:
                         instant = _instant(day, clock)
@@ -1108,10 +1136,7 @@ def _closed(title, blocks, extended):
     closed = bool(re.match(r"^\s*[\[(]?closed\b", title, re.I))
     for line in blocks:
         for match in APPLICATION_STATE.finditer(line):
-            before = re.split(r"[.!?;]", line[:match.start()])[-1]
-            if re.search(r"\b(?:previous|earlier|prior|former"
-                         r"|last year|original)\b",
-                         before, re.I):
+            if _historical(line, match.start()):
                 continue
             if extended and re.search(r"passed|expired", match[0], re.I):
                 continue
