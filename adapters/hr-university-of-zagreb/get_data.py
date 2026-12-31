@@ -816,7 +816,7 @@ def scan_calls(client, seed, category):
             print("Rechecking listing", url)
         try:
             root = read_html(client, url)
-        except (Unavailable, AdapterError, UnicodeError) as error:
+        except (Unavailable, AdapterError, ValueError) as error:
             print("Unavailable listing", url, error)
             if isinstance(error, access.Interrupted) and url not in client.delayed:
                 delayed.append(url)
@@ -1550,7 +1550,7 @@ def call_documents(root, url, records, errors):
             target = resolve_link(url, href)
         except AdapterError:
             print("Malformed document link", url)
-            errors.append(url)
+            errors.extend(record["url"] for record in records)
             continue
         if target.startswith("http://www.unizg.hr/"):
             target = "https://" + target[7:]
@@ -1682,10 +1682,16 @@ def read_documents(client, queue):
             except (PdfReadError, UnicodeError, Unavailable, ValueError) as error:
                 failures[target] = error
                 continue
+            except RuntimeError as error:
+                # The origin or budget is closed. Keep earlier verified PDFs.
+                for url, *_ in queue:
+                    if url not in seen:
+                        failures.setdefault(url, error)
+                return seen, failures, error
             seen[target] = text
             failures.pop(target, None)
         pending = failures.copy()
-    return seen, failures
+    return seen, failures, None
 
 
 def bilateral_scope(group, label, clause, scope_only=False):
@@ -1809,14 +1815,46 @@ def bilateral_changes(group, label, text):
     return changes
 
 
-def document_terms(client, records, queue):
+def document_terms(client, records, queue, errors, verified, stopped=None):
+    """Verify each independent offer group even when other PDFs fail."""
+    if stopped:
+        seen = {}
+        failures = {url: stopped for url, *_ in queue}
+    else:
+        seen, failures, stopped = read_documents(client, queue)
+    print(f"Read {len(seen)} distinct call documents")
+    invalid = set(errors)
+    groups = {}
+    linked = {key for _, _, _, ids in queue if len(ids) > 1 for key in ids}
+    for record in records:
+        key = record["id"]
+        scope = record["url"] if key in linked else key
+        groups.setdefault(scope, []).append(record)
+    for group in groups.values():
+        url = group[0]["url"]
+        if url in invalid:
+            continue
+        ids = {record["id"] for record in group}
+        references = [
+            item for item in queue if ids.intersection(item[3])
+        ]
+        try:
+            verified.extend(
+                apply_documents(group, references, seen, failures, errors)
+            )
+        except (AdapterError, ValueError, KeyError) as error:
+            print("Incomplete terms", urllib.parse.urlsplit(url).path, error)
+            errors.append(url)
+    return stopped
+
+
+def apply_documents(records, queue, seen, failures, errors):
     separate = {}
     amendments = {}
     schedules = {}
     mobility_dates = {}
     unmatched = {}
     queue = sorted(queue, key=lambda item: (item[2], item[0], item[1]))
-    seen, failures = read_documents(client, queue)
     records = parse_inventory(records)
     by_id = {r["id"]: r for r in records}
     for target, label, amendment, ids in queue:
@@ -1901,6 +1939,7 @@ def document_terms(client, records, queue):
     today = now.date().isoformat()
     unresolved = set()
     conflicts = set()
+    excluded = set()
     for field, decisions in (
         ("deadline", amendments), ("_mobility_end", mobility_dates),
         ("_course_end", schedules),
@@ -1912,6 +1951,7 @@ def document_terms(client, records, queue):
                 )
             except AdapterError:
                 conflicts.add(key)
+                excluded.add(key)
                 for issued, value, target in changes:
                     unresolved.add(target)
                     print("Conflicting amendment",
@@ -1923,6 +1963,7 @@ def document_terms(client, records, queue):
         print("Unmatched bilateral timing amendment", path, "record", key,
               "parent", parent, "deadline", deadline, "mobility end", mobility)
         unresolved.add(target)
+        excluded.add(key)
     for target, _, amendment, ids in queue:
         if target not in failures:
             continue
@@ -1946,6 +1987,7 @@ def document_terms(client, records, queue):
             )
             if not historical:
                 unresolved.add(target)
+                excluded.add(key)
             parent = urllib.parse.urlsplit(record["url"]).path
             print(
                 "Historical attachment" if historical else "Incomplete attachment",
@@ -1958,12 +2000,16 @@ def document_terms(client, records, queue):
             )
     if unresolved:
         path = urllib.parse.urlsplit(min(unresolved)).path
-        raise AdapterError(f"{len(unresolved)} unresolved documents: {path}")
+        print(f"{len(unresolved)} unresolved documents: {path}")
+        errors.extend(sorted(unresolved))
+    records = [r for r in records if r["id"] not in excluded]
     if separate:
         records = [r for r in records if r["id"] not in separate]
-        for group in separate.values():
-            records.extend(group.values())
-    print(f"Read {len(seen)} distinct call documents")
+        for key, group in separate.items():
+            if key not in excluded:
+                records.extend(
+                    r for r in group.values() if r["id"] not in excluded
+                )
     for record in records:
         record.pop("_closed_by_publisher", None)
         record.pop("_shared_mobility", None)
@@ -1979,21 +2025,19 @@ def document_terms(client, records, queue):
     return parse_inventory(records)
 
 
-def get_data(client):
-    documents = []
-    records = []
-    errors = []
+def get_data(client, records, documents, errors, progress, window):
     try:
         root = read_html(client, SOURCE_URL)
         current = current_scholarship(root)
-        records = parse_scholarships(current)
-        queue_documents(documents, current, SOURCE_URL, records, errors)
-    except (Unavailable, AdapterError, UnicodeError) as error:
+        offers = parse_scholarships(current)
+        queue_documents(documents, current, SOURCE_URL, offers, errors)
+        records.extend(offers)
+    except (Unavailable, AdapterError, ValueError) as error:
         print("Incomplete scholarship hub", error)
         errors.append(SOURCE_URL)
     try:
         root = read_html(client, CATALOGUE_URL)
-    except (Unavailable, AdapterError, UnicodeError) as error:
+    except (Unavailable, AdapterError, ValueError) as error:
         print("Incomplete faculty directory", error)
         root = Node()
     faculties = set()
@@ -2018,7 +2062,7 @@ def get_data(client):
             programmes = parse_courses(root, url)
             queue_programmes(documents, root, url, programmes, errors)
             records.extend(programmes)
-        except (Unavailable, AdapterError, UnicodeError) as error:
+        except (Unavailable, AdapterError, ValueError) as error:
             print("Incomplete faculty", url, error)
             errors.append(url)
     for url in (RECTORATE_URL, RESEARCH_URL):
@@ -2032,7 +2076,7 @@ def get_data(client):
                 sections = {r["url"].split("#")[-1]: r for r in offers}
             queue_sections(documents, root, url, sections, errors)
             records.extend(offers)
-        except (Unavailable, AdapterError, UnicodeError) as error:
+        except (Unavailable, AdapterError, ValueError) as error:
             print("Incomplete inventory", url, error)
             errors.append(url)
     calls = {}
@@ -2040,25 +2084,44 @@ def get_data(client):
         cards = discover_calls(client, seed, category, errors)
         for url, item in cards.items():
             calls.setdefault(url, item)
-    notices = sorted(calls.items())
-    split = (len(notices) + 1) // 2
-    first = dict(notices[:split])
-    pending = dict(notices[split:])
+    # Rotate the rediscovered queue after the last completed notice. A
+    # missing cursor never excludes a URL, and full scans still visit all.
+    cursor = progress.get("resume") or ""
+    if not isinstance(cursor, str):
+        cursor = ""
+    notices = sorted(calls, key=lambda url: (url <= cursor, url))
     print(
         f"Discovered {len(faculties)} faculty pages and {len(calls)} notices",
         file=sys.stderr,
     )
-    print(f"Notice part 1: {len(first)} URLs, {len(pending)} pending")
-    delayed = collect_notices(client, first, records, documents, errors)
-    print(f"Part 1 complete: {len(delayed)} delayed, "
-          f"{len(documents)} document references")
-    return records, documents, errors, delayed, pending
+    delayed = collect_notices(
+        client, {url: calls[url] for url in notices}, records, documents,
+        errors, progress, window,
+    )
+    if delayed:
+        print(f"Rechecking {len(delayed)} interrupted notices")
+        client.delayed.update(delayed)
+        collect_notices(
+            client, delayed, records, documents, errors, progress, window
+        )
+    print(f"Queued {len(documents)} document references")
 
 
-def collect_notices(client, calls, records, documents, errors):
-    """Keep transient misses for one paced read in the document job."""
+def collect_notices(client, calls, records, documents, errors, progress, window):
+    """Keep transient misses for one paced read after independent notices."""
     delayed = {}
-    for url, (_, category) in sorted(calls.items()):
+    for url, (_, category) in calls.items():
+        # Allow one normal paced read per queued PDF before taking more work.
+        reserve = len({item[0] for item in documents}) * max(
+            client.limiter.physical_gap, client.limiter.robots_delay,
+            client.limiter.quota_interval or 0,
+        )
+        if window.remaining() <= reserve + 90:
+            errors.append(url)
+            print("Stopping notice collection for document review")
+            errors.extend(delayed)
+            return {}
+        window.check()
         try:
             root = read_html(client, url, False)
             offers = parse_call(root, url, category)
@@ -2070,6 +2133,8 @@ def collect_notices(client, calls, records, documents, errors):
             if re.match(
                 r"online savjetovanje|najava (?:objave|raspisa)", heading
             ):
+                if url not in client.delayed:
+                    progress["resume"] = url
                 continue
             body = content.text()
             mobility = mobility_end(body)
@@ -2111,7 +2176,9 @@ def collect_notices(client, calls, records, documents, errors):
                     offer["_edition_ended"] = True
             queue_documents(documents, content, url, offers, errors)
             records.extend(offers)
-        except (Unavailable, AdapterError, UnicodeError) as error:
+            if url not in client.delayed:
+                progress["resume"] = url
+        except (Unavailable, AdapterError, ValueError) as error:
             print("Incomplete notice", url, error)
             if isinstance(error, access.Interrupted) and url not in client.delayed:
                 delayed[url] = calls[url]

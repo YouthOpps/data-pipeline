@@ -1,7 +1,6 @@
 """University of Zagreb request spacing and transient response handling."""
 
 from http.client import IncompleteRead
-import os
 import re
 import socket
 import ssl
@@ -121,10 +120,6 @@ class University(Client):
         self.limiter = Budget()
         self.delayed = set()
         self.rechecking = False
-        # Only defer waits that cannot fit in the hosted job.
-        self.limiter.collect_until = float("inf")
-        if os.environ.get("GITHUB_ACTIONS"):
-            self.limiter.collect_until = time.monotonic() + 6 * 3600 - 300
 
     def get(self, url, inventory=False):
         # A delayed read has one attempt, including any permitted redirect.
